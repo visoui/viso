@@ -53,6 +53,12 @@ struct SkinnedLayout {
 const W: u32 = 96;
 const H: u32 = 64;
 
+/// The software raster, its scene pass linked.
+fn cpu() -> CpuRaster {
+    <CpuRaster as viso_gpu::GpuBackend>::link_scenes();
+    CpuRaster::new()
+}
+
 /// A unit cube, `[-1, 1]` on each axis: four vertices per face with its
 /// normal, two triangles counter-clockwise seen from outside.
 fn cube() -> (Vec<SceneVertex>, Vec<u16>) {
@@ -1094,8 +1100,8 @@ fn cpu_occlusion() -> (Vec<u8>, Vec<u8>) {
         }
         px
     };
-    let raw = draw_occlusion(&mut CpuRaster::new(), ShaderCode::None, false, &depth, read);
-    let blurred = draw_occlusion(&mut CpuRaster::new(), ShaderCode::None, true, &raw, read);
+    let raw = draw_occlusion(&mut cpu(), ShaderCode::None, false, &depth, read);
+    let blurred = draw_occlusion(&mut cpu(), ShaderCode::None, true, &raw, read);
     (raw, blurred)
 }
 
@@ -1123,9 +1129,7 @@ fn the_ground_is_occluded_where_the_sphere_meets_it() {
 }
 
 fn cpu_sky() -> Vec<u8> {
-    let image = draw_sky(&mut CpuRaster::new(), ShaderCode::None, |gpu, t| {
-        gpu.read_texture(t)
-    });
+    let image = draw_sky(&mut cpu(), ShaderCode::None, |gpu, t| gpu.read_texture(t));
     shot("lane-sky-cpu", &image);
     image
 }
@@ -1190,7 +1194,7 @@ fn shot(name: &str, image: &[u8]) {
 }
 
 fn cpu_image(skinned: bool) -> Vec<u8> {
-    let mut gpu = CpuRaster::new();
+    let mut gpu = cpu();
     let image = draw(
         &mut gpu,
         ShaderCode::None,
@@ -1213,7 +1217,7 @@ fn cpu_image(skinned: bool) -> Vec<u8> {
 #[test]
 fn the_boxes_shadow_the_ground() {
     let lit = {
-        let mut gpu = CpuRaster::new();
+        let mut gpu = cpu();
         draw(
             &mut gpu,
             ShaderCode::None,

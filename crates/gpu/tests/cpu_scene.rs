@@ -29,6 +29,12 @@ struct Vertex {
 
 const SIZE: u32 = 32;
 
+/// The software raster, its scene pass linked.
+fn cpu() -> CpuRaster {
+    <CpuRaster as viso_gpu::GpuBackend>::link_scenes();
+    CpuRaster::new()
+}
+
 /// A unit quad in the `xy` plane facing `+z`, two counter-clockwise
 /// triangles.
 fn quad() -> (Vec<u8>, Vec<u8>) {
@@ -165,7 +171,7 @@ fn drawn(
     cull: CullMode,
     then_clear: bool,
 ) -> [f32; 4] {
-    let mut gpu = CpuRaster::new();
+    let mut gpu = cpu();
     let target = gpu.create_texture(&TextureDesc {
         width: SIZE,
         height: SIZE,
@@ -318,7 +324,7 @@ fn a_back_face_is_culled() {
 /// A 64×64 checker of red and green texels, its chain averaging to yellow.
 #[test]
 fn a_far_mipmapped_texture_reads_its_coarser_levels() {
-    let mut gpu = CpuRaster::new();
+    let mut gpu = cpu();
     let n = 64usize;
     let mut levels: Vec<Vec<u8>> = Vec::new();
     let base: Vec<u8> = (0..n * n)

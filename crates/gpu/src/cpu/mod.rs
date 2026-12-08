@@ -654,18 +654,19 @@ fn encode_pass(
         }
     }
     if let Some(depth) = pass.depth {
-        // Only scenes draw with depth here: none draws before they link.
-        if let Some(scene_pass) = SCENE_PASS.get() {
-            scene_pass(
-                res,
-                &mut px,
-                (width, height, fmt),
-                load,
-                depth,
-                &list[range],
-                view,
-            );
-        }
+        // Only scenes draw with depth here, once linked.
+        let scene_pass = SCENE_PASS
+            .get()
+            .expect("a pass with depth draws a scene: `link_scenes` links the scene pass first");
+        scene_pass(
+            res,
+            &mut px,
+            (width, height, fmt),
+            load,
+            depth,
+            &list[range],
+            view,
+        );
         *target_pixels(res, surfaces, pass.target).0 = px;
         return;
     }
