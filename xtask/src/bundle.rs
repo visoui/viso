@@ -201,6 +201,7 @@ fn ios(o: &Options, simulator: bool) -> Result<PathBuf, String> {
         &apple::Entitlements {
             hosts: &[],
             fragments: &[],
+            group: None,
         },
         &out.join(format!("{bin}.sign")),
     )?;
@@ -249,6 +250,7 @@ fn android(o: &Options) -> Result<PathBuf, String> {
         manifest: root.join("crates/platform/android/AndroidManifest.xml"),
         fragments: Vec::new(),
         libraries: Vec::new(),
+        resources: Vec::new(),
     };
     let flavor = if o.release {
         android::Flavor::Release
