@@ -9,9 +9,9 @@ use std::path::Path;
 use flate2::{Compress, Compression, FlushCompress, Status};
 use sha2::{Digest, Sha256};
 
-use crate::Access;
 use crate::archive::{self, DEFLATED, Entry, Host, LOCAL_HEADER, Packed, STORED};
 use crate::io as at;
+use crate::{Access, Links};
 
 /// The logos the manifest names, each `size` pixels square: the Start
 /// menu's and taskbar's, the Start tile's, and the Store's.
@@ -49,8 +49,8 @@ pub struct Manifest<'a> {
     pub executable: &'a str,
     /// What the app asks to use.
     pub access: &'a [Access],
-    /// The URL schemes that open the app.
-    pub schemes: &'a [String],
+    /// The URL schemes and the kinds of file that open the app.
+    pub links: &'a Links,
 }
 
 /// The processor architecture a package for Rust's `arch` names.
@@ -120,22 +120,50 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// `AppxManifest.xml` for `manifest`: a full-trust desktop app whose tiles
-/// are the [`LOGOS`], started with a URL of one of its schemes as its
-/// argument.
+/// are the [`LOGOS`], started with a URL of one of its schemes, or the path
+/// of a file of one of its document types, as its argument.
 pub fn manifest(manifest: &Manifest<'_>) -> String {
     let [major, minor, build, revision] = manifest.version;
     let mut extensions = String::new();
-    if !manifest.schemes.is_empty() {
-        extensions.push_str("\n      <Extensions>");
-        for scheme in manifest.schemes {
+    for scheme in &manifest.links.schemes {
+        extensions.push_str(&format!(
+            "\n        <uap3:Extension Category=\"windows.protocol\">\
+             \n          <uap3:Protocol Name=\"{}\" Parameters=\"&quot;%1&quot;\"/>\
+             \n        </uap3:Extension>",
+            xml(scheme)
+        ));
+    }
+    for doc in &manifest.links.documents {
+        let name: String = doc.extensions[0]
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let mime = doc.mime_types();
+        extensions.push_str(&format!(
+            "\n        <uap:Extension Category=\"windows.fileTypeAssociation\">\
+             \n          <uap3:FileTypeAssociation Name=\"files-{name}\" Parameters=\"&quot;%1&quot;\">\
+             \n            <uap:DisplayName>{}</uap:DisplayName>\
+             \n            <uap:SupportedFileTypes>",
+            xml(&doc.name)
+        ));
+        for ext in &doc.extensions {
+            let content = crate::well_known(ext)
+                .filter(|_| !doc.owned)
+                .map_or(mime[0].as_str(), |known| known.mime);
             extensions.push_str(&format!(
-                "\n        <uap3:Extension Category=\"windows.protocol\">\
-                 \n          <uap3:Protocol Name=\"{}\" Parameters=\"&quot;%1&quot;\"/>\
-                 \n        </uap3:Extension>",
-                xml(scheme)
+                "\n              <uap:FileType ContentType=\"{}\">.{}</uap:FileType>",
+                xml(content),
+                xml(ext)
             ));
         }
-        extensions.push_str("\n      </Extensions>");
+        extensions.push_str(
+            "\n            </uap:SupportedFileTypes>\
+             \n          </uap3:FileTypeAssociation>\
+             \n        </uap:Extension>",
+        );
+    }
+    if !extensions.is_empty() {
+        extensions = format!("\n      <Extensions>{extensions}\n      </Extensions>");
     }
     let mut capabilities = String::new();
     let mut devices = String::new();
@@ -390,6 +418,12 @@ mod tests {
 
     use super::*;
 
+    static NO_LINKS: Links = Links {
+        schemes: Vec::new(),
+        hosts: Vec::new(),
+        documents: Vec::new(),
+    };
+
     fn sample() -> Manifest<'static> {
         Manifest {
             name: "com.example.app",
@@ -400,7 +434,7 @@ mod tests {
             display_name: "My <App>",
             executable: "my-app.exe",
             access: &[Access::Camera, Access::Photos, Access::Notifications],
-            schemes: &[],
+            links: &NO_LINKS,
         }
     }
 
@@ -429,9 +463,12 @@ mod tests {
         assert!(internet < text.find("picturesLibrary").unwrap());
         assert!(!text.contains("<Extensions>"));
 
-        let schemes = ["notes".to_owned(), "x-notes".to_owned()];
+        let links = Links {
+            schemes: vec!["notes".to_owned(), "x-notes".to_owned()],
+            ..Links::default()
+        };
         let linked = Manifest {
-            schemes: &schemes,
+            links: &links,
             ..sample()
         };
         let text = manifest(&linked);
@@ -447,6 +484,59 @@ mod tests {
       </Extensions>
     </Application>"
         ));
+    }
+
+    #[test]
+    fn each_document_type_is_a_file_type_association() {
+        let links = Links {
+            documents: vec![
+                crate::Document {
+                    name: "Notes & Co".into(),
+                    extensions: vec!["note".into(), "note+v2".into()],
+                    mime: Vec::new(),
+                    editor: true,
+                    owned: true,
+                },
+                crate::Document {
+                    name: "Text".into(),
+                    extensions: vec!["txt".into(), "log".into()],
+                    mime: vec!["text/x-log".into()],
+                    editor: false,
+                    owned: false,
+                },
+            ],
+            ..Links::default()
+        };
+        let text = manifest(&Manifest {
+            links: &links,
+            ..sample()
+        });
+        assert!(
+            text.contains(
+                "
+      <Extensions>
+        <uap:Extension Category=\"windows.fileTypeAssociation\">
+          <uap3:FileTypeAssociation Name=\"files-note\" Parameters=\"&quot;%1&quot;\">
+            <uap:DisplayName>Notes &amp; Co</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType ContentType=\"application/x-note\">.note</uap:FileType>
+              <uap:FileType ContentType=\"application/x-note\">.note+v2</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap3:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category=\"windows.fileTypeAssociation\">
+          <uap3:FileTypeAssociation Name=\"files-txt\" Parameters=\"&quot;%1&quot;\">
+            <uap:DisplayName>Text</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType ContentType=\"text/plain\">.txt</uap:FileType>
+              <uap:FileType ContentType=\"text/x-log\">.log</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap3:FileTypeAssociation>
+        </uap:Extension>
+      </Extensions>"
+            ),
+            "{text}"
+        );
     }
 
     #[test]

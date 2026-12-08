@@ -355,19 +355,34 @@ fn launch() {
     }
 }
 
-/// Queue the opening of `url`.
+/// Queue the opening of `url`: a link, or a file of a document type the
+/// app declares, which the system copied into its `Documents/Inbox`.
 fn open_url(url: &NSURL) {
-    if let Some(text) = url.absoluteString() {
+    if url.isFileURL() {
+        if let Some(path) = url.path() {
+            push(RawEvent::OpenFiles {
+                paths: vec![std::path::PathBuf::from(path.to_string())],
+            });
+        }
+    } else if let Some(text) = url.absoluteString() {
         push(RawEvent::OpenUrl {
             url: text.to_string(),
         });
     }
 }
 
-/// Queue the opening of each URL `contexts` carry.
+/// Queue the opening of each URL `contexts` carry, their files together.
 fn open_contexts(contexts: &NSSet<UIOpenURLContext>) {
+    let mut paths = Vec::new();
     for context in contexts.iter() {
-        open_url(&context.URL());
+        let url = context.URL();
+        match url.path().filter(|_| url.isFileURL()) {
+            Some(path) => paths.push(std::path::PathBuf::from(path.to_string())),
+            None => open_url(&url),
+        }
+    }
+    if !paths.is_empty() {
+        push(RawEvent::OpenFiles { paths });
     }
 }
 

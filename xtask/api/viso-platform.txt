@@ -731,6 +731,7 @@ pub enum RawEvent :: LocaleChanged
 pub enum RawEvent :: LowMemory
 pub enum RawEvent :: MenuCommand
 pub enum RawEvent :: Moved
+pub enum RawEvent :: OpenFiles
 pub enum RawEvent :: OpenUrl
 pub enum RawEvent :: Paste
 pub enum RawEvent :: PasteRequested

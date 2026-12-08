@@ -2077,16 +2077,26 @@ define_class!(
             self.push(RawEvent::Resumed);
         }
 
-        /// A URL of a scheme the app declares, whether it launched the app
-        /// or arrived while it runs; the pump delivers it after launch.
+        /// A URL of a scheme the app declares, or files of its document
+        /// types (opened in Finder, dropped on its Dock icon), whether they
+        /// launched the app or arrived while it runs; the pump delivers
+        /// them after launch.
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            let mut paths = Vec::new();
             for url in urls.iter() {
-                if let Some(text) = url.absoluteString() {
+                if url.isFileURL() {
+                    if let Some(path) = url.path() {
+                        paths.push(std::path::PathBuf::from(path.to_string()));
+                    }
+                } else if let Some(text) = url.absoluteString() {
                     self.push(RawEvent::OpenUrl {
                         url: text.to_string(),
                     });
                 }
+            }
+            if !paths.is_empty() {
+                self.push(RawEvent::OpenFiles { paths });
             }
             wake_pump();
         }

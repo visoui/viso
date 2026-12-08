@@ -198,6 +198,9 @@ pub(super) enum Msg {
     Access(AccessRequest),
     /// The activity was started, or started again, to view this URL.
     OpenUrl(String),
+    /// The activity was started, or started again, to open these files:
+    /// copies in the app's cache.
+    OpenFiles(Vec<std::path::PathBuf>),
     /// The system recreated the activity: a new host view.
     Recreated,
     Destroy,
@@ -266,6 +269,16 @@ fn wake(inbox: &Inbox) {
         // SAFETY: see `Looper`; the looper was acquired and is never
         // released.
         unsafe { ndk::ALooper_wake(looper) };
+    }
+}
+
+/// Queue `event`, a URL or files to open, or keep it for the launch when
+/// the app has not launched yet.
+fn open(event: RawEvent) {
+    if LOOP.with(|l| l.launched.get()) {
+        push(event);
+    } else {
+        LOOP.with(|l| l.early_opens.borrow_mut().push(event));
     }
 }
 
@@ -495,8 +508,9 @@ struct Loop {
     access: RefCell<Option<accesskit_android::InjectingAdapter>>,
     /// The app's answer to the drag from another app over the view.
     arrival: RefCell<Option<crate::DropReply>>,
-    /// The URLs to open that came before launch, delivered right after it.
-    early_urls: RefCell<Vec<String>>,
+    /// The URLs and files to open that came before launch, delivered right
+    /// after it.
+    early_opens: RefCell<Vec<RawEvent>>,
     /// The gamepads the activity reports, once asked for.
     pads: RefCell<crate::gamepad::android::Feed>,
     pads_started: Cell<bool>,
@@ -557,7 +571,7 @@ thread_local! {
         finishing: Cell::new(false),
         access: RefCell::new(None),
         arrival: RefCell::new(None),
-        early_urls: RefCell::new(Vec::new()),
+        early_opens: RefCell::new(Vec::new()),
         pads: RefCell::new(crate::gamepad::android::Feed::default()),
         pads_started: Cell::new(false),
         drawn: Cell::new(false),
@@ -845,13 +859,8 @@ fn apply(msg: Msg) {
                 push(RawEvent::LowMemory);
             }
         }
-        Msg::OpenUrl(url) => {
-            if LOOP.with(|l| l.launched.get()) {
-                push(RawEvent::OpenUrl { url });
-            } else {
-                LOOP.with(|l| l.early_urls.borrow_mut().push(url));
-            }
-        }
+        Msg::OpenUrl(url) => open(RawEvent::OpenUrl { url }),
+        Msg::OpenFiles(paths) => open(RawEvent::OpenFiles { paths }),
         Msg::Touch(touch) => apply_touch(&touch),
         Msg::Motion([dx, dy]) => LOOP.with(|l| {
             if l.window_open.get() {
@@ -1085,8 +1094,8 @@ fn apply_surface(surface: Surface) {
         if !LOOP.with(|l| l.launched.replace(true)) {
             LOOP.with(|l| l.size.set(size));
             push(RawEvent::AppLaunched);
-            for url in LOOP.with(|l| l.early_urls.take()) {
-                push(RawEvent::OpenUrl { url });
+            for event in LOOP.with(|l| l.early_opens.take()) {
+                push(event);
             }
             return;
         }

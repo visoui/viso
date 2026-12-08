@@ -155,17 +155,55 @@ public class VisoActivity extends Activity
     }
 
     /**
-     * Hand the URL an intent asks the app to view to the native loop: a link
-     * of a scheme or host the manifest declares. A relaunch from the recent
-     * apps repeats the intent that once started the app, so it opens nothing.
+     * Hand what an intent asks the app to view or edit to the native loop: a
+     * link of a scheme or host the manifest declares, or a file of one of its
+     * document types. A relaunch from the recent apps repeats the intent that
+     * once started the app, so it opens nothing.
      */
-    private static void openLink(Intent intent) {
-        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())
-                || intent.getData() == null
+    private void openLink(Intent intent) {
+        if (intent == null || intent.getData() == null
                 || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
             return;
         }
-        nativeOpenUrl(intent.getData().toString());
+        Uri data = intent.getData();
+        String action = intent.getAction();
+        String scheme = data.getScheme();
+        if ("content".equals(scheme) || "file".equals(scheme)) {
+            if (Intent.ACTION_VIEW.equals(action) || Intent.ACTION_EDIT.equals(action)) {
+                openFile(data);
+            }
+        } else if (Intent.ACTION_VIEW.equals(action)) {
+            nativeOpenUrl(data.toString());
+        }
+    }
+
+    /**
+     * Copy the file {@code uri} names into the app's cache, off the main
+     * thread, and hand the copy's path to the native loop: what another app
+     * hands over is readable only through the resolver, and only for as long
+     * as the intent lasts. Copies a week old go first.
+     */
+    private void openFile(Uri uri) {
+        android.content.ContentResolver resolver = getContentResolver();
+        java.io.File cache = getCacheDir();
+        new Thread(() -> {
+            long stale = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000;
+            java.io.File[] old = cache.listFiles(
+                    f -> f.getName().startsWith("viso-open-") && f.lastModified() < stale);
+            for (int i = 0; old != null && i < old.length; i++) {
+                java.io.File[] inside = old[i].listFiles();
+                for (int j = 0; inside != null && j < inside.length; j++) {
+                    inside[j].delete();
+                }
+                old[i].delete();
+            }
+            java.io.File folder = new java.io.File(cache, "viso-open-" + System.nanoTime());
+            folder.mkdirs();
+            java.io.File copy = VisoView.copyOut(resolver, uri, folder, 0);
+            if (copy != null) {
+                nativeOpenFiles(new String[] {copy.getPath()});
+            }
+        }, "viso-open").start();
     }
 
     /**
@@ -907,6 +945,7 @@ public class VisoActivity extends Activity
     static native void nativeImeEdit(int kind, long start, long end, String text, int caret);
 
     static native void nativeOpenUrl(String url);
+    static native void nativeOpenFiles(String[] paths);
 
     /**
      * A step of a drag from another app: over the view at ({@code x}, {@code y}) in px, offering

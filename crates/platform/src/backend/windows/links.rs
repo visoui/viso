@@ -1,10 +1,11 @@
-//! The URLs the app is opened with. Windows starts the program with the URL
-//! as its argument, so each start first looks for an instance of the app
-//! already running (a message-only window named for it) and hands that one
-//! its URLs with `WM_COPYDATA`, then ends; otherwise it becomes the instance
-//! others hand theirs to. An app not installed from an MSIX registers itself
-//! as the handler of its schemes under the user's classes, as nothing
-//! installed it.
+//! The URLs and files the app is opened with. Windows starts the program
+//! with the URL or the file's path as its argument, so each start first
+//! looks for an instance of the app already running (a message-only window
+//! named for it) and hands that one what it opens with `WM_COPYDATA`, a file
+//! as its `file:` URI, then ends; otherwise it becomes the instance others
+//! hand theirs to. An app not installed from an MSIX registers itself under
+//! the user's classes as the handler of its schemes, and as a program that
+//! opens its document types, as nothing installed it.
 
 use std::cell::RefCell;
 use std::rc::Weak;
@@ -18,6 +19,7 @@ use ::windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
 };
 use ::windows::Win32::System::Threading::GetCurrentThreadId;
+use ::windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use ::windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowExW,
     GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, PostThreadMessageW, RegisterClassExW,
@@ -26,10 +28,12 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
 };
 use ::windows::core::{PCWSTR, w};
 
-use super::super::links::{declared_schemes, instance_name, is_link, launch_urls};
+use super::super::links::{
+    declared_extensions, declared_schemes, declares_any, events, instance_name, is_open,
+    launch_opens,
+};
 use super::super::win32_translate::wide;
 use super::{PumpQueue, WM_WAKE};
-use crate::event::RawEvent;
 
 /// The class of the window an instance receives other starts' URLs on.
 const CLASS: PCWSTR = w!("VisoLinks");
@@ -43,14 +47,15 @@ thread_local! {
     static QUEUE: RefCell<Weak<RefCell<PumpQueue>>> = const { RefCell::new(Weak::new()) };
 }
 
-/// The URLs this start opens, once launched. With an instance of the app
-/// already running, hands them to it and ends the process instead. Nothing
-/// for an app that declares no scheme.
+/// The URLs and files (as `file:` URIs) this start opens, once launched.
+/// With an instance of the app already running, hands them to it and ends
+/// the process instead. Nothing for an app that declares no scheme and no
+/// document type.
 pub(super) fn claim(queue: &super::Shared, hinstance: HINSTANCE) -> Vec<String> {
-    if declared_schemes().next().is_none() {
+    if !declares_any() {
         return Vec::new();
     }
-    let urls = launch_urls();
+    let urls = launch_opens();
     let name = wide(&instance_name());
     if !urls.is_empty() && hand_over(&name, &urls) {
         std::process::exit(0);
@@ -59,6 +64,7 @@ pub(super) fn claim(queue: &super::Shared, hinstance: HINSTANCE) -> Vec<String> 
     listen(&name, hinstance);
     if !packaged() {
         register_schemes();
+        register_documents();
     }
     urls
 }
@@ -158,7 +164,7 @@ unsafe extern "system" fn links_proc(
         let units = std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2);
         String::from_utf16(units).ok()
     };
-    let Some(url) = url.filter(|url| is_link(url, declared_schemes())) else {
+    let Some(url) = url.filter(|url| is_open(url)) else {
         return LRESULT(0);
     };
     let Some(queue) = QUEUE.with(|q| q.borrow().upgrade()) else {
@@ -167,7 +173,7 @@ unsafe extern "system" fn links_proc(
     let Ok(mut pump) = queue.try_borrow_mut() else {
         return LRESULT(0);
     };
-    pump.events.push_back(RawEvent::OpenUrl { url });
+    pump.events.extend(events(vec![url]));
     let front = pump
         .windows
         .iter()
@@ -215,6 +221,43 @@ fn register_schemes() {
         set_string(&key, Some(w!("URL Protocol")), "");
         set_string(&open, None, &command);
     }
+}
+
+/// Registers this executable as a program that opens each declared
+/// document extension, under the user's classes: a ProgID of its own,
+/// named for the instance, among each extension's `OpenWithProgids`, so it
+/// is offered in "Open with" without taking the default from what the user
+/// chose.
+fn register_documents() {
+    if declared_extensions().next().is_none() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let prog_id = format!("{}.Document", instance_name());
+    let open = wide(&format!(
+        "Software\\Classes\\{prog_id}\\shell\\open\\command"
+    ));
+    if read_string(&open).as_deref() == Some(command.as_str()) {
+        return;
+    }
+    let name = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    set_string(&wide(&format!("Software\\Classes\\{prog_id}")), None, &name);
+    set_string(&open, None, &command);
+    let prog_id = wide(&prog_id);
+    for ext in declared_extensions() {
+        let key = wide(&format!("Software\\Classes\\.{ext}\\OpenWithProgids"));
+        // An empty value names the ProgID, as Windows lists them.
+        set_string(&key, Some(PCWSTR(prog_id.as_ptr())), "");
+    }
+    // SAFETY: a notification with no items, which Explorer reads to drop
+    // the associations it cached.
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
 /// The default string of the user's key `key`, a NUL-terminated path.

@@ -17,6 +17,7 @@
 //!   handler may clear to keep the window open.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::accessibility::AccessRequest;
@@ -1146,6 +1147,12 @@ pub enum RawEvent {
     /// was running. Delivered after [`RawEvent::AppLaunched`], in the order
     /// the OS handed them over; one that came before launch waits for it.
     OpenUrl { url: String },
+    /// The app was asked to open `paths`, files of the kinds it declares:
+    /// opened from a file manager, an "Open With" menu or a drop on its
+    /// icon, whether it started for them or was running. Each is an
+    /// absolute path the app can read: on iOS and Android a copy the system
+    /// made for it. Delivered as [`RawEvent::OpenUrl`] is, in order with it.
+    OpenFiles { paths: Vec<PathBuf> },
     /// The user's locale changed, a BCP 47 tag such as `en-US` or
     /// `zh-Hans-CN`. The current one is also readable from
     /// [`PlatformApp::locale`](crate::PlatformApp::locale).

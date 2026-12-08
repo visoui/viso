@@ -265,6 +265,7 @@ pub trait Application: Sized + 'static :: fn menu(&self) -> Option<viso_platform
 pub trait Application: Sized + 'static :: fn new(cx: &mut AppCx) -> Self
 pub trait Application: Sized + 'static :: fn on_lifecycle(&mut self, cx: &mut viso_ui::EventCx<'_>, event: Lifecycle)
 pub trait Application: Sized + 'static :: fn on_menu_command( &mut self, cx: &mut viso_ui::EventCx<'_>, command: viso_platform::MenuCommandId, )
+pub trait Application: Sized + 'static :: fn on_open_files(&mut self, cx: &mut viso_ui::EventCx<'_>, paths: &[std::path::PathBuf])
 pub trait Application: Sized + 'static :: fn on_open_url(&mut self, cx: &mut viso_ui::EventCx<'_>, url: &str)
 pub trait Application: Sized + 'static :: fn on_tray(&mut self, cx: &mut viso_ui::EventCx<'_>, event: shell::TrayEvent)
 pub trait Application: Sized + 'static :: fn window_config(&self) -> WindowConfig

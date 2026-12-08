@@ -258,13 +258,13 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
         }
     }
 
-    /// Hand a URL to open to the driver with a live context: what the app
-    /// does with it is like input, and the driver names the windows to
-    /// frame.
-    fn open_url(&mut self, app: &mut dyn PlatformApp, url: &str) {
+    /// Hand a URL or files to open to the driver with a live context: what
+    /// the app does with them is like input, and the driver names the
+    /// windows to frame.
+    fn open(&mut self, app: &mut dyn PlatformApp, open: impl FnOnce(&mut D, &mut RuntimeCx<'_>)) {
         let (state_dirty, posted) = {
             let mut cx = RuntimeCx::new(app, Duration::ZERO, self.clock.now());
-            self.driver.on_open_url(&mut cx, url);
+            open(&mut self.driver, &mut cx);
             (cx.state_dirty_requested(), cx.take_posted())
         };
         self.reasons.add(RedrawReason::InputDirty);
@@ -673,7 +673,8 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
                 self.driver.on_locale(&locale);
                 self.reasons.add(RedrawReason::InputDirty);
             }
-            RawEvent::OpenUrl { url } => self.open_url(app, &url),
+            RawEvent::OpenUrl { url } => self.open(app, |d, cx| d.on_open_url(cx, &url)),
+            RawEvent::OpenFiles { paths } => self.open(app, |d, cx| d.on_open_files(cx, &paths)),
             RawEvent::CopyRequested { window, cut, reply } => {
                 // The driver answers synchronously through `reply`; the backend
                 // reads it once this returns. A cut edits content, so redraw.
@@ -1219,6 +1220,7 @@ mod tests {
         copies: Vec<bool>,
         surfaces: Vec<(WindowId, bool)>,
         urls: Vec<String>,
+        files: Vec<std::path::PathBuf>,
     }
 
     impl FrameDriver for LifecycleDriver {
@@ -1247,6 +1249,9 @@ mod tests {
         }
         fn on_open_url(&mut self, _cx: &mut RuntimeCx<'_>, url: &str) {
             self.urls.push(url.to_owned());
+        }
+        fn on_open_files(&mut self, _cx: &mut RuntimeCx<'_>, paths: &[std::path::PathBuf]) {
+            self.files.extend_from_slice(paths);
         }
     }
 
@@ -1332,6 +1337,17 @@ mod tests {
         });
         assert_eq!(sched.state.driver.urls, ["notes://item/7"]);
         assert_eq!(flow, ControlFlow::Poll, "what the app did with it is drawn");
+    }
+
+    #[test]
+    fn files_to_open_reach_the_driver_and_ask_for_a_frame() {
+        let mut sched = lifecycle_scheduler();
+        let paths = vec!["/a/b.note".into(), "/c.note".into()];
+        let flow = sched.handle(RawEvent::OpenFiles {
+            paths: paths.clone(),
+        });
+        assert_eq!(sched.state.driver.files, paths);
+        assert_eq!(flow, ControlFlow::Poll);
     }
 
     #[test]

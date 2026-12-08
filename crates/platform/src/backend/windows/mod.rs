@@ -809,12 +809,8 @@ impl PlatformApp for WinApp {
         if handler.handle(self, RawEvent::AppLaunched) == ControlFlow::Exit {
             return;
         }
-        for url in std::mem::take(&mut self.launch_urls) {
-            self.shared
-                .borrow_mut()
-                .events
-                .push_back(RawEvent::OpenUrl { url });
-        }
+        let opens = super::links::events(std::mem::take(&mut self.launch_urls));
+        self.shared.borrow_mut().events.extend(opens);
         // Clears the drive on every exit path, including unwind out of an OS
         // turn.
         let queue = self.shared.clone();

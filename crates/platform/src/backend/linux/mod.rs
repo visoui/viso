@@ -109,8 +109,9 @@ pub(crate) enum Wake {
         window: WindowId,
         request: AccessRequest,
     },
-    /// A later start of the app handed it a URL to open.
-    OpenUrl(String),
+    /// A later start of the app handed it a URL, or a file's `file:` URI,
+    /// to open.
+    Open(String),
     /// The tray icon was clicked.
     #[cfg(any(feature = "x11", feature = "wayland"))]
     Tray(crate::shell::TrayEvent),
@@ -374,7 +375,11 @@ impl Pump {
                     self.push(RawEvent::Drop(step));
                 }
             }
-            Wake::OpenUrl(url) => self.push(RawEvent::OpenUrl { url }),
+            Wake::Open(open) => {
+                for event in links::events(vec![open]) {
+                    self.push(event);
+                }
+            }
             #[cfg(any(feature = "x11", feature = "wayland"))]
             Wake::Tray(event) => self.push(RawEvent::Tray(event)),
             #[cfg(any(feature = "x11", feature = "wayland"))]
@@ -522,13 +527,13 @@ pub(crate) fn run<D: Display>(
     handler: &mut dyn AppHandler,
 ) {
     let (urls, _socket) = links::serve(move |url| {
-        waker.send(Wake::OpenUrl(url));
+        waker.send(Wake::Open(url));
     });
     if handler.handle(app, RawEvent::AppLaunched) == ControlFlow::Exit {
         return;
     }
-    for url in urls {
-        display.borrow_mut().pump().push(RawEvent::OpenUrl { url });
+    for event in links::events(urls) {
+        display.borrow_mut().pump().push(event);
     }
     let mut flow = ControlFlow::Wait;
     loop {

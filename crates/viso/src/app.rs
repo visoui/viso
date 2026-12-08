@@ -78,6 +78,20 @@ pub trait Application: Sized + 'static {
         let _ = (cx, url);
     }
 
+    /// Open `paths`, files of a kind `[[package.documents]]` declares in
+    /// `Viso.toml` that the app was asked to open: from a file manager, an
+    /// "Open With" menu or a drop on its Dock icon. Each is an absolute
+    /// path the app can read; on iOS and Android it is a copy the system
+    /// made in the app's own storage. Called as
+    /// [`on_open_url`](Self::on_open_url) is: for the files that started the
+    /// app and for those that arrive while it runs, in order with the links,
+    /// once the app has built its window. On Windows and Linux a second
+    /// start of the app hands its files to the one running and ends. The
+    /// default ignores every file.
+    fn on_open_files(&mut self, cx: &mut viso_ui::EventCx<'_>, paths: &[std::path::PathBuf]) {
+        let _ = (cx, paths);
+    }
+
     /// Answer a change in where the app stands in its OS lifecycle. `cx` is
     /// the launch window's, as [`on_open_url`](Self::on_open_url) gets.
     ///

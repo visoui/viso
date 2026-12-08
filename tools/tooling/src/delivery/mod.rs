@@ -331,6 +331,16 @@ impl Plan {
         if !links.is_empty() {
             rows.push(("links", links.join(", ")));
         }
+        let documents: Vec<String> = m
+            .links
+            .documents
+            .iter()
+            .flat_map(|doc| &doc.extensions)
+            .map(|ext| format!(".{ext}"))
+            .collect();
+        if !documents.is_empty() {
+            rows.push(("documents", documents.join(", ")));
+        }
         rows.push(("signing", self.signing.signer.summary()));
         let mut text = format!("Package {name} ({profile})\n");
         for (key, value) in rows {

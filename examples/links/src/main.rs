@@ -1,7 +1,8 @@
-//! An app links open: `Viso.toml` declares the `visolinks` scheme, so the
-//! system starts the app for `visolinks://…`, or hands the link to the app
-//! while it runs, and `on_open_url` receives each one. The app prints every
-//! link and counts them in a state cell.
+//! An app links and files open: `Viso.toml` declares the `visolinks` scheme
+//! and the `.visonote` document type, so the system starts the app for
+//! `visolinks://…` or such a file, or hands it to the app while it runs, and
+//! `on_open_url` and `on_open_files` receive each one. The app prints every
+//! link and file and counts them in a state cell.
 
 use viso::prelude::*;
 
@@ -36,6 +37,17 @@ impl Application for Links {
         let count = opened.get(cx).unwrap_or(0) + 1;
         opened.set(cx, count);
         viso::println!("opened link {count}: {url}");
+    }
+
+    fn on_open_files(&mut self, cx: &mut EventCx<'_>, paths: &[std::path::PathBuf]) {
+        let Some(opened) = self.opened else {
+            return;
+        };
+        for path in paths {
+            let count = opened.get(cx).unwrap_or(0) + 1;
+            opened.set(cx, count);
+            viso::println!("opened file {count}: {}", path.display());
+        }
     }
 }
 

@@ -122,8 +122,9 @@ pub(crate) struct AppDriver<A: Application> {
     pub(crate) app_menu: Option<viso_platform::Menu>,
     /// The picks of the windows' drawn menu bars, until a frame takes them.
     pub(crate) menu_picks: app_menu::Picks,
-    /// The links the app was asked to open that it has no window for yet.
-    pub(crate) pending_urls: Vec<String>,
+    /// The links and files the app was asked to open that it has no window
+    /// for yet, in the order they came.
+    pub(crate) asked_to_open: Vec<Open>,
     /// The window that took the focus last: where a menu command or a tray
     /// click is handled.
     pub(crate) focused_window: Option<WindowId>,
@@ -571,17 +572,26 @@ pub(crate) fn at_root(ws: &mut WindowState, mut f: impl FnMut(&mut viso_ui::Even
     }
 }
 
+/// What the app was asked to open.
+pub(crate) enum Open {
+    Url(String),
+    Files(Vec<std::path::PathBuf>),
+}
+
 impl<A: Application> AppDriver<A> {
-    /// Hand the app each link it was asked to open, in order, once it has a
-    /// window: with the launch window's context placed at its root, applying
-    /// what the app asked of the tree as a handler's requests are, and
-    /// framing the window.
-    pub(crate) fn open_pending_urls(&mut self, cx: &mut RuntimeCx<'_>) {
+    /// Hand the app each link and file it was asked to open, in order, once
+    /// it has a window: with the launch window's context placed at its root,
+    /// applying what the app asked of the tree as a handler's requests are,
+    /// and framing the window.
+    pub(crate) fn open_pending(&mut self, cx: &mut RuntimeCx<'_>) {
         let (Some(app), Some(ws)) = (self.app.as_mut(), self.windows.first_mut()) else {
             return;
         };
-        for url in std::mem::take(&mut self.pending_urls) {
-            at_root(ws, |ev| app.on_open_url(ev, &url));
+        for open in std::mem::take(&mut self.asked_to_open) {
+            match open {
+                Open::Url(url) => at_root(ws, |ev| app.on_open_url(ev, &url)),
+                Open::Files(paths) => at_root(ws, |ev| app.on_open_files(ev, &paths)),
+            }
         }
         cx.request_redraw(ws.window);
     }
@@ -681,7 +691,7 @@ impl<A: Application> AppDriver<A> {
             accessibility: true,
             app_menu: None,
             menu_picks: Default::default(),
-            pending_urls: Vec::new(),
+            asked_to_open: Vec::new(),
             focused_window: None,
             shell: shell::Shown::default(),
             captures: Vec::new(),

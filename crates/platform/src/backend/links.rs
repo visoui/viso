@@ -1,8 +1,13 @@
-//! The URLs a desktop app is opened with: the OS starts the program with the
-//! URL as an argument, and a second start hands it to the instance already
-//! running.
+//! The URLs and files a desktop app is opened with: the OS starts the
+//! program with the URL or the file's path as an argument, and a second
+//! start hands it to the instance already running. A file goes between
+//! starts as its `file:` URI.
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use crate::drop::{file_path, file_uri};
+use crate::event::RawEvent;
 
 /// The URL schemes the app declares, as its build names them
 /// (`VISO_URL_SCHEMES`, comma-separated); none for a build that names none.
@@ -25,21 +30,105 @@ pub(crate) fn is_link<'a>(url: &str, mut schemes: impl Iterator<Item = &'a str>)
         && schemes.any(|s| s.eq_ignore_ascii_case(scheme))
 }
 
-/// The arguments among `args` (the program's name excluded) that are URLs of
-/// `schemes`, in order.
-pub(crate) fn urls_in<'a>(
+/// The extensions of the document types the app declares, as its build
+/// names them (`VISO_DOCUMENTS`, comma-separated); none for a build that
+/// names none.
+pub(crate) fn declared_extensions() -> impl Iterator<Item = &'static str> + Clone {
+    option_env!("VISO_DOCUMENTS")
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether the app declares a scheme or a document type, which a start may
+/// be opened with.
+pub(crate) fn declares_any() -> bool {
+    declared_schemes().next().is_some() || declared_extensions().next().is_some()
+}
+
+/// The file `arg` names, when it is one of `extensions` and there: a `file:`
+/// URI, or a path, relative to `cwd` or absolute; made absolute.
+fn document_in<'a>(
+    arg: &str,
+    mut extensions: impl Iterator<Item = &'a str>,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    let path = match file_path(arg) {
+        Some(path) => path,
+        None if arg.contains("://")
+            || arg.starts_with('-')
+            || arg.chars().any(char::is_control) =>
+        {
+            return None;
+        }
+        None => std::path::absolute(cwd.join(arg)).ok()?,
+    };
+    let ext = path.extension()?.to_str()?;
+    (extensions.any(|e| e.eq_ignore_ascii_case(ext)) && path.is_file()).then_some(path)
+}
+
+/// What among `args` (the program's name excluded) opens the app, in order:
+/// each URL of `schemes` as it is, each file of `extensions` as its `file:`
+/// URI.
+pub(crate) fn opens_in<'a>(
     args: impl IntoIterator<Item = OsString>,
     schemes: impl Iterator<Item = &'a str> + Clone,
+    extensions: impl Iterator<Item = &'a str> + Clone,
+    cwd: &Path,
 ) -> Vec<String> {
     args.into_iter()
         .filter_map(|arg| arg.into_string().ok())
-        .filter(|arg| is_link(arg, schemes.clone()))
+        .filter_map(|arg| {
+            if is_link(&arg, schemes.clone()) && file_path(&arg).is_none() {
+                Some(arg)
+            } else {
+                file_uri(&document_in(&arg, extensions.clone(), cwd)?)
+            }
+        })
         .collect()
 }
 
-/// The URLs of the declared schemes the program was started with.
-pub(crate) fn launch_urls() -> Vec<String> {
-    urls_in(std::env::args_os().skip(1), declared_schemes())
+/// The URLs and files of what the app declares that the program was
+/// started with, as [`opens_in`] gives them.
+pub(crate) fn launch_opens() -> Vec<String> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    opens_in(
+        std::env::args_os().skip(1),
+        declared_schemes(),
+        declared_extensions(),
+        &cwd,
+    )
+}
+
+/// Whether `open`, handed over by another start, opens the app: a URL of a
+/// declared scheme, or the `file:` URI of a file of a declared type.
+pub(crate) fn is_open(open: &str) -> bool {
+    match file_path(open) {
+        Some(path) => document_in(
+            &path.to_string_lossy(),
+            declared_extensions(),
+            Path::new("/"),
+        )
+        .is_some(),
+        None => is_link(open, declared_schemes()),
+    }
+}
+
+/// The events for `opens`, in order: one for each link, one for each run of
+/// files.
+pub(crate) fn events(opens: Vec<String>) -> Vec<RawEvent> {
+    let mut out: Vec<RawEvent> = Vec::new();
+    for open in opens {
+        match file_path(&open) {
+            Some(path) => match out.last_mut() {
+                Some(RawEvent::OpenFiles { paths }) => paths.push(path),
+                _ => out.push(RawEvent::OpenFiles { paths: vec![path] }),
+            },
+            None => out.push(RawEvent::OpenUrl { url: open }),
+        }
+    }
+    out
 }
 
 /// A name for this app's running instance: the executable's name and a hash
@@ -91,11 +180,73 @@ mod tests {
             "x-notes:/b",
         ]
         .map(OsString::from);
+        let cwd = Path::new("/");
         assert_eq!(
-            urls_in(args, schemes.iter().copied()),
+            opens_in(args, schemes.iter().copied(), [].into_iter(), cwd),
             ["notes://open/42", "NOTES:item", "x-notes:/b"]
         );
-        assert!(urls_in([OsString::from("notes://a")], [].into_iter()).is_empty());
+        let none = opens_in(
+            [OsString::from("notes://a")],
+            [].into_iter(),
+            [].into_iter(),
+            cwd,
+        );
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn files_of_the_declared_extensions_open_as_their_uris() {
+        let dir = std::env::temp_dir().join(format!("viso-links-files-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub dir")).unwrap();
+        for file in ["a.note", "sub dir/B.NOTE", "c.txt"] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        let uri = |name: &str| file_uri(&dir.join(name)).unwrap();
+        let args = [
+            "a.note".to_owned(),
+            "--verbose".to_owned(),
+            "notes://open/1".to_owned(),
+            "c.txt".to_owned(),
+            "missing.note".to_owned(),
+            dir.join("sub dir/B.NOTE").display().to_string(),
+            uri("a.note"),
+        ]
+        .map(OsString::from);
+        let opens = opens_in(args, ["notes"].into_iter(), ["note"].into_iter(), &dir);
+        assert_eq!(
+            opens,
+            [
+                uri("a.note"),
+                "notes://open/1".to_owned(),
+                uri("sub dir/B.NOTE"),
+                uri("a.note"),
+            ]
+        );
+        assert_eq!(
+            events(opens),
+            [
+                RawEvent::OpenFiles {
+                    paths: vec![dir.join("a.note")]
+                },
+                RawEvent::OpenUrl {
+                    url: "notes://open/1".to_owned()
+                },
+                RawEvent::OpenFiles {
+                    paths: vec![dir.join("sub dir/B.NOTE"), dir.join("a.note")]
+                },
+            ]
+        );
+        // A `file:` URI is no link, whichever schemes are declared.
+        assert!(
+            opens_in(
+                [OsString::from(uri("c.txt"))],
+                ["file"].into_iter(),
+                [].into_iter(),
+                &dir
+            )
+            .is_empty()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

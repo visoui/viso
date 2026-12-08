@@ -798,7 +798,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
 /// `env` must be the calling thread's environment and `class` the
 /// `VisoActivity` class.
 unsafe fn register_natives(env: *mut JNIEnv, class: jclass) -> bool {
-    let natives: [(&CStr, &CStr, *mut c_void); 29] = [
+    let natives: [(&CStr, &CStr, *mut c_void); 30] = [
         (
             c"nativeStart",
             c"(Ldev/viso/VisoActivity;FIFLjava/lang/String;[Ljava/lang/String;)V",
@@ -868,6 +868,11 @@ unsafe fn register_natives(env: *mut JNIEnv, class: jclass) -> bool {
             c"nativeOpenUrl",
             c"(Ljava/lang/String;)V",
             native_open_url as *mut c_void,
+        ),
+        (
+            c"nativeOpenFiles",
+            c"([Ljava/lang/String;)V",
+            native_open_files as *mut c_void,
         ),
         (
             c"nativePadAdded",
@@ -1440,6 +1445,18 @@ extern "system" fn native_open_url(env: *mut JNIEnv, _class: jclass, url: jstrin
     // SAFETY: `url` is a live string or null.
     if let Some(url) = unsafe { read_string(env, url) } {
         send(Msg::OpenUrl(url));
+    }
+}
+
+extern "system" fn native_open_files(env: *mut JNIEnv, _class: jclass, paths: jobjectArray) {
+    // SAFETY: `paths` is a live `String[]` or null.
+    let paths: Vec<std::path::PathBuf> = unsafe { read_strings(env, paths) }
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .map(Into::into)
+        .collect();
+    if !paths.is_empty() {
+        send(Msg::OpenFiles(paths));
     }
 }
 

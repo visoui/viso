@@ -6,3 +6,8 @@ version = "1.0.0"
 
 [package.links]
 schemes = ["visolinks"]
+
+[[package.documents]]
+name = "Links Note"
+extensions = ["visonote"]
+owned = true

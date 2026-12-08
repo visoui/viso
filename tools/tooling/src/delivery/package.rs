@@ -210,7 +210,7 @@ pub fn make(
                         .into_iter()
                         .map(|(a, _)| a)
                         .collect::<Vec<_>>(),
-                    schemes: &metadata.links.schemes,
+                    links: &metadata.links,
                 });
                 files.push(executable);
                 msix::write(&files, &manifest, &packed).map_err(package)?;
@@ -236,11 +236,14 @@ pub fn make(
                         &metadata.display_name,
                         built.bin,
                         icon_name,
-                        &metadata.links.schemes,
+                        &metadata.links,
                     )
                     .into_bytes(),
                 ),
             ];
+            if let Some(mime) = linux::mime_package(&metadata.links) {
+                entries.push(Entry::file(format!("{top}{name}.xml"), mime.into_bytes()));
+            }
             if let Some(png) = png(512) {
                 entries.push(Entry::file(format!("{top}{name}.png"), png));
             }

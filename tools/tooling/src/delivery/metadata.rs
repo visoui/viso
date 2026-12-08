@@ -9,8 +9,8 @@ use viso_image::snapshot::Image;
 use viso_package::android::{self, MIN_API};
 use viso_package::apple::{self, MIN_IOS};
 use viso_package::windows::msix;
-use viso_package::{Access, Links, Orientations};
-use viso_project::{ConfigCode, ConfigDiagnostic, Orientation, Permission, Project};
+use viso_package::{Access, Document, Links, Orientations};
+use viso_project::{ConfigCode, ConfigDiagnostic, DocumentRole, Orientation, Permission, Project};
 
 use super::fragments::Fragments;
 use super::{Platform, icon};
@@ -184,6 +184,31 @@ impl Metadata {
             w.end_array();
         }
         w.end_object();
+        w.name("documents");
+        w.begin_array();
+        for doc in &self.links.documents {
+            w.begin_object();
+            w.name("name");
+            w.string(&doc.name);
+            w.name("extensions");
+            w.begin_array();
+            for ext in &doc.extensions {
+                w.string(ext);
+            }
+            w.end_array();
+            w.name("mime");
+            w.begin_array();
+            for mime in doc.mime_types() {
+                w.string(&mime);
+            }
+            w.end_array();
+            w.name("role");
+            w.string(if doc.editor { "editor" } else { "viewer" });
+            w.name("owned");
+            w.bool(doc.owned);
+            w.end_object();
+        }
+        w.end_array();
         w.end_object();
     }
 }
@@ -247,13 +272,24 @@ pub fn declared(project: &Project) -> Declared {
     }
 }
 
-/// The URLs that open the app `project` makes.
+/// The URLs and the files that open the app `project` makes.
 fn links(project: &Project) -> Links {
-    let links = &project.manifest.package.links;
+    let package = &project.manifest.package;
     let values = |v: &[viso_project::Spanned<String>]| v.iter().map(|s| s.value.clone()).collect();
     Links {
-        schemes: values(&links.schemes),
-        hosts: values(&links.hosts),
+        schemes: values(&package.links.schemes),
+        hosts: values(&package.links.hosts),
+        documents: package
+            .documents
+            .iter()
+            .map(|doc| Document {
+                name: doc.name.value.clone(),
+                extensions: values(&doc.extensions),
+                mime: values(&doc.mime),
+                editor: doc.role == DocumentRole::Editor,
+                owned: doc.owned,
+            })
+            .collect(),
     }
 }
 
@@ -261,14 +297,30 @@ fn links(project: &Project) -> Links {
 /// for the desktop platforms that hand a URL to the program as an argument.
 pub const SCHEMES_ENV: &str = "VISO_URL_SCHEMES";
 
-/// Names the URL schemes `project` declares to its build, in
-/// [`SCHEMES_ENV`]: the app takes such a URL from its arguments, and an
-/// unpackaged Windows app registers itself for them.
+/// The variable a build names the extensions of the app's document types
+/// in, comma-separated, for the desktop platforms that hand a file to the
+/// program as an argument.
+pub const DOCUMENTS_ENV: &str = "VISO_DOCUMENTS";
+
+/// Names the URL schemes and the document extensions `project` declares to
+/// its build, in [`SCHEMES_ENV`] and [`DOCUMENTS_ENV`]: the app takes such
+/// a URL or file from its arguments, and an unpackaged Windows app registers
+/// itself for them.
 pub fn add_schemes(plan: &mut crate::build::RustPlan, project: &Project) {
-    let schemes = links(project).schemes;
-    if !schemes.is_empty() {
+    let links = links(project);
+    if !links.schemes.is_empty() {
         plan.env
-            .push((SCHEMES_ENV.to_owned(), schemes.join(",").into()));
+            .push((SCHEMES_ENV.to_owned(), links.schemes.join(",").into()));
+    }
+    let extensions: Vec<&str> = links
+        .documents
+        .iter()
+        .flat_map(|doc| &doc.extensions)
+        .map(String::as_str)
+        .collect();
+    if !extensions.is_empty() {
+        plan.env
+            .push((DOCUMENTS_ENV.to_owned(), extensions.join(",").into()));
     }
 }
 
@@ -695,9 +747,12 @@ mod tests {
             "[package]\nname = \"a\"\nversion = \"1.0.0\"\nbundle_id = \"com.example.a\"\n\
              build = 7\norientation = \"landscape\"\n\n[package.icons]\nsource = \"icon.png\"\n\n\
              [package.permissions]\ncamera = \"Scans\"\n\n\
-             [package.links]\nschemes = [\"notes\"]\nhosts = [\"notes.example.com\"]\n",
+             [package.links]\nschemes = [\"notes\"]\nhosts = [\"notes.example.com\"]\n\n\
+             [[package.documents]]\nname = \"Note\"\nextensions = [\"note\"]\nowned = true\n",
         );
         let declared = declared(&p);
+        assert_eq!(declared.links.documents.len(), 1);
+        assert!(declared.links.documents[0].editor && declared.links.documents[0].owned);
         assert_eq!(declared.access(), [Access::Camera]);
         assert_eq!(declared.links.schemes, ["notes"]);
         assert_eq!(declared.links.hosts, ["notes.example.com"]);
@@ -722,6 +777,9 @@ mod tests {
             json.as_str()
                 .contains(r#""links":{"schemes":["notes"],"hosts":["notes.example.com"]}"#)
         );
+        assert!(json.as_str().contains(
+            r#""documents":[{"name":"Note","extensions":["note"],"mime":["application/x-note"],"role":"editor","owned":true}]"#
+        ));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

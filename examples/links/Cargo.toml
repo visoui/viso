@@ -5,8 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# An app the links of `[package.links]` in `Viso.toml` open: `viso run`, or
-# `viso package` and install, then open `visolinks://hello`.
+# An app the links of `[package.links]` and the files of `[[package.documents]]`
+# in `Viso.toml` open: `viso run`, or `viso package` and install, then open
+# `visolinks://hello` or a `.visonote` file.
 [dependencies]
 viso = { workspace = true }
 

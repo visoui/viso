@@ -794,14 +794,18 @@ fn fill_manifest(
 }
 
 /// The activity's intent filters for `links`: one taking every custom
-/// scheme, and one for the `https` links of the hosts, which Android checks
-/// against each host's `/.well-known/assetlinks.json` as the app installs.
+/// scheme, one for the `https` links of the hosts, which Android checks
+/// against each host's `/.well-known/assetlinks.json` as the app installs,
+/// and for each document type one taking its MIME types and, when the
+/// system may not know an extension, one matching the file's name.
 fn intent_filters(links: &Links) -> String {
-    const VIEW: &str = "<action android:name=\"android.intent.action.VIEW\" />\n                \
-        <category android:name=\"android.intent.category.DEFAULT\" />\n                \
-        <category android:name=\"android.intent.category.BROWSABLE\" />";
+    const VIEW: &str = "<action android:name=\"android.intent.action.VIEW\" />";
+    const EDIT: &str = "<action android:name=\"android.intent.action.EDIT\" />";
+    const DEFAULT: &str = "<category android:name=\"android.intent.category.DEFAULT\" />";
+    const BROWSABLE: &str = "<category android:name=\"android.intent.category.BROWSABLE\" />";
+    const INDENT: &str = "\n                ";
     let mut out = String::new();
-    let mut filter = |verify: bool, data: Vec<String>| {
+    let mut filter = |verify: bool, head: &[&str], data: Vec<String>| {
         if data.is_empty() {
             return;
         }
@@ -810,16 +814,19 @@ fn intent_filters(links: &Links) -> String {
         } else {
             ""
         };
-        out.push_str(&format!(
-            "\n            <intent-filter{verify}>\n                {VIEW}"
-        ));
+        out.push_str(&format!("\n            <intent-filter{verify}>"));
+        for line in head {
+            out.push_str(INDENT);
+            out.push_str(line);
+        }
         for line in data {
-            out.push_str(&format!("\n                <data {line} />"));
+            out.push_str(&format!("{INDENT}<data {line} />"));
         }
         out.push_str("\n            </intent-filter>");
     };
     filter(
         false,
+        &[VIEW, DEFAULT, BROWSABLE],
         links
             .schemes
             .iter()
@@ -834,7 +841,41 @@ fn intent_filters(links: &Links) -> String {
                 .iter()
                 .map(|h| format!("android:host=\"{}\"", xml(h))),
         );
-        filter(true, data);
+        filter(true, &[VIEW, DEFAULT, BROWSABLE], data);
+    }
+    let files = ["android:scheme=\"content\"", "android:scheme=\"file\""].map(str::to_owned);
+    for doc in &links.documents {
+        let head: &[&str] = if doc.editor {
+            &[VIEW, EDIT, DEFAULT]
+        } else {
+            &[VIEW, DEFAULT]
+        };
+        let mut data = files.to_vec();
+        data.extend(
+            doc.mime_types()
+                .iter()
+                .map(|m| format!("android:mimeType=\"{}\"", xml(m))),
+        );
+        filter(false, head, data);
+        // A file manager names a type Android does not know as it pleases,
+        // so such a file is matched by its name: a pattern for each count
+        // of dots before the extension, the matcher being lazy.
+        let unknown: Vec<&str> = doc.unknown_extensions().collect();
+        if !unknown.is_empty() {
+            let mut data = files.to_vec();
+            data.push("android:host=\"*\"".to_owned());
+            data.push("android:mimeType=\"*/*\"".to_owned());
+            for ext in unknown {
+                for dots in 0..4 {
+                    data.push(format!(
+                        "android:pathPattern=\".*{}\\\\.{}\"",
+                        "\\\\..*".repeat(dots),
+                        xml(ext)
+                    ));
+                }
+            }
+            filter(false, head, data);
+        }
     }
     out
 }
@@ -932,7 +973,7 @@ mod tests {
             &[Access::Camera, Access::Notifications],
             &Links {
                 schemes: vec!["notes".into()],
-                hosts: Vec::new(),
+                ..Links::default()
             },
         );
         assert_eq!(
@@ -940,6 +981,55 @@ mod tests {
             [Access::Notifications, Access::Camera]
         );
         assert_eq!(packing.manifest.links.schemes, ["notes"]);
+    }
+
+    #[test]
+    fn each_document_type_is_opened_by_its_mime_types_and_unknown_names() {
+        let doc = |exts: &[&str], editor, owned| crate::Document {
+            name: "Doc".into(),
+            extensions: exts.iter().map(|e| (*e).into()).collect(),
+            mime: Vec::new(),
+            editor,
+            owned,
+        };
+        let filters = intent_filters(&Links {
+            documents: vec![doc(&["md"], false, false), doc(&["note"], true, true)],
+            ..Links::default()
+        });
+        let viewer = "\
+            <intent-filter>
+                <action android:name=\"android.intent.action.VIEW\" />
+                <category android:name=\"android.intent.category.DEFAULT\" />
+                <data android:scheme=\"content\" />
+                <data android:scheme=\"file\" />
+                <data android:mimeType=\"text/markdown\" />
+            </intent-filter>";
+        assert!(filters.contains(viewer), "{filters}");
+        let owned = "\
+            <intent-filter>
+                <action android:name=\"android.intent.action.VIEW\" />
+                <action android:name=\"android.intent.action.EDIT\" />
+                <category android:name=\"android.intent.category.DEFAULT\" />
+                <data android:scheme=\"content\" />
+                <data android:scheme=\"file\" />
+                <data android:mimeType=\"application/x-note\" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name=\"android.intent.action.VIEW\" />
+                <action android:name=\"android.intent.action.EDIT\" />
+                <category android:name=\"android.intent.category.DEFAULT\" />
+                <data android:scheme=\"content\" />
+                <data android:scheme=\"file\" />
+                <data android:host=\"*\" />
+                <data android:mimeType=\"*/*\" />
+                <data android:pathPattern=\".*\\\\.note\" />
+                <data android:pathPattern=\".*\\\\..*\\\\.note\" />
+                <data android:pathPattern=\".*\\\\..*\\\\..*\\\\.note\" />
+                <data android:pathPattern=\".*\\\\..*\\\\..*\\\\..*\\\\.note\" />
+            </intent-filter>";
+        assert!(filters.ends_with(owned), "{filters}");
+        assert_eq!(filters.matches("<intent-filter>").count(), 3);
+        assert!(!filters.contains("BROWSABLE"));
     }
 
     #[test]
@@ -984,6 +1074,7 @@ mod tests {
             links: Links {
                 schemes: vec!["notes".into(), "x-notes".into()],
                 hosts: vec!["notes.example.com".into(), "*.example.org".into()],
+                documents: Vec::new(),
             },
         };
         let filled = fill_manifest(&template, &notes, "notes", &[]).unwrap();

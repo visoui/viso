@@ -50,7 +50,8 @@ pub enum Access {
     Network,
 }
 
-/// The URLs the system opens an app for.
+/// What the system opens an app for: the URLs of its schemes and hosts, and
+/// the files of its document types.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Links {
     /// Custom schemes, lowercase, without `://`.
@@ -58,13 +59,121 @@ pub struct Links {
     /// Hosts whose `https` links open the app once the site vouches for it;
     /// `*.` takes every subdomain.
     pub hosts: Vec<String>,
+    /// The kinds of file it opens.
+    pub documents: Vec<Document>,
 }
 
 impl Links {
-    /// Whether no URL opens the app.
+    /// Whether nothing opens the app.
     pub fn is_empty(&self) -> bool {
-        self.schemes.is_empty() && self.hosts.is_empty()
+        self.schemes.is_empty() && self.hosts.is_empty() && self.documents.is_empty()
     }
+}
+
+/// A kind of file an app opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    /// The name the system shows for such files.
+    pub name: String,
+    /// The file name extensions, lowercase, without the dot; at least one.
+    pub extensions: Vec<String>,
+    /// The MIME types declared for it; perhaps none.
+    pub mime: Vec<String>,
+    /// Whether the app edits such files, rather than only showing them.
+    pub editor: bool,
+    /// Whether the kind is the app's own, declared to the system by it.
+    pub owned: bool,
+}
+
+impl Document {
+    /// Its MIME types: the declared ones, then each well-known extension's,
+    /// else `application/x-<extension>` for its first.
+    pub fn mime_types(&self) -> Vec<String> {
+        let mut out = self.mime.clone();
+        if !self.owned {
+            for ext in &self.extensions {
+                if let Some(known) = well_known(ext)
+                    && !out.iter().any(|m| m == known.mime)
+                {
+                    out.push(known.mime.to_owned());
+                }
+            }
+        }
+        if out.is_empty() {
+            out.push(format!("application/x-{}", self.extensions[0]));
+        }
+        out
+    }
+
+    /// The extensions the system may not know: every one of a kind of the
+    /// app's own, else those not [well known](well_known).
+    pub fn unknown_extensions(&self) -> impl Iterator<Item = &str> {
+        self.extensions
+            .iter()
+            .map(String::as_str)
+            .filter(|ext| self.owned || well_known(ext).is_none())
+    }
+}
+
+/// A kind of file every system knows, as each names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Known {
+    /// Apple's Uniform Type Identifier.
+    pub uti: &'static str,
+    pub mime: &'static str,
+}
+
+/// The kind of file the extension `ext` names on every system, when it is a
+/// common one.
+pub fn well_known(ext: &str) -> Option<Known> {
+    let (uti, mime) = match ext {
+        "txt" | "text" => ("public.plain-text", "text/plain"),
+        "md" | "markdown" => ("net.daringfireball.markdown", "text/markdown"),
+        "rtf" => ("public.rtf", "text/rtf"),
+        "html" | "htm" => ("public.html", "text/html"),
+        "xml" => ("public.xml", "application/xml"),
+        "json" => ("public.json", "application/json"),
+        "yaml" | "yml" => ("public.yaml", "application/yaml"),
+        "csv" => ("public.comma-separated-values-text", "text/csv"),
+        "tsv" => (
+            "public.tab-separated-values-text",
+            "text/tab-separated-values",
+        ),
+        "pdf" => ("com.adobe.pdf", "application/pdf"),
+        "epub" => ("org.idpf.epub-container", "application/epub+zip"),
+        "png" => ("public.png", "image/png"),
+        "jpg" | "jpeg" => ("public.jpeg", "image/jpeg"),
+        "gif" => ("com.compuserve.gif", "image/gif"),
+        "webp" => ("org.webmproject.webp", "image/webp"),
+        "heic" => ("public.heic", "image/heic"),
+        "tif" | "tiff" => ("public.tiff", "image/tiff"),
+        "bmp" => ("com.microsoft.bmp", "image/bmp"),
+        "ico" => ("com.microsoft.ico", "image/vnd.microsoft.icon"),
+        "svg" => ("public.svg-image", "image/svg+xml"),
+        "mp3" => ("public.mp3", "audio/mpeg"),
+        "m4a" => ("com.apple.m4a-audio", "audio/mp4"),
+        "wav" => ("com.microsoft.waveform-audio", "audio/wav"),
+        "mp4" => ("public.mpeg-4", "video/mp4"),
+        "mov" => ("com.apple.quicktime-movie", "video/quicktime"),
+        "zip" => ("public.zip-archive", "application/zip"),
+        "gz" => ("org.gnu.gnu-zip-archive", "application/gzip"),
+        "ics" => ("com.apple.ical.ics", "text/calendar"),
+        "vcf" => ("public.vcard", "text/vcard"),
+        "docx" => (
+            "org.openxmlformats.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        "xlsx" => (
+            "org.openxmlformats.spreadsheetml.sheet",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        "pptx" => (
+            "org.openxmlformats.presentationml.presentation",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ),
+        _ => return None,
+    };
+    Some(Known { uti, mime })
 }
 
 /// The orientations a mobile app turns to.
@@ -176,6 +285,29 @@ pub(crate) fn io<T>(path: &Path, result: std::io::Result<T>) -> Result<T, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn document(extensions: &[&str], mime: &[&str], owned: bool) -> Document {
+        Document {
+            name: "Doc".to_owned(),
+            extensions: extensions.iter().map(|e| (*e).to_owned()).collect(),
+            mime: mime.iter().map(|m| (*m).to_owned()).collect(),
+            editor: true,
+            owned,
+        }
+    }
+
+    #[test]
+    fn a_document_names_its_mime_types_and_the_extensions_a_system_may_not_know() {
+        let markdown = document(&["md", "markdown"], &[], false);
+        assert_eq!(markdown.mime_types(), ["text/markdown"]);
+        assert_eq!(markdown.unknown_extensions().count(), 0);
+        let mixed = document(&["txt", "log"], &["text/x-log"], false);
+        assert_eq!(mixed.mime_types(), ["text/x-log", "text/plain"]);
+        assert_eq!(mixed.unknown_extensions().collect::<Vec<_>>(), ["log"]);
+        let own = document(&["note", "md"], &[], true);
+        assert_eq!(own.mime_types(), ["application/x-note"]);
+        assert_eq!(own.unknown_extensions().collect::<Vec<_>>(), ["note", "md"]);
+    }
 
     #[test]
     fn newest_orders_versions_numerically() {

@@ -369,7 +369,7 @@ final class VisoView extends SurfaceView {
     }
 
     /** A copy in {@code folder} of what {@code uri} holds, named as its provider names it. */
-    private static File copyOut(ContentResolver resolver, Uri uri, File folder, int index) {
+    static File copyOut(ContentResolver resolver, Uri uri, File folder, int index) {
         String name = null;
         try (Cursor cursor = resolver.query(uri,
                 new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {

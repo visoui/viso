@@ -1303,7 +1303,10 @@ fn what_a_field_may_be_filled_with_exports_as_its_autocomplete() {
     let index = &page.index;
     assert!(index.contains(r#"autocomplete="new-password""#), "{index}");
     let script = page.script.as_deref().unwrap();
-    assert!(script.contains("P.fill("), "a changing hint is kept current");
+    assert!(
+        script.contains("P.fill("),
+        "a changing hint is kept current"
+    );
 }
 
 #[test]

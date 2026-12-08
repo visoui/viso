@@ -1,15 +1,16 @@
-//! The URLs the app is opened with. The desktop starts the program with the
-//! URL as its argument (`Exec=… %u`), so each start first offers its URLs to
-//! an instance of the app already running, through a socket named for the
-//! app in the user's runtime directory, and ends once one takes them;
-//! otherwise it listens there itself for the next start's.
+//! The URLs and files the app is opened with. The desktop starts the
+//! program with them as its arguments (`Exec=… %u` or `%U`), so each start
+//! first offers them to an instance of the app already running, through a
+//! socket named for the app in the user's runtime directory, and ends once
+//! one takes them; otherwise it listens there itself for the next start's.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use super::super::links::{declared_schemes, instance_name, is_link, launch_urls};
+pub(crate) use super::super::links::events;
+use super::super::links::{declares_any, instance_name, is_open, launch_opens};
 
 /// The most a start hands over at once.
 const MAX_HANDED: u64 = 64 * 1024;
@@ -17,21 +18,22 @@ const MAX_HANDED: u64 = 64 * 1024;
 /// The socket an instance listens on, and where it is.
 type Socket = (UnixListener, PathBuf);
 
-/// What [`claim`] found: the URLs this start opens, and the socket it
-/// listens on, until [`serve`] takes them.
+/// What [`claim`] found: the URLs and files this start opens, and the
+/// socket it listens on, until [`serve`] takes them.
 static CLAIMED: Mutex<Option<(Vec<String>, Option<Socket>)>> = Mutex::new(None);
 
-/// Takes this start's URLs. With an instance of the app already running,
-/// hands them to it and ends the process instead; otherwise listens for the
-/// next start's. Nothing for an app that declares no scheme.
+/// Takes this start's URLs and files. With an instance of the app already
+/// running, hands them to it and ends the process instead; otherwise
+/// listens for the next start's. Nothing for an app that declares no scheme
+/// and no document type.
 pub(crate) fn claim() {
-    if declared_schemes().next().is_none() {
+    if !declares_any() {
         return;
     }
-    let urls = launch_urls();
+    let urls = launch_opens();
     let listener = socket_path().and_then(|path| {
         if let Ok(mut stream) = UnixStream::connect(&path) {
-            // A start with no URL is an instance of its own.
+            // A start with nothing to open is an instance of its own.
             if !urls.is_empty() && hand_over(&mut stream, &urls) {
                 std::process::exit(0);
             }
@@ -62,9 +64,9 @@ fn hand_over(stream: &mut UnixStream, urls: &[String]) -> bool {
     matches!(std::io::Read::read(stream, &mut answer), Ok(1) if answer[0] == b'1')
 }
 
-/// The URLs this start opens, and a thread handing every URL a later start
-/// offers to `open` for as long as the process runs. The socket goes when
-/// the returned guard is dropped.
+/// The URLs and files (as `file:` URIs) this start opens, and a thread
+/// handing every one a later start offers to `open` for as long as the
+/// process runs. The socket goes when the returned guard is dropped.
 pub(crate) fn serve(open: impl Fn(String) + Send + 'static) -> (Vec<String>, Option<Unlink>) {
     let Some((urls, listener)) = CLAIMED.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return (Vec::new(), None);
@@ -76,22 +78,18 @@ pub(crate) fn serve(open: impl Fn(String) + Send + 'static) -> (Vec<String>, Opt
         .name("viso-links".into())
         .spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                take_handed(&mut stream, declared_schemes(), &open);
+                take_handed(&mut stream, is_open, &open);
             }
         });
     (urls, spawned.ok().map(|_| Unlink(path)))
 }
 
-/// Reads the URLs a start hands over on `stream`, passes each of `schemes`
-/// to `open`, and tells the start they were taken.
-fn take_handed<'a>(
-    stream: &mut UnixStream,
-    schemes: impl Iterator<Item = &'a str> + Clone,
-    open: &impl Fn(String),
-) {
+/// Reads what a start hands over on `stream`, passes each line `accept`
+/// takes to `open`, and tells the start they were taken.
+fn take_handed(stream: &mut UnixStream, accept: fn(&str) -> bool, open: &impl Fn(String)) {
     let reader = BufReader::new(std::io::Read::take(&*stream, MAX_HANDED));
     for line in reader.lines().map_while(Result::ok) {
-        if is_link(&line, schemes.clone()) {
+        if accept(&line) {
             open(line);
         }
     }
@@ -131,7 +129,8 @@ mod tests {
         let (sent, received) = mpsc::channel();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            take_handed(&mut stream, ["notes"].into_iter(), &|url| {
+            let notes = |url: &str| super::super::super::links::is_link(url, ["notes"].into_iter());
+            take_handed(&mut stream, notes, &|url| {
                 sent.send(url).unwrap();
             });
         });

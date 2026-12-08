@@ -176,8 +176,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         self.harness.adopt(&mut ws);
         self.adopt_tape(&ws);
         self.windows.push(ws);
-        // A link that came before the window opens now.
-        self.open_pending_urls(cx);
+        // A link or file that came before the window opens now.
+        self.open_pending(cx);
     }
 
     fn on_geometry(&mut self, window: WindowId, scale: f64, width: u32, height: u32) {
@@ -1050,8 +1050,13 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     }
 
     fn on_open_url(&mut self, cx: &mut RuntimeCx<'_>, url: &str) {
-        self.pending_urls.push(url.to_owned());
-        self.open_pending_urls(cx);
+        self.asked_to_open.push(super::Open::Url(url.to_owned()));
+        self.open_pending(cx);
+    }
+
+    fn on_open_files(&mut self, cx: &mut RuntimeCx<'_>, paths: &[std::path::PathBuf]) {
+        self.asked_to_open.push(super::Open::Files(paths.to_vec()));
+        self.open_pending(cx);
     }
 
     fn after_input(&mut self, cx: &mut RuntimeCx<'_>, window: WindowId) {

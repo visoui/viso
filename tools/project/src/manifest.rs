@@ -102,6 +102,8 @@ pub struct Package {
     pub permissions: Vec<(Spanned<Permission>, Spanned<String>)>,
     /// `[package.links]`: the URLs that open the app.
     pub links: Links,
+    /// `[[package.documents]]`: the kinds of file the app opens.
+    pub documents: Vec<DocumentType>,
     /// `[package.ios]`: delivery configuration, not a build property, so not
     /// under `[target.ios]`.
     pub ios: IosPackage,
@@ -206,6 +208,46 @@ pub struct Links {
     /// iOS universal links and Android app links. A leading `*.` takes every
     /// subdomain.
     pub hosts: Vec<Spanned<String>>,
+}
+
+/// `[[package.documents]]`: a kind of file the app opens, from a file
+/// manager, an "Open With" menu or a drop on its icon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentType {
+    /// The name the system shows for such files, such as `Notes Document`.
+    pub name: Spanned<String>,
+    /// The file name extensions, lowercase, without the dot; at least one.
+    pub extensions: Vec<Spanned<String>>,
+    /// The MIME types, such as `text/markdown`; a well-known extension's
+    /// when absent.
+    pub mime: Vec<Spanned<String>>,
+    /// Whether the app edits such files or only shows them.
+    pub role: DocumentRole,
+    /// Whether the kind is the app's own, declared to the system by it,
+    /// rather than one another program declares.
+    pub owned: bool,
+}
+
+/// What an app does with the files of a [`DocumentType`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentRole {
+    /// Opens and saves them.
+    Editor,
+    /// Only shows them.
+    Viewer,
+}
+
+impl DocumentRole {
+    /// Every role, in the order `Viso.toml` documents them.
+    pub const ALL: [DocumentRole; 2] = [DocumentRole::Editor, DocumentRole::Viewer];
+
+    /// The name `Viso.toml` gives it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DocumentRole::Editor => "editor",
+            DocumentRole::Viewer => "viewer",
+        }
+    }
 }
 
 /// `[package.icons]`: the square PNGs, at least 1024 pixels, the app's icons
@@ -1579,6 +1621,54 @@ fn link_host(host: &str) -> Result<(), &'static str> {
     }
 }
 
+/// The name of a [`DocumentType`]: not empty, at most 60 characters, no
+/// control characters.
+fn document_name(name: &str) -> Result<(), &'static str> {
+    if !name.trim().is_empty() && name.chars().count() <= 60 && !name.chars().any(char::is_control)
+    {
+        Ok(())
+    } else {
+        Err("a name of 1 to 60 characters, such as `Notes Document`")
+    }
+}
+
+/// A file name extension every platform matches alike: lowercase letters,
+/// digits, `-`, `_` and `+`, without the dot.
+fn document_extension(ext: &str) -> Result<(), &'static str> {
+    if (1..=32).contains(&ext.len())
+        && ext.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'+')
+        })
+    {
+        Ok(())
+    } else {
+        Err(
+            "an extension such as `note`: 1 to 32 lowercase letters, digits, `-`, `_` or `+`, \
+             without the dot",
+        )
+    }
+}
+
+/// A MIME type such as `text/markdown`: lowercase, a type and a subtype, no
+/// wildcard or parameter.
+fn mime_type(mime: &str) -> Result<(), &'static str> {
+    let token = |part: &str| {
+        (1..=127).contains(&part.len())
+            && part.bytes().all(|b| {
+                b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(
+                        b,
+                        b'!' | b'#' | b'$' | b'&' | b'^' | b'_' | b'.' | b'+' | b'-'
+                    )
+            })
+    };
+    match mime.split_once('/') {
+        Some((kind, sub)) if token(kind) && token(sub) => Ok(()),
+        _ => Err("a lowercase MIME type such as `text/markdown`, with no `*` or parameter"),
+    }
+}
+
 /// The highest build number Android's `versionCode` allows.
 pub const MAX_BUILD: u32 = 2_100_000_000;
 
@@ -1739,6 +1829,7 @@ impl<'a> Reader<'a> {
                         "orientation",
                         "permissions",
                         "links",
+                        "documents",
                         "ios",
                         "android",
                         "macos",
@@ -1763,6 +1854,7 @@ impl<'a> Reader<'a> {
                     orientation: self.choice(t, "orientation", "package", &orientations),
                     permissions: self.permissions(t),
                     links: self.links(t),
+                    documents: self.documents(t),
                     ios: match self.table(t, "ios") {
                         Some(ios) => {
                             self.deny_unknown(
@@ -2967,6 +3059,132 @@ impl<'a> Reader<'a> {
         links
     }
 
+    /// Every `[[package.documents]]`, each checked, no extension claimed
+    /// twice; an array of inline tables reads the same.
+    fn documents(&mut self, t: &dyn TableLike) -> Vec<DocumentType> {
+        const PATH: &str = "package.documents";
+        let Some(item) = t.get("documents") else {
+            return Vec::new();
+        };
+        type Entry<'t> = (&'t dyn TableLike, Option<std::ops::Range<usize>>);
+        let tables: Vec<Entry<'_>> = if let Some(array) = item.as_array_of_tables() {
+            array
+                .iter()
+                .map(|t| (t as &dyn TableLike, t.span()))
+                .collect()
+        } else if let Some(array) = item
+            .as_array()
+            .filter(|a| a.iter().all(|v| v.is_inline_table()))
+        {
+            array
+                .iter()
+                .filter_map(|v| v.as_inline_table())
+                .map(|t| (t as &dyn TableLike, t.span()))
+                .collect()
+        } else {
+            self.wrong_type(t, "documents", item, "an array of tables", PATH);
+            return Vec::new();
+        };
+        let roles: Vec<(&str, DocumentRole)> =
+            DocumentRole::ALL.iter().map(|r| (r.as_str(), *r)).collect();
+        let mut out: Vec<DocumentType> = Vec::with_capacity(tables.len());
+        for (table, range) in tables {
+            self.deny_unknown(
+                table,
+                &["name", "extensions", "mime", "role", "owned"],
+                PATH,
+            );
+            let name = self.checked(table, "name", PATH, document_name);
+            let mut extensions: Vec<Spanned<String>> = Vec::new();
+            for ext in self.string_array(table, "extensions", PATH) {
+                let claimed = extensions
+                    .iter()
+                    .chain(out.iter().flat_map(|d| &d.extensions))
+                    .any(|e| e.value == ext.value);
+                let problem = match document_extension(&ext.value) {
+                    Err(note) => Some((format!("cannot be `{}`", ext.value), note)),
+                    Ok(()) if claimed => Some((
+                        format!("names `{}` twice", ext.value),
+                        "each extension in one document type, once",
+                    )),
+                    Ok(()) => None,
+                };
+                match problem {
+                    Some((what, note)) => {
+                        self.invalid(&format!("`{PATH}.extensions` {what}"), ext.span, note)
+                    }
+                    None => extensions.push(ext),
+                }
+            }
+            let mut mime: Vec<Spanned<String>> = Vec::new();
+            for value in self.string_array(table, "mime", PATH) {
+                match mime_type(&value.value) {
+                    Err(note) => self.invalid(
+                        &format!("`{PATH}.mime` cannot be `{}`", value.value),
+                        value.span,
+                        note,
+                    ),
+                    Ok(()) if mime.iter().any(|m| m.value == value.value) => self.invalid(
+                        &format!("`{PATH}.mime` names `{}` twice", value.value),
+                        value.span,
+                        "each one once",
+                    ),
+                    Ok(()) => mime.push(value),
+                }
+            }
+            let role = self.choice(table, "role", PATH, &roles);
+            let owned = self.boolean(table, "owned", PATH);
+            let span = self
+                .span_of(range.or_else(|| self.key_range(t, "documents")))
+                .unwrap_or(Span::FILE_START);
+            let missing = |key: &str, note: &str| {
+                ConfigDiagnostic::error(
+                    ConfigCode::MissingRequired,
+                    format!("`{PATH}.{key}` is required"),
+                )
+                .at(self.path)
+                .span(span)
+                .note(note.to_owned())
+            };
+            if table.get("name").is_none() {
+                let diag = missing(
+                    "name",
+                    "the name the system shows for such files, such as `Notes Document`",
+                );
+                self.diags.push(diag);
+            }
+            if table.get("extensions").is_none() {
+                let diag = missing(
+                    "extensions",
+                    "the file name extensions, such as `[\"note\"]`",
+                );
+                self.diags.push(diag);
+            }
+            if let Some(name) = name
+                && !extensions.is_empty()
+            {
+                out.push(DocumentType {
+                    name,
+                    extensions,
+                    mime,
+                    role: role.map_or(DocumentRole::Editor, |r| r.value),
+                    owned: owned.is_some_and(|o| o.value),
+                });
+            }
+        }
+        out
+    }
+
+    /// An [`ConfigCode::InvalidValue`] error at `span`.
+    fn invalid(&mut self, message: &str, span: Span, note: &str) {
+        self.diags.push(
+            ConfigDiagnostic::error(ConfigCode::InvalidValue, message.to_owned())
+                .at(self.path)
+                .span(span)
+                .note(note.to_owned()),
+        );
+    }
+
     /// `[package.android] abis`: each one Android names.
     fn abis(&mut self, t: &dyn TableLike) -> Vec<Spanned<String>> {
         let abis = self.string_array(t, "abis", "package.android");
@@ -4090,6 +4308,95 @@ publisher = "CN=Example Ltd, O=\"Example, Ltd\", C=US"
         let diags = errors("[package.links]\nscheme = [\"notes\"]\n");
         assert_eq!(diags[0].code, ConfigCode::UnknownKey);
         assert_eq!(diags[0].notes, ["did you mean `schemes`?"]);
+    }
+
+    #[test]
+    fn document_types_are_checked_and_claim_each_extension_once() {
+        let (m, warnings) = parse(
+            "[[package.documents]]\nname = \"Notes Document\"\nextensions = [\"note\", \"notes\"]\n\
+             owned = true\n\n[[package.documents]]\nname = \"Markdown\"\n\
+             extensions = [\"md\"]\nmime = [\"text/markdown\"]\nrole = \"viewer\"\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let [notes, markdown] = &m.package.documents[..] else {
+            panic!("{:?}", m.package.documents);
+        };
+        assert_eq!(notes.name.value, "Notes Document");
+        assert_eq!(notes.name.span.line, 2);
+        let names = |v: &[Spanned<String>]| v.iter().map(|s| s.value.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&notes.extensions), ["note", "notes"]);
+        assert!(notes.mime.is_empty());
+        assert_eq!((notes.role, notes.owned), (DocumentRole::Editor, true));
+        assert_eq!(names(&markdown.mime), ["text/markdown"]);
+        assert_eq!(
+            (markdown.role, markdown.owned),
+            (DocumentRole::Viewer, false)
+        );
+
+        let (inline, warnings) =
+            parse("[package]\ndocuments = [{ name = \"Text\", extensions = [\"txt\"] }]\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(inline.package.documents.len(), 1);
+
+        for (text, line) in [
+            ("name = \"\"\nextensions = [\"a\"]", 2),
+            ("name = \"A\"\nextensions = [\".md\"]", 3),
+            ("name = \"A\"\nextensions = [\"MD\"]", 3),
+            ("name = \"A\"\nextensions = [\"tar.gz\"]", 3),
+            ("name = \"A\"\nextensions = [\"md\", \"md\"]", 3),
+            ("name = \"A\"\nextensions = [\"md\"]\nmime = [\"text\"]", 4),
+            (
+                "name = \"A\"\nextensions = [\"md\"]\nmime = [\"image/*\"]",
+                4,
+            ),
+            (
+                "name = \"A\"\nextensions = [\"md\"]\nmime = [\"Text/Plain\"]",
+                4,
+            ),
+            ("name = \"A\"\nextensions = [\"md\"]\nrole = \"reader\"", 4),
+        ] {
+            let diags = errors(&format!("[[package.documents]]\n{text}\n"));
+            assert_eq!(diags.len(), 1, "{text}: {diags:?}");
+            assert_eq!(diags[0].code, ConfigCode::InvalidValue, "{text}");
+            assert_eq!(diags[0].span.unwrap().line, line, "{text}");
+            assert!(!diags[0].notes.is_empty(), "{text}");
+        }
+        let twice = errors(
+            "[[package.documents]]\nname = \"A\"\nextensions = [\"md\"]\n\
+             [[package.documents]]\nname = \"B\"\nextensions = [\"md\"]\n",
+        );
+        assert_eq!(twice.len(), 1, "{twice:?}");
+        assert!(
+            twice[0].message.contains("`md` twice"),
+            "{}",
+            twice[0].message
+        );
+        assert_eq!(twice[0].span.unwrap().line, 6);
+
+        let missing = errors("[[package.documents]]\nmime = [\"text/plain\"]\n");
+        let codes: Vec<_> = missing
+            .iter()
+            .map(|d| (d.code, d.span.unwrap().line))
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                (ConfigCode::MissingRequired, 1),
+                (ConfigCode::MissingRequired, 1)
+            ]
+        );
+        assert_eq!(
+            errors("[package]\ndocuments = \"md\"\n")[0].code,
+            ConfigCode::WrongType
+        );
+        let diags = errors("[[package.documents]]\nname = \"A\"\nextension = [\"md\"]\n");
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.code == ConfigCode::UnknownKey
+                    && d.notes == ["did you mean `extensions`?"]),
+            "{diags:?}"
+        );
     }
 
     #[test]

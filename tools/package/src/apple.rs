@@ -138,6 +138,86 @@ impl Info {
         ))
     }
 
+    /// `CFBundleDocumentTypes` with the type declarations they name: a kind
+    /// of its own is exported as `<bundle id>.<extension>`, the owner of
+    /// its files; another program's is named by its well-known identifier,
+    /// or imported under one of the app's when it has none, and opened as
+    /// an alternate. An iOS app opens a copy, made in its `Inbox`, rather
+    /// than the file in place.
+    fn document_types(&self, ios: bool) -> Vec<(&'static str, Value)> {
+        if self.links.documents.is_empty() {
+            return Vec::new();
+        }
+        let strings = |v: Vec<&str>| Value::Array(v.into_iter().map(Value::string).collect());
+        let (mut types, mut exported, mut imported) = (Vec::new(), Vec::new(), Vec::new());
+        for doc in &self.links.documents {
+            let mut content: Vec<String> = Vec::new();
+            if !doc.owned {
+                for known in doc
+                    .extensions
+                    .iter()
+                    .filter_map(|ext| crate::well_known(ext))
+                {
+                    if !content.iter().any(|uti| uti == known.uti) {
+                        content.push(known.uti.to_owned());
+                    }
+                }
+            }
+            let unknown: Vec<&str> = doc.unknown_extensions().collect();
+            if let Some(first) = unknown.first() {
+                let uti = format!("{}.{}", self.id, uti_part(first));
+                let mut tags = vec![("public.filename-extension", strings(unknown.clone()))];
+                if !doc.mime.is_empty() {
+                    tags.push((
+                        "public.mime-type",
+                        strings(doc.mime.iter().map(String::as_str).collect()),
+                    ));
+                }
+                let declaration = Value::Dict(Dict::of(vec![
+                    (
+                        "UTTypeConformsTo",
+                        strings(vec!["public.data", "public.content"]),
+                    ),
+                    ("UTTypeDescription", Value::string(&doc.name)),
+                    ("UTTypeIdentifier", Value::string(&uti)),
+                    ("UTTypeTagSpecification", Value::Dict(Dict::of(tags))),
+                ]));
+                if doc.owned {
+                    exported.push(declaration);
+                } else {
+                    imported.push(declaration);
+                }
+                content.push(uti);
+            }
+            types.push(Value::Dict(Dict::of(vec![
+                ("CFBundleTypeName", Value::string(&doc.name)),
+                (
+                    "CFBundleTypeRole",
+                    Value::string(if doc.editor { "Editor" } else { "Viewer" }),
+                ),
+                (
+                    "LSHandlerRank",
+                    Value::string(if doc.owned { "Owner" } else { "Alternate" }),
+                ),
+                (
+                    "LSItemContentTypes",
+                    Value::Array(content.into_iter().map(Value::String).collect()),
+                ),
+            ])));
+        }
+        let mut out = vec![("CFBundleDocumentTypes", Value::Array(types))];
+        if !exported.is_empty() {
+            out.push(("UTExportedTypeDeclarations", Value::Array(exported)));
+        }
+        if !imported.is_empty() {
+            out.push(("UTImportedTypeDeclarations", Value::Array(imported)));
+        }
+        if ios {
+            out.push(("LSSupportsOpeningDocumentsInPlace", Value::Bool(false)));
+        }
+        out
+    }
+
     /// The usage description keys of what it asks for.
     fn usage(&self, macos: bool) -> impl Iterator<Item = (&'static str, Value)> + '_ {
         self.usage.iter().flat_map(move |(access, reason)| {
@@ -152,6 +232,14 @@ impl Info {
         fragment::merge_plist(&mut dict, GENERATED, &self.fragments)?;
         Ok(plist::write(&dict))
     }
+}
+
+/// `ext` as a part of a Uniform Type Identifier, which holds letters,
+/// digits, `-` and `.`.
+fn uti_part(ext: &str) -> String {
+    ext.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }
 
 /// What the keys Viso writes itself are, as a message names them.
@@ -253,6 +341,7 @@ pub fn info_plist(info: &Info, simulator: bool) -> Result<String, Problem> {
         ("CADisableMinimumFrameDurationOnPhone", Value::Bool(true)),
     ]);
     dict.extend(info.url_types());
+    dict.extend(info.document_types(true));
     dict.extend(info.usage(false));
     info.finish(dict)
 }
@@ -274,6 +363,7 @@ pub fn macos_info_plist(info: &Info, icon: bool) -> Result<String, Problem> {
         ("NSSupportsAutomaticGraphicsSwitching", Value::Bool(true)),
     ]);
     dict.extend(info.url_types());
+    dict.extend(info.document_types(false));
     dict.extend(info.usage(true));
     info.finish(dict)
 }
@@ -1023,6 +1113,7 @@ mod tests {
             links: Links {
                 schemes: vec!["notes".into(), "x-notes".into()],
                 hosts: vec!["notes.example.com".into()],
+                documents: Vec::new(),
             },
             fragments: Vec::new(),
         }
@@ -1075,6 +1166,114 @@ mod tests {
         assert!(mac.contains("<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>"));
         assert!(mac.contains("NSHighResolutionCapable"));
         assert!(!mac.contains("UISupportedInterfaceOrientations"));
+    }
+
+    #[test]
+    fn document_types_name_their_files_and_declare_what_the_system_lacks() {
+        let doc = |name: &str, exts: &[&str], mime: &[&str], editor, owned| crate::Document {
+            name: name.into(),
+            extensions: exts.iter().map(|e| (*e).into()).collect(),
+            mime: mime.iter().map(|m| (*m).into()).collect(),
+            editor,
+            owned,
+        };
+        let mut info = notes();
+        info.links.documents = vec![
+            doc("Notes Document", &["note", "note+v2"], &[], true, true),
+            doc(
+                "Text",
+                &["txt", "md", "markdown", "log"],
+                &["text/x-log"],
+                false,
+                false,
+            ),
+        ];
+        let strings = |v: &[&str]| Value::Array(v.iter().map(|s| Value::string(*s)).collect());
+        let dict_of = |value: Option<&Value>| match value {
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    Value::Dict(d) => d.clone(),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        for ios in [true, false] {
+            let plist = if ios {
+                info_plist(&info, false).unwrap()
+            } else {
+                macos_info_plist(&info, false).unwrap()
+            };
+            let dict = plist::read(&plist, 0).unwrap();
+            let types = dict_of(dict.get("CFBundleDocumentTypes"));
+            assert_eq!(types.len(), 2);
+            assert_eq!(
+                types[0].get("CFBundleTypeName"),
+                Some(&Value::string("Notes Document"))
+            );
+            assert_eq!(
+                types[0].get("CFBundleTypeRole"),
+                Some(&Value::string("Editor"))
+            );
+            assert_eq!(types[0].get("LSHandlerRank"), Some(&Value::string("Owner")));
+            assert_eq!(
+                types[0].get("LSItemContentTypes"),
+                Some(&strings(&["com.example.notes.note"]))
+            );
+            assert_eq!(
+                types[1].get("CFBundleTypeRole"),
+                Some(&Value::string("Viewer"))
+            );
+            assert_eq!(
+                types[1].get("LSHandlerRank"),
+                Some(&Value::string("Alternate"))
+            );
+            assert_eq!(
+                types[1].get("LSItemContentTypes"),
+                Some(&strings(&[
+                    "public.plain-text",
+                    "net.daringfireball.markdown",
+                    "com.example.notes.log",
+                ]))
+            );
+            let exported = dict_of(dict.get("UTExportedTypeDeclarations"));
+            assert_eq!(
+                exported[0].get("UTTypeIdentifier"),
+                Some(&Value::string("com.example.notes.note"))
+            );
+            assert_eq!(
+                exported[0].get("UTTypeConformsTo"),
+                Some(&strings(&["public.data", "public.content"]))
+            );
+            let Some(Value::Dict(tags)) = exported[0].get("UTTypeTagSpecification") else {
+                panic!("{exported:?}");
+            };
+            assert_eq!(
+                tags.get("public.filename-extension"),
+                Some(&strings(&["note", "note+v2"]))
+            );
+            assert_eq!(tags.get("public.mime-type"), None);
+            let imported = dict_of(dict.get("UTImportedTypeDeclarations"));
+            let Some(Value::Dict(tags)) = imported[0].get("UTTypeTagSpecification") else {
+                panic!("{imported:?}");
+            };
+            assert_eq!(
+                tags.get("public.filename-extension"),
+                Some(&strings(&["log"]))
+            );
+            assert_eq!(
+                tags.get("public.mime-type"),
+                Some(&strings(&["text/x-log"]))
+            );
+            assert_eq!(
+                dict.get("LSSupportsOpeningDocumentsInPlace"),
+                ios.then_some(&Value::Bool(false))
+            );
+        }
+        let plain = info_plist(&notes(), false).unwrap();
+        assert!(!plain.contains("CFBundleDocumentTypes"));
+        assert!(!plain.contains("LSSupportsOpeningDocumentsInPlace"));
     }
 
     #[test]
