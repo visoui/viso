@@ -48,6 +48,15 @@ pub struct Built<'a> {
     pub cargo: Option<&'a crate::build::cargo::BuildCommand>,
 }
 
+/// Writes `text` to `file`, making the directories it is in.
+fn write(file: &Path, text: &str) -> Result<(), BuildFailure> {
+    let failed = |e: std::io::Error| BuildFailure::Write(format!("{}: {e}", file.display()));
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    std::fs::write(file, text).map_err(failed)
+}
+
 /// Makes `plan`'s package of `built` in `out`, returning each artifact's
 /// kind and path.
 pub fn make(
@@ -277,7 +286,24 @@ pub fn make(
             }
             let ipa = path("ipa");
             apple::ipa(&app.path, &ipa).map_err(package)?;
-            Ok(vec![("ipa", ipa)])
+            let mut artifacts = vec![("ipa", ipa)];
+            if plan.output("site-association").is_some() {
+                let team = match (&metadata.team_id, &plan.signing.signer) {
+                    (Some(team), _) => team.clone(),
+                    (None, Signer::Provisioned { profile, .. }) => {
+                        apple::provisioning(profile, &scratch.join("team"))
+                            .map_err(package)?
+                            .team
+                    }
+                    (None, _) => {
+                        return Err(package("no team to name the app under".to_owned()));
+                    }
+                };
+                let file = path("site-association");
+                write(&file, &apple::site_association(&team, &info.id))?;
+                artifacts.push(("site-association", file));
+            }
+            Ok(artifacts)
         }
         Platform::Android => {
             let (sdk, shell) = built
@@ -316,7 +342,17 @@ pub fn make(
                 std::fs::copy(from, to)
                     .map_err(|e| BuildFailure::Write(format!("{}: {e}", to.display())))?;
             }
-            Ok(vec![("apk", apk_out), ("aab", aab_out)])
+            let mut artifacts = vec![("apk", apk_out), ("aab", aab_out)];
+            if plan.output("asset-links").is_some() {
+                let fingerprints = sdk.certificates(&apk).map_err(sign)?;
+                let file = path("asset-links");
+                write(
+                    &file,
+                    &android::asset_links(&packing.manifest.package, &fingerprints),
+                )?;
+                artifacts.push(("asset-links", file));
+            }
+            Ok(artifacts)
         }
         Platform::Web => {
             let site = path("site");
@@ -484,6 +520,52 @@ mod tests {
             Vec::new(),
         );
         (project, plan)
+    }
+
+    #[test]
+    fn a_phone_package_writes_what_its_hosts_serve_when_it_can() {
+        let dir = scratch("well-known");
+        let plan_for = |platform: Platform, team: &str, signer: Signer| {
+            std::fs::write(
+                dir.join("Viso.toml"),
+                format!(
+                    "[package]\nname = \"notes\"\nversion = \"1.0.0\"\n\
+                     bundle_id = \"com.example.notes\"\n\n[package.links]\n\
+                     hosts = [\"notes.example.com\"]\n\n[package.ios]\n{team}"
+                ),
+            )
+            .unwrap();
+            let project = Project::discover(&dir).unwrap();
+            let (metadata, diagnostics) = metadata::read(&project, platform);
+            let metadata = metadata.unwrap_or_else(|| panic!("{diagnostics:?}"));
+            let signing = Signing {
+                policy: Policy::Auto,
+                signer,
+                shortfall: None,
+            };
+            Plan::new(Target::Host, platform, metadata, signing, Vec::new())
+        };
+        let ios = plan_for(Platform::Ios, "team_id = \"ABCDE12345\"\n", Signer::None);
+        assert_eq!(
+            ios.output("site-association"),
+            Some("well-known/apple-app-site-association")
+        );
+        assert!(
+            ios.steps()
+                .last()
+                .unwrap()
+                .contains("apple-app-site-association")
+        );
+        let teamless = plan_for(Platform::Ios, "", Signer::None);
+        assert_eq!(teamless.output("site-association"), None);
+        let android = plan_for(Platform::Android, "", Signer::DebugKeystore);
+        assert_eq!(
+            android.output("asset-links"),
+            Some("well-known/assetlinks.json")
+        );
+        let unsigned = plan_for(Platform::Android, "", Signer::None);
+        assert_eq!(unsigned.output("asset-links"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -66,6 +66,7 @@ pub fn run(ctx: &Context<'_>, args: &ServeArgs, out: &mut Output) -> u8 {
         emulate: false,
         env: Vec::new(),
         cwd: None,
+        open_url: None,
         app_args: Vec::new(),
     };
     session(ctx, &run, listen, Some(args.open), out)

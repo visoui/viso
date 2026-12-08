@@ -519,6 +519,27 @@ impl Deploy {
         }
     }
 
+    /// Whether the app here takes a URL to open as an argument it starts
+    /// with, as a desktop app does, rather than from
+    /// [`open_url`](Self::open_url) once it runs.
+    pub fn opens_by_argument(&self) -> bool {
+        matches!(self, Deploy::Host { .. } | Deploy::Board(_))
+    }
+
+    /// Hands `url` to the app `artifact` started, as the system hands it a
+    /// link: `simctl openurl` on a simulator, a `VIEW` intent on an
+    /// emulator. Nothing elsewhere.
+    pub fn open_url(&self, artifact: &Path, url: &str) -> Result<(), String> {
+        match self {
+            Deploy::Simulator { profile } => simulator::open_url(&profile.device, url),
+            Deploy::Emulator { device, .. } => {
+                let bin = artifact_name(artifact, ".apk")?;
+                device.open_url(&android::package_name(&bin), url)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Installs and starts `artifact` with `args` and the dev variables of
     /// `vars`, restoring the app before it when `restore`, its window at
     /// `window`; its outputs piped when `piped`.

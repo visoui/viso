@@ -224,6 +224,11 @@ pub fn launch(
     crate::process::spawn(&mut command)
 }
 
+/// Hands `url` to the simulator, which opens it in the app it belongs to.
+pub fn open_url(udid: &str, url: &str) -> Result<(), String> {
+    quiet(simctl().args(["openurl", udid, url]))
+}
+
 /// Stops the app `id`.
 pub fn terminate(udid: &str, id: &str) {
     let _ = crate::process::finish(

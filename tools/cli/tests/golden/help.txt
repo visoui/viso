@@ -988,6 +988,7 @@ Options:
       --emulate          Run an `embedded-cpu` device target in a window on this Mac, with its panel's size, format and rotation, its budgets and its workers
       --env <KEY=VALUE>  A variable the app is launched with; repeatable. A value whose name looks secret is never printed
       --cwd <PATH>       The app's working directory (this machine only): the project root when omitted
+      --open-url <URL>   Open URL in the app once it starts, as the system hands over a link: a URL of a scheme `[package.links]` declares, or on a simulator or emulator an `https` link of one of its hosts
   -h, --help             Print help
 
 Global options:

@@ -1325,6 +1325,11 @@ pub struct RunArgs {
     /// omitted.
     #[arg(long, value_name = "PATH", value_hint = ValueHint::DirPath)]
     pub cwd: Option<PathBuf>,
+    /// Open URL in the app once it starts, as the system hands over a link:
+    /// a URL of a scheme `[package.links]` declares, or on a simulator or
+    /// emulator an `https` link of one of its hosts.
+    #[arg(long, value_name = "URL")]
+    pub open_url: Option<String>,
     /// Arguments for the app, after `--`.
     #[arg(last = true, value_name = "APP_ARGS")]
     pub app_args: Vec<OsString>,

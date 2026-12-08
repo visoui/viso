@@ -357,6 +357,62 @@ fn elsewhere(device: &DeviceTarget, host: Option<&str>) -> Option<String> {
 
 /// The usage error of a set of lanes the session cannot run, or of an
 /// option no lane takes.
+/// Why `url` cannot be handed to the app `links` opens on each of `lanes`,
+/// with what to do instead: a link opens the app only when
+/// `[package.links]` declares its scheme, or its host on a phone; `None`
+/// when it can.
+fn unopened(
+    url: &str,
+    links: &viso_project::Links,
+    lanes: &[(Target, Option<Platform>)],
+) -> Option<(String, String)> {
+    let Some((scheme, rest)) = url.split_once(':').filter(|(_, rest)| !rest.is_empty()) else {
+        return Some((
+            format!("`--open-url {url}` is not a URL"),
+            "give an absolute URL, such as `notes://item/42`".to_owned(),
+        ));
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    if links.schemes.iter().any(|s| s.value == scheme) {
+        return None;
+    }
+    let host = rest
+        .strip_prefix("//")
+        .and_then(|r| r.split(['/', '?', '#', ':']).next())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let hosted = scheme == "https"
+        && links
+            .hosts
+            .iter()
+            .any(|h| match h.value.strip_prefix("*.") {
+                Some(domain) => host.ends_with(&format!(".{domain}")),
+                None => h.value == host,
+            });
+    if hosted && let Some((target, _)) = lanes.iter().find(|(_, platform)| platform.is_none()) {
+        return Some((
+            format!("`{target}` opens no `https` link: verified links open phone apps alone"),
+            "run on `ios` or `android`, or give a URL of one of the declared schemes".to_owned(),
+        ));
+    }
+    if hosted {
+        return None;
+    }
+    let declared: Vec<String> = links
+        .schemes
+        .iter()
+        .map(|s| format!("`{}`", s.value))
+        .collect();
+    Some((
+        format!("`{url}` opens no app: `[package.links]` declares neither its scheme nor its host"),
+        if declared.is_empty() {
+            "declare the scheme in `Viso.toml`: `[package.links] schemes = [\"notes\"]`".to_owned()
+        } else {
+            format!("the app opens links of {}", declared.join(", "))
+        },
+    ))
+}
+
 fn misplaced(args: &RunArgs, lanes: &[(Target, Option<Platform>)]) -> Option<String> {
     for (at, (target, _)) in lanes.iter().enumerate() {
         if lanes[..at].iter().any(|(earlier, _)| earlier == target) {
@@ -390,6 +446,13 @@ fn misplaced(args: &RunArgs, lanes: &[(Target, Option<Platform>)]) -> Option<Str
     }
     if args.open && !web {
         return Some("`--open` is a web option: `viso run web-gpu --open`".into());
+    }
+    if args.open_url.is_some() && web {
+        return Some(
+            "`--open-url` hands a link to an app on this machine, a simulator or an emulator: a \
+             page's link is its URL, opened with a `#` fragment"
+                .into(),
+        );
     }
     if args.open && args.browser.as_deref() == Some("none") {
         return Some("`--open` and `--browser none` ask for opposite things".into());
@@ -585,6 +648,11 @@ pub(super) fn session(
         prep.target == Target::Host
             || matches!(prep.runs_on, Some(OnBoard::Here | OnBoard::Emulated))
     };
+    if let Some(url) = &args.open_url
+        && let Some((why, note)) = unopened(url, &project.manifest.package.links, &targets)
+    {
+        return out.failure(CLI_USAGE, &why, &[note]);
+    }
     if args.cwd.is_some() && !preps.iter().any(local) {
         return out.failure(
             CLI_USAGE,
@@ -1073,10 +1141,18 @@ pub(super) fn session(
         let restore = !restoring && dev.restore_kept(lane.wire, lane.target.as_str(), out);
         restoring |= restore;
         let window = restore.then(|| dev.launch_window()).flatten();
+        // A desktop app takes the link as its argument; a phone's is handed
+        // it once it runs.
+        let mut app_args = args.app_args.clone();
+        if let Some(url) = &args.open_url
+            && lane.deploy.opens_by_argument()
+        {
+            app_args.push(url.into());
+        }
         let mut app =
             match lane
                 .deploy
-                .launch(exe, &args.app_args, &vars, restore, window, ctx.global.json)
+                .launch(exe, &app_args, &vars, restore, window, ctx.global.json)
             {
                 Ok(app) => app,
                 Err(why) => {
@@ -1087,6 +1163,16 @@ pub(super) fn session(
                 }
             };
         device_event(out, lane.profile.as_ref(), "launched");
+        if let Some(url) = &args.open_url
+            && !lane.deploy.opens_by_argument()
+            && let Err(why) = lane.deploy.open_url(exe, url)
+        {
+            out.log(
+                "warn",
+                "tool",
+                &format!("cannot open `{url}` in the app: {why}"),
+            );
+        }
         if let Deploy::Board(board) = &lane.deploy {
             out.log(
                 "warn",
@@ -1871,6 +1957,36 @@ mod tests {
         );
         assert!(elsewhere(device("wall"), Some("aarch64-apple-darwin")).is_none());
         assert!(elsewhere(device("wall"), None).is_some());
+    }
+
+    #[test]
+    fn a_link_to_open_is_one_the_app_declares_where_it_runs() {
+        let manifest = viso_project::Manifest::parse(
+            "Viso.toml",
+            "[package.links]\nschemes = [\"notes\"]\nhosts = [\"notes.example.com\", \"*.example.org\"]\n",
+        )
+        .ok()
+        .unwrap();
+        let links = &manifest.package.links;
+        let here = [(Target::Host, None)];
+        let phone = [(Target::Ios, Some(Platform::Ios))];
+        assert_eq!(unopened("notes://item/42", links, &here), None);
+        assert_eq!(unopened("NOTES:about", links, &here), None);
+        assert_eq!(
+            unopened("https://notes.example.com/item/42", links, &phone),
+            None
+        );
+        assert_eq!(unopened("https://a.b.example.org/", links, &phone), None);
+        let (why, _) = unopened("https://notes.example.com/", links, &here).unwrap();
+        assert!(why.contains("opens no `https` link"), "{why}");
+        for refused in [
+            "https://example.org/",
+            "todo://x",
+            "notes",
+            "http://notes.example.com/",
+        ] {
+            assert!(unopened(refused, links, &phone).is_some(), "{refused}");
+        }
     }
 
     #[test]

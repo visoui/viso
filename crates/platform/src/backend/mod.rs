@@ -41,6 +41,7 @@ pub mod windows;
 
 #[cfg(any(
     target_os = "windows",
+    target_os = "macos",
     target_os = "linux",
     target_os = "freebsd",
     target_os = "openbsd",
@@ -48,6 +49,8 @@ pub mod windows;
     target_os = "dragonfly",
     test
 ))]
+// macOS takes only the arguments' links and files: Launch Services hands
+// over the rest.
 #[cfg_attr(
     not(any(
         target_os = "windows",

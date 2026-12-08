@@ -43,6 +43,8 @@ pub struct Metadata {
     pub min_sdk: u32,
     /// The publisher a Windows package names, when the project names one.
     pub publisher: Option<String>,
+    /// The Apple team the app belongs to, when the project names it.
+    pub team_id: Option<String>,
     /// The URLs that open the app.
     pub links: Links,
 }
@@ -560,6 +562,7 @@ pub fn read(project: &Project, platform: Platform) -> (Option<Metadata>, Vec<Con
             .as_ref()
             .map_or(MIN_API, |v| v.value.max(MIN_API)),
         publisher: package.windows.publisher.as_ref().map(|p| p.value.clone()),
+        team_id: package.ios.team_id.as_ref().map(|t| t.value.clone()),
         links: links(project),
     };
     (Some(metadata), diagnostics)

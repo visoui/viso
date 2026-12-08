@@ -341,6 +341,22 @@ impl Device {
         );
     }
 
+    /// Asks the app `package` to view `url`, as a link from another app
+    /// does: a running app gets it as a new intent.
+    pub fn open_url(&self, package: &str, url: &str) -> Result<(), String> {
+        quiet(self.adb().args([
+            "shell",
+            "am",
+            "start",
+            "-W",
+            "-a",
+            "android.intent.action.VIEW",
+            "-d",
+            &shell_word(url),
+            package,
+        ]))
+    }
+
     /// Starts `component` with `extras` as string extras, stopping the app
     /// first if it runs, and returns the pid of its process; when it ends
     /// before it is seen, the error carries what it logged.

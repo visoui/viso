@@ -92,6 +92,10 @@ impl Platform {
 }
 
 /// A package to make: what goes in, how it is signed, what comes out.
+/// Where a package keeps the files its link hosts serve under
+/// `/.well-known/`.
+const WELL_KNOWN: &str = "well-known";
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub target: Target,
@@ -130,11 +134,36 @@ impl Plan {
                 outputs
             }
             Platform::Linux => vec![("archive", format!("{stem}-{arch}.tar.gz"))],
-            Platform::Ios => vec![("ipa", format!("{stem}.ipa"))],
-            Platform::Android => vec![
-                ("apk", format!("{stem}.apk")),
-                ("aab", format!("{stem}.aab")),
-            ],
+            Platform::Ios => {
+                let mut outputs = vec![("ipa", format!("{stem}.ipa"))];
+                // A host vouches for the app by its team, which a profile
+                // names when the project does not.
+                let team = metadata.team_id.is_some()
+                    || matches!(signing.signer, Signer::Provisioned { .. });
+                if !metadata.links.hosts.is_empty() && team {
+                    outputs.push((
+                        "site-association",
+                        format!("{WELL_KNOWN}/apple-app-site-association"),
+                    ));
+                }
+                outputs
+            }
+            Platform::Android => {
+                let mut outputs = vec![
+                    ("apk", format!("{stem}.apk")),
+                    ("aab", format!("{stem}.aab")),
+                ];
+                // A host vouches for the app by the certificate it is
+                // signed with.
+                let signed = matches!(
+                    signing.signer,
+                    Signer::Keystore { .. } | Signer::DebugKeystore
+                );
+                if !metadata.links.hosts.is_empty() && signed {
+                    outputs.push(("asset-links", format!("{WELL_KNOWN}/assetlinks.json")));
+                }
+                outputs
+            }
             Platform::Web => vec![
                 ("site", "site".to_owned()),
                 ("archive", format!("{stem}-{}.zip", target.as_str())),
@@ -148,6 +177,14 @@ impl Plan {
             abis,
             outputs,
         }
+    }
+
+    /// The path of its output of `kind`, when it makes one.
+    pub fn output(&self, kind: &str) -> Option<&str> {
+        self.outputs
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, name)| name.as_str())
     }
 
     /// The steps that make it, as a reader follows them.
@@ -238,6 +275,12 @@ impl Plan {
                     steps.push(format!("sign it {sign}"));
                 }
                 steps.push(format!("archive {}", output("ipa")));
+                if self.output("site-association").is_some() {
+                    steps.push(format!(
+                        "write {} for the hosts' `/.well-known/`",
+                        output("site-association")
+                    ));
+                }
             }
             Platform::Android => {
                 if icon {
@@ -247,6 +290,12 @@ impl Plan {
                 steps.push(format!("lay out the app bundle {}", output("aab")));
                 if signed {
                     steps.push(format!("sign both {sign}"));
+                }
+                if self.output("asset-links").is_some() {
+                    steps.push(format!(
+                        "write {} for the hosts' `/.well-known/`",
+                        output("asset-links")
+                    ));
                 }
             }
             Platform::Web => {

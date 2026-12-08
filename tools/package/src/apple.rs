@@ -571,6 +571,20 @@ pub fn provisioning(profile: &Path, scratch: &Path) -> Result<Provisioning, Stri
 /// The entitlement that names the hosts whose links open an app.
 const ASSOCIATED_DOMAINS: &str = "com.apple.developer.associated-domains";
 
+/// The `/.well-known/apple-app-site-association` a host serves to vouch
+/// that the app `<team>.<bundle id>` opens every one of its `https` links.
+pub fn site_association(team: &str, id: &str) -> String {
+    let app_id: String = format!("{team}.{id}")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        .collect();
+    format!(
+        "{{\n  \"applinks\": {{\n    \"details\": [\n      {{\n        \
+         \"appIDs\": [\"{app_id}\"],\n        \"components\": [{{ \"/\": \"*\" }}]\n      \
+         }}\n    ]\n  }}\n}}\n"
+    )
+}
+
 /// The associated domains of `hosts`: each as a link host.
 pub fn associated_domains(hosts: &[String]) -> Vec<String> {
     hosts
@@ -1274,6 +1288,16 @@ mod tests {
         let plain = info_plist(&notes(), false).unwrap();
         assert!(!plain.contains("CFBundleDocumentTypes"));
         assert!(!plain.contains("LSSupportsOpeningDocumentsInPlace"));
+    }
+
+    #[test]
+    fn the_site_association_names_the_app_under_its_team() {
+        assert_eq!(
+            site_association("ABCDE12345", "com.example.notes"),
+            "{\n  \"applinks\": {\n    \"details\": [\n      {\n        \
+             \"appIDs\": [\"ABCDE12345.com.example.notes\"],\n        \
+             \"components\": [{ \"/\": \"*\" }]\n      }\n    ]\n  }\n}\n"
+        );
     }
 
     #[test]

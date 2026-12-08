@@ -540,6 +540,25 @@ impl Sdk {
         run(apksigner.arg(apk))
     }
 
+    /// The SHA-256 fingerprints of the certificates the signed `apk` is
+    /// signed with, as `assetlinks.json` names them: uppercase hex pairs
+    /// joined by `:`.
+    pub fn certificates(&self, apk: &Path) -> Result<Vec<String>, String> {
+        let printed = crate::output(
+            Command::new(self.build_tools.join("apksigner"))
+                .args(["verify", "--print-certs"])
+                .arg(apk),
+        )?;
+        let fingerprints = fingerprints(&printed);
+        if fingerprints.is_empty() {
+            return Err(format!(
+                "apksigner names no certificate of {}",
+                apk.display()
+            ));
+        }
+        Ok(fingerprints)
+    }
+
     /// The shell compiled to `classes.dex`, again only when a source, the
     /// platform or the flavor changed.
     fn dex(&self, dir: &Path, shell: &Shell, flavor: Flavor) -> Result<PathBuf, String> {
@@ -880,6 +899,60 @@ fn intent_filters(links: &Links) -> String {
     out
 }
 
+/// The SHA-256 digests `apksigner verify --print-certs` prints, each once,
+/// as fingerprints.
+fn fingerprints(printed: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in printed.lines() {
+        let Some((_, hex)) = line.split_once("certificate SHA-256 digest:") else {
+            continue;
+        };
+        let hex = hex.trim();
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let pairs: Vec<String> = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| String::from_utf8_lossy(pair).to_ascii_uppercase())
+            .collect();
+        let fingerprint = pairs.join(":");
+        if !out.contains(&fingerprint) {
+            out.push(fingerprint);
+        }
+    }
+    out
+}
+
+/// The `/.well-known/assetlinks.json` a host serves to vouch that the app
+/// `package`, signed with the certificates of `fingerprints`, opens its
+/// `https` links.
+pub fn asset_links(package: &str, fingerprints: &[String]) -> String {
+    let fingerprints: Vec<String> = fingerprints.iter().map(|f| json(f)).collect();
+    format!(
+        "[\n  {{\n    \"relation\": [\"delegate_permission/common.handle_all_urls\"],\n    \
+         \"target\": {{\n      \"namespace\": \"android_app\",\n      \
+         \"package_name\": {},\n      \"sha256_cert_fingerprints\": [{}]\n    }}\n  }}\n]\n",
+        json(package),
+        fingerprints.join(", ")
+    )
+}
+
+/// `text` as a JSON string.
+fn json(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// `text` as an XML attribute value.
 fn xml(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -1030,6 +1103,32 @@ mod tests {
         assert!(filters.ends_with(owned), "{filters}");
         assert_eq!(filters.matches("<intent-filter>").count(), 3);
         assert!(!filters.contains("BROWSABLE"));
+    }
+
+    #[test]
+    fn the_asset_links_name_the_package_and_its_certificates() {
+        let printed = "Verifies\nVerified using v2 scheme (APK Signature Scheme v2): true\n\
+            Number of signers: 1\n\
+            Signer #1 certificate DN: CN=Android Debug, O=Android, C=US\n\
+            Signer #1 certificate SHA-256 digest: 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9\n\
+            Signer #1 certificate SHA-1 digest: 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d\n";
+        let found = fingerprints(printed);
+        assert_eq!(
+            found,
+            [
+                "0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9:0A:1B:2C:3D:4E:5F:60:71:82:93:A4:B5:C6:D7:E8:F9"
+            ]
+        );
+        assert_eq!(
+            asset_links("com.example.notes", &found),
+            format!(
+                "[\n  {{\n    \"relation\": [\"delegate_permission/common.handle_all_urls\"],\n    \
+                 \"target\": {{\n      \"namespace\": \"android_app\",\n      \
+                 \"package_name\": \"com.example.notes\",\n      \
+                 \"sha256_cert_fingerprints\": [\"{}\"]\n    }}\n  }}\n]\n",
+                found[0]
+            )
+        );
     }
 
     #[test]

@@ -852,6 +852,11 @@ impl PlatformApp for MacApp {
             self.settle_clipboard();
             return;
         }
+        // A link or file named as an argument, as a program started outside
+        // Launch Services (`viso run --open-url`, `open --args`) is given
+        // one, opens as one Launch Services hands over does.
+        let opens = super::links::events(super::links::launch_opens());
+        self.shared.borrow_mut().events.extend(opens);
 
         // Clears the drive on every exit path, including unwind out of an
         // AppKit turn.
