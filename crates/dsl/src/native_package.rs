@@ -384,7 +384,10 @@ fn packages(
             .find(|p| p.get("id").and_then(JsonValue::as_str) == Some(id))
     };
     // The libraries package `id` declares, if any, and if its feature for
-    // them is on: its name, their item, and their schemas.
+    // them is on: its name, their item, and their schemas. The root's own
+    // count whatever its features: `cargo metadata` knows only its defaults,
+    // not those its build turns on (a plugin's tests under `--features dsl`),
+    // and its sources name them only where they build.
     let declared = |id: &str| -> Result<Option<Declared>, String> {
         let Some(declared) = package(id)
             .and_then(|p| p.get("metadata"))
@@ -398,7 +401,9 @@ fn packages(
             .and_then(JsonValue::as_str)
             .unwrap_or(id)
             .to_owned();
-        if let Some(feature) = declared.get("feature").and_then(JsonValue::as_str) {
+        if let Some(feature) = declared.get("feature").and_then(JsonValue::as_str)
+            && id != root
+        {
             let enabled = node(id)
                 .and_then(|n| n.get("features"))
                 .and_then(JsonValue::as_array)
@@ -675,7 +680,7 @@ mod tests {
               "packages": [
                 {{"id": "app", "name": "my-app", "manifest_path": "/w/app/Cargo.toml",
                   "targets": {targets},
-                  "metadata": {{"viso": {{"natives": {{"schema": "natives.json", "library": "NATIVES", "widgets": "WIDGETS"}}}}}}}}
+                  "metadata": {{"viso": {{"natives": {{"schema": "natives.json", "library": "NATIVES", "widgets": "WIDGETS", "feature": "dsl"}}}}}}}}
               ],
               "resolve": {{"root": "app", "nodes": [{{"id": "app", "deps": [], "features": []}}]}}
             }}"#
@@ -683,6 +688,8 @@ mod tests {
         .unwrap()
     }
 
+    /// Its own natives count though their feature (`dsl`) is not among
+    /// those `cargo metadata` resolves.
     #[test]
     fn the_apps_own_natives_are_its_crates_items() {
         let schema = write(&[&OWN]).unwrap();
