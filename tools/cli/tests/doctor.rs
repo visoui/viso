@@ -1,6 +1,8 @@
 //! `viso doctor` end to end: the checks a target adds, a gap failing the
 //! command, and `--fix` running the fix it names, against a stand-in Rust
-//! toolchain whose sysroot is a scratch directory.
+//! toolchain whose sysroot is a scratch directory, a shell script.
+
+#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,7 +36,6 @@ fn check<'a>(stdout: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-#[cfg(unix)]
 #[test]
 fn a_missing_target_is_a_gap_that_fix_closes() {
     use std::os::unix::fs::PermissionsExt;

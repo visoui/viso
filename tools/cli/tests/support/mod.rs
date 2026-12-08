@@ -81,6 +81,13 @@ impl Run {
         for (name, value) in envs {
             command.env(name, value);
         }
+        // Its own process group, which `stop`'s Ctrl-Break reaches alone.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
         let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -121,10 +128,21 @@ impl Run {
     }
 
     /// Stops the session as Ctrl-C does; its exit code.
+    #[cfg(unix)]
     pub fn stop(mut self) -> Option<i32> {
         let pid = libc::pid_t::try_from(self.child.id()).expect("a pid");
         // SAFETY: a plain call on the child not yet reaped.
         unsafe { libc::kill(pid, libc::SIGINT) };
+        self.child.wait().ok()?.code()
+    }
+
+    /// Stops the session as Ctrl-C does, by a Ctrl-Break to its process
+    /// group: Ctrl-C cannot be sent to one group alone. Its exit code.
+    #[cfg(windows)]
+    pub fn stop(mut self) -> Option<i32> {
+        use windows::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+        // SAFETY: a plain call naming the group the child leads.
+        let _ = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.child.id()) };
         self.child.wait().ok()?.code()
     }
 }

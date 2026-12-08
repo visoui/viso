@@ -66,6 +66,7 @@ fn the_server_beside_it_gets_the_stdio_and_gives_the_exit() {
 }
 
 /// The doctor's `lsp` check, as a `doctor_check` payload.
+#[cfg(unix)]
 fn lsp_check(dir: &Path) -> String {
     let out = viso(dir, &["doctor", "--json"]);
     text(&out.stdout)

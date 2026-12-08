@@ -2719,6 +2719,7 @@ dependencies = [
  "viso-project",
  "viso-schema",
  "viso-tooling",
+ "windows",
 ]
 
 [[package]]

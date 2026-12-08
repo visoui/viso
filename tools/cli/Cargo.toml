@@ -62,6 +62,9 @@ clap_complete = { workspace = true, features = ["unstable-dynamic"] }
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Console"] }
+
 [[bin]]
 name = "viso"
 path = "src/main.rs"

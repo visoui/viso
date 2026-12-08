@@ -7,10 +7,12 @@
 mod stand_in;
 
 use std::fs;
-
+#[cfg(unix)]
 use std::path::Path;
 
-use stand_in::{events, field, project, text, viso, viso_with};
+#[cfg(unix)]
+use stand_in::viso_with;
+use stand_in::{events, field, project, text, viso};
 
 #[test]
 fn the_app_gets_its_variables_and_working_directory() {
