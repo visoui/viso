@@ -746,8 +746,9 @@ impl<A: Application> AppDriver<A> {
         }
     }
 
-    /// Moves each paged capture being made on by a frame, taking those
-    /// asked for since the last; each is built in the first window.
+    /// Moves each capture being made, paged or a picture, on by a frame,
+    /// taking those asked for since the last; each is built in the first
+    /// window.
     pub(crate) fn drive_captures(&mut self, cx: &mut RuntimeCx<'_>) {
         for job in crate::paged::take_asked() {
             match self.windows.first() {

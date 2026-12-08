@@ -53,6 +53,7 @@ mod inspect;
 pub mod native;
 pub mod paged;
 mod persist;
+pub mod picture;
 mod places;
 mod playback;
 mod profile;

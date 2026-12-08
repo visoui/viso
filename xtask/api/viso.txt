@@ -42,6 +42,9 @@ impl Paged :: pub fn margins(mut self, margins: Margins) -> Paged
 impl Paged :: pub fn new(view: impl FnOnce(&mut BuildCx<'_>) + 'static) -> Paged
 impl Paged :: pub fn scale(mut self, points_per_pixel: f32) -> Paged
 impl Paged :: pub fn size(mut self, size: PageSize) -> Paged
+impl Picture :: pub fn height(mut self, height: f32) -> Picture
+impl Picture :: pub fn new(width: f32, view: impl FnOnce(&mut BuildCx<'_>) + 'static) -> Picture
+impl Picture :: pub fn scale(mut self, device_pixels_per_dp: f32) -> Picture
 impl TextHarness :: pub fn caret( &self, paragraph: u32, text: &str, font_size: f32, offset: usize, ) -> Option<[f32; 4]>
 impl TextHarness :: pub fn commit(&mut self, budget: Duration) -> usize
 impl TextHarness :: pub fn draw( &mut self, paragraph: u32, text: &str, font_size: f32, wrap: Option<f32>, ) -> TextDraw
@@ -105,6 +108,7 @@ pub fn icon(asset: &Asset) -> Result<IconImage, AssetError>
 pub fn keep_together(node: Handle)
 pub fn open(names: &[&CStr]) -> Option<*mut c_void>
 pub fn page_break(cx: &mut BuildCx<'_>)
+pub fn render(picture: Picture) -> Reply<Image>
 pub fn run<A: Application>()
 pub fn set_app_shortcuts(shortcuts: Vec<AppShortcut>)
 pub fn set_badge(badge: Option<AppBadge>)
@@ -119,6 +123,7 @@ pub mod gpu
 pub mod math
 pub mod native
 pub mod paged
+pub mod picture
 pub mod platform
 pub mod prelude
 pub mod render
@@ -201,6 +206,7 @@ pub struct PageSize
 pub struct PageSize :: pub height: f32
 pub struct PageSize :: pub width: f32
 pub struct Paged
+pub struct Picture
 pub struct Raster
 pub struct Raster :: pub height: u32
 pub struct Raster :: pub pixels: Vec<u8>
@@ -303,6 +309,8 @@ pub use viso_behavior::Value
 pub use viso_behavior::native::
 pub use viso_behavior::native::schema::check
 pub use viso_gpu::*
+pub use viso_image::Image
+pub use viso_image::encode::jpeg::
 pub use viso_macros::NativeData
 pub use viso_macros::packaged_fonts
 pub use viso_math::

@@ -44,7 +44,7 @@
 //! Text comes as [`TextRun`]s of glyphs, each mapped back to the text it
 //! shows; the source gives a glyph's outline, or a coverage mask where the
 //! face's outline is out of reach. Rasters draw through the window's
-//! renderer; on the web, and on a GLES device, there are none.
+//! renderer; on the web there are none.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -133,7 +133,7 @@ pub struct PageNumber {
     pub count: usize,
 }
 
-type View = Box<dyn FnOnce(&mut BuildCx<'_>)>;
+pub(crate) type View = Box<dyn FnOnce(&mut BuildCx<'_>)>;
 type Band = Rc<dyn Fn(&mut BuildCx<'_>, PageNumber)>;
 
 /// A view to capture and the paper it goes on.
@@ -333,13 +333,7 @@ pub fn capture<T: 'static>(
     let take: Take = Box::new(move |captured| {
         done.complete(captured.map(take));
     });
-    ASKED.with(|asked| {
-        let mut asked = asked.borrow_mut();
-        asked.jobs.push(Box::new(Running::new(paged, take)));
-        if let Some(waker) = &asked.waker {
-            waker.wake();
-        }
-    });
+    ask(Box::new(Running::new(paged, take)));
     answer
 }
 
@@ -361,8 +355,9 @@ pub fn keep_together(node: Handle) {
 /// What runs on a capture once it is made, or on why it is not.
 type Take = Box<dyn FnOnce(Result<&mut Capture<'_>, ServiceError>)>;
 
-/// A capture being made, as the loop moves it on. Only [`capture`] makes
-/// one, so an app that captures nothing links none of the capture's code.
+/// A capture being made, as the loop moves it on. Only [`capture`] and
+/// [`crate::picture::render`] make one, so an app that captures nothing
+/// links none of the capture's code.
 pub(crate) trait Job {
     /// Moves it on by a frame in `ws`; `true` once it is finished.
     fn step(&mut self, ws: &mut WindowState) -> bool;
@@ -401,6 +396,17 @@ pub(crate) fn end_run() {
     MARKS.with(|marks| *marks.borrow_mut() = Marks::default());
 }
 
+/// Has the loop make `job` in the app's first window, from the next frame.
+pub(crate) fn ask(job: Box<dyn Job>) {
+    ASKED.with(|asked| {
+        let mut asked = asked.borrow_mut();
+        asked.jobs.push(job);
+        if let Some(waker) = &asked.waker {
+            waker.wake();
+        }
+    });
+}
+
 /// The captures asked for since the last call.
 pub(crate) fn take_asked() -> Vec<Box<dyn Job>> {
     ASKED.with(|asked| std::mem::take(&mut asked.borrow_mut().jobs))
@@ -408,16 +414,43 @@ pub(crate) fn take_asked() -> Vec<Box<dyn Job>> {
 
 /// How long a capture waits for its text and images before it is made with
 /// what it has.
-const PATIENCE: Duration = Duration::from_secs(10);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Whether content built `frames` frames ago in `ws` has its text and
+/// images.
+pub(crate) fn settled(ws: &WindowState, frames: u32) -> bool {
+    frames >= 2
+        && !ws.text_work_pending()
+        && !ws.store.has_text_requests()
+        && !ws.store.has_text_reflows()
+        && !ws.store.assets().is_loading()
+}
 
 /// Content laid out for a capture: a detached subtree of the window's store.
-struct Laid {
-    root: NodeId,
+pub(crate) struct Laid {
+    pub(crate) root: NodeId,
     /// The box it lays out in, in pixels; `None` tall for content that
     /// takes its own height.
-    width: f32,
-    height: Option<f32>,
+    pub(crate) width: f32,
+    pub(crate) height: Option<f32>,
     marks: Marks,
+}
+
+impl Laid {
+    /// How tall its content is, in pixels: the box it lays out in, or past
+    /// it as far as a child reaches.
+    pub(crate) fn content_height(&self, ws: &WindowState) -> f32 {
+        let store = &ws.store;
+        let origin = store.world(self.root);
+        store
+            .arena()
+            .children(self.root)
+            .map(|child| {
+                let world = store.world(child);
+                world.y + world.h - origin.y
+            })
+            .fold(origin.h.max(1.0), f32::max)
+    }
 }
 
 /// A capture being made.
@@ -482,16 +515,12 @@ impl Running {
         if self.body.is_none() {
             let view = std::mem::replace(&mut self.paged.view, Box::new(|_| {}));
             let width = self.width();
-            self.body = Some(build(ws, width, None, view));
+            self.body = Some(build(ws, width, None, Justify::Start, view));
         }
         for laid in self.laid() {
             lay(ws, laid);
         }
-        let settled = self.frames >= 2
-            && !ws.text_work_pending()
-            && !ws.store.has_text_requests()
-            && !ws.store.has_text_reflows()
-            && !ws.store.assets().is_loading();
+        let settled = settled(ws, self.frames);
         self.frames += 1;
         if !settled && self.since.elapsed() < PATIENCE {
             return false;
@@ -535,6 +564,7 @@ impl Running {
                         ws,
                         width,
                         Some(height),
+                        Justify::Center,
                         Box::new(move |cx: &mut BuildCx<'_>| band(cx, page)),
                     )
                 })
@@ -554,16 +584,7 @@ impl Running {
         let store = &ws.store;
         let page = self.page_height();
         let origin = store.world(body.root);
-        // The root takes the box it lays out in; its content ends where its
-        // last child does.
-        let height = store
-            .arena()
-            .children(body.root)
-            .map(|child| {
-                let world = store.world(child);
-                world.y + world.h - origin.y
-            })
-            .fold(1.0f32, f32::max);
+        let height = body.content_height(ws);
         let mut keeps = Vec::new();
         let mut stack = vec![body.root];
         while let Some(node) = stack.pop() {
@@ -713,8 +734,15 @@ impl Running {
 }
 
 /// Builds `view` as a detached subtree of `ws`'s store in a column `width`
-/// pixels wide and `height` tall, or as tall as it is.
-fn build(ws: &mut WindowState, width: f32, height: Option<f32>, view: View) -> Laid {
+/// pixels wide and `height` tall, its content placed down it by `justify`,
+/// or as tall as it is.
+pub(crate) fn build(
+    ws: &mut WindowState,
+    width: f32,
+    height: Option<f32>,
+    justify: Justify,
+    view: View,
+) -> Laid {
     MARKS.with(|marks| *marks.borrow_mut() = Marks::default());
     let mut cx = BuildCx::with_reactive(
         &mut ws.store,
@@ -729,11 +757,7 @@ fn build(ws: &mut WindowState, width: f32, height: Option<f32>, view: View) -> L
             FlexStyle {
                 axis: Axis::Column,
                 align: Align::Stretch,
-                justify: if height.is_some() {
-                    Justify::Center
-                } else {
-                    Justify::Start
-                },
+                justify,
                 size: Sizing {
                     width: Length::Fixed(width),
                     height: height.map_or(Length::Fit, Length::Fixed),
@@ -752,14 +776,19 @@ fn build(ws: &mut WindowState, width: f32, height: Option<f32>, view: View) -> L
     }
 }
 
-/// Lays `laid` out in its box.
-fn lay(ws: &mut WindowState, laid: &Laid) {
-    let height = laid.height.unwrap_or(1.0e7);
-    ws.store.layout(
-        laid.root,
-        Rect::new(0.0, 0.0, laid.width, height),
-        &mut ws.scratch,
-    );
+/// Lays `laid` out in its box: content that takes its own height in a box
+/// as tall as it measures, so a child that fills is as tall as its own
+/// content.
+pub(crate) fn lay(ws: &mut WindowState, laid: &Laid) {
+    let measured = |ws: &WindowState| ws.store.measured_main(laid.root, Axis::Column).max(1.0);
+    let height = laid.height.unwrap_or_else(|| measured(ws));
+    let bounds = |height| Rect::new(0.0, 0.0, laid.width, height);
+    ws.store.layout(laid.root, bounds(height), &mut ws.scratch);
+    // Laying out measures it again: new content takes another height.
+    if laid.height.is_none() && measured(ws) != height {
+        let height = measured(ws);
+        ws.store.layout(laid.root, bounds(height), &mut ws.scratch);
+    }
 }
 
 /// Cuts content `height` tall into pages `page` tall: each as long as fits,
@@ -1055,7 +1084,7 @@ impl PageSource for PrintSource<'_> {
 
 /// A premultiplied sRGB pixel's straight-alpha form, unpremultiplied in
 /// linear light as it was blended.
-fn straight([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+pub(crate) fn straight([r, g, b, a]: [u8; 4]) -> [u8; 4] {
     match a {
         0 => [0; 4],
         255 => [r, g, b, 255],
@@ -1072,13 +1101,16 @@ fn straight([r, g, b, a]: [u8; 4]) -> [u8; 4] {
 
 /// The texels of render target `id`, where this device reads them back at
 /// once.
-fn read_back(backend: &mut viso_gpu::Backend, id: viso_gpu::TextureId) -> Option<Vec<u8>> {
+pub(crate) fn read_back(
+    backend: &mut viso_gpu::Backend,
+    id: viso_gpu::TextureId,
+) -> Option<Vec<u8>> {
     let _ = &backend;
     viso_gpu::__per_backend!(
         msl: Some(backend.read_texture(id)),
         hlsl: Some(backend.read_texture(id)),
         spirv: Some(backend.read_texture(id)),
-        glsl: { let _ = id; None },
+        glsl: Some(backend.read_texture(id)),
         wgsl: { let _ = id; None },
         none: Some(backend.read_texture(id)),
     )
@@ -1086,7 +1118,7 @@ fn read_back(backend: &mut viso_gpu::Backend, id: viso_gpu::TextureId) -> Option
 
 /// Gives the window's renderer its own frame back after rasters drew
 /// through it.
-fn restore(ws: &mut WindowState) {
+pub(crate) fn restore(ws: &mut WindowState) {
     let dpi = ws.dpi.max(1.0);
     let Some(gpu) = ws.gpu.as_mut() else { return };
     let (w, h) = gpu.size;
