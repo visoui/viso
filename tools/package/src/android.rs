@@ -165,15 +165,31 @@ pub struct Sdk {
 /// `{package}`, `{version_code}`, `{version_name}`, `{min_sdk}`,
 /// `{permissions}`, `{label}`, `{icon}`, `{orientation}`, `{links}` and
 /// `{lib}` to fill in, the manifest fragments of the packages the app
-/// links, merged into it (see [`crate::fragment`]), and the Android
+/// links, merged into it (see [`crate::fragment`]), the Android
 /// libraries they declare, which the shell's Java compiles against and
-/// the APK takes in (see [`crate::maven`]).
+/// the APK takes in (see [`crate::maven`]), and the resources they carry.
 #[derive(Debug, Clone)]
 pub struct Shell {
     pub java: Vec<PathBuf>,
     pub manifest: PathBuf,
     pub fragments: Vec<Fragment>,
     pub libraries: Vec<Library>,
+    /// The packages' `android/res/`, the app's last.
+    pub resources: Vec<Resources>,
+}
+
+/// A package's Android resources, `android/res/`, linked with the app's:
+/// one namespace for every package's, so a later package's resource of a
+/// name replaces an earlier's (the app's last of all), as an Android
+/// library's do.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Resources {
+    /// The package's name, for a message.
+    pub package: String,
+    pub dir: PathBuf,
+    /// The Java package of the `R` class its Java reads them through,
+    /// when it names one; that `R` holds every resource the app has.
+    pub namespace: Option<String>,
 }
 
 impl Shell {
@@ -185,8 +201,19 @@ impl Shell {
             files_under(java, "java", &mut inputs)?;
         }
         inputs.push(self.manifest.clone());
+        for resources in &self.resources {
+            all_files_under(&resources.dir, &mut inputs)?;
+        }
         let libraries: Vec<&str> = self.libraries.iter().map(|l| l.name.as_str()).collect();
-        Ok(stamp(&inputs, &libraries.join(" ")))
+        let namespaces: Vec<&str> = self
+            .resources
+            .iter()
+            .filter_map(|r| r.namespace.as_deref())
+            .collect();
+        Ok(stamp(
+            &inputs,
+            &format!("{} {}", libraries.join(" "), namespaces.join(" ")),
+        ))
     }
 
     /// Whether the fragments merge with the template `template` and with
@@ -697,10 +724,11 @@ impl Sdk {
         Ok((dex_files(&out)?, resources))
     }
 
-    /// The manifest, the launcher icons and the Android libraries'
-    /// resources linked by `aapt2`: as an APK, or in the protocol buffer
-    /// form a bundle holds when `proto`; the `R` classes of the app and of
-    /// each library under [`GENERATED`]; again only when one of them changed.
+    /// The manifest, the launcher icons, the Android libraries' resources
+    /// and the packages' linked by `aapt2`: as an APK, or in the protocol
+    /// buffer form a bundle holds when `proto`; the `R` classes of the app,
+    /// of each library and of each package's namespace under [`GENERATED`];
+    /// again only when one of them changed.
     fn base(&self, packing: &Packing<'_>, proto: bool) -> Result<PathBuf, String> {
         let dir = packing.dir;
         let libraries = &packing.shell.libraries;
@@ -725,9 +753,15 @@ impl Sdk {
             &manifests,
         )
         .map_err(|problem| problem.to_string())?;
+        let resources = &packing.shell.resources;
+        let mut resource_files = Vec::new();
+        for package in resources {
+            all_files_under(&package.dir, &mut resource_files)?;
+        }
         let mut hasher = DefaultHasher::new();
         let names: Vec<&str> = libraries.iter().map(|l| l.name.as_str()).collect();
-        (&manifest, &packing.icons, proto, &names).hash(&mut hasher);
+        (&manifest, &packing.icons, proto, &names, resources).hash(&mut hasher);
+        stamp(&resource_files, "").hash(&mut hasher);
         let stamp = format!("{:016x}", hasher.finish());
         let name = if proto { "base-proto" } else { "base" };
         let base = dir.join(format!("{name}.apk"));
@@ -769,9 +803,25 @@ impl Sdk {
                 overlays.push(self.compiled_resources(library, res)?);
             }
         }
+        // The packages' resources over the libraries', in their order.
+        let own = dir.join("compiled-packages");
+        let _ = std::fs::remove_dir_all(&own);
+        for (index, package) in resources.iter().enumerate() {
+            io(&own, std::fs::create_dir_all(&own))?;
+            let zip = own.join(format!("{index}-{}.zip", package.package));
+            run(Command::new(&aapt2)
+                .arg("compile")
+                .arg("--dir")
+                .arg(&package.dir)
+                .arg("-o")
+                .arg(&zip))
+            .map_err(|why| format!("`{}`'s `android/res`: {why}", package.package))?;
+            overlays.push(zip);
+        }
         let packages: Vec<&str> = libraries
             .iter()
             .filter_map(|l| l.package.as_deref())
+            .chain(resources.iter().filter_map(|r| r.namespace.as_deref()))
             .filter(|p| *p != packing.manifest.package)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -1287,6 +1337,24 @@ fn stamp(inputs: &[PathBuf], extra: &str) -> String {
     stamp
 }
 
+/// Every file under `dir`, at any depth, in name order.
+fn all_files_under(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            all_files_under(&path, found)?;
+        } else {
+            found.push(path);
+        }
+    }
+    Ok(())
+}
+
 /// The standard Android debug keystore, created if missing.
 pub fn debug_keystore() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
@@ -1342,6 +1410,7 @@ mod tests {
             manifest: PathBuf::new(),
             fragments: Vec::new(),
             libraries: Vec::new(),
+            resources: Vec::new(),
         };
         let dir = Path::new("/out");
         let packing = Packing::dev(
@@ -1398,6 +1467,7 @@ mod tests {
             manifest: PathBuf::new(),
             fragments: Vec::new(),
             libraries: vec![library],
+            resources: Vec::new(),
         };
         let packing = Packing::dev(
             Path::new("/lib.so"),

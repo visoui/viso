@@ -52,7 +52,7 @@ use viso_dev_protocol::wire::{
     DEV_TOKEN_ENV, DEV_WINDOW_ENV, WindowGeometry,
 };
 use viso_package::aar::Library;
-use viso_package::android::{self, Abi, Sdk, Shell};
+use viso_package::android::{self, Abi, Resources, Sdk, Shell};
 use viso_package::{Fragment, appex, apple, web as bundle};
 use viso_project::{DeviceProfile, Profile, Target};
 
@@ -779,7 +779,8 @@ fn once_per_executable(
 
 /// The Java shell of an app that links the packages in `linked`: the Java
 /// under each one's `android/java`, the manifest template one of them
-/// carries, and the manifest `fragments` they carry.
+/// carries, the manifest `fragments` they carry, and each one's
+/// `android/res`, the app's (the first) last.
 pub fn android_shell(
     linked: &[Linked],
     fragments: &[Fragment],
@@ -795,11 +796,44 @@ pub fn android_shell(
         .map(|package| package.dir.join("android/AndroidManifest.xml"))
         .find(|path| path.is_file())
         .ok_or("no package the app links carries the Android shell (it comes with `viso`)")?;
+    let mut resources = Vec::new();
+    for package in linked.iter().skip(1).chain(linked.first()) {
+        let dir = package.dir.join("android/res");
+        let carries = std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some());
+        if let Some(namespace) = &package.namespace
+            && !is_java_package(namespace)
+        {
+            return Err(format!(
+                "`{}`'s `[package.metadata.viso.android] namespace` `{namespace}` is no Java \
+                 package name: dotted names, each a letter or `_`, then letters, digits and `_`",
+                package.name
+            ));
+        }
+        if carries {
+            resources.push(Resources {
+                package: package.name.clone(),
+                dir,
+                namespace: package.namespace.clone(),
+            });
+        }
+    }
     Ok(Shell {
         java,
         manifest,
         fragments: fragments.to_vec(),
         libraries,
+        resources,
+    })
+}
+
+/// A Java package name: dotted identifiers.
+fn is_java_package(name: &str) -> bool {
+    name.split('.').all(|part| {
+        let mut chars = part.chars();
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
 }
 
@@ -883,7 +917,31 @@ mod tests {
             vec![platform.join("android/java"), services.join("android/java")]
         );
         assert_eq!(shell.manifest, platform.join("android/AndroidManifest.xml"));
+        assert!(shell.resources.is_empty());
         assert!(android_shell(&linked(&[&app]), &[], Vec::new()).is_err());
+
+        // Each package's `android/res`, the app's last; an empty one is none.
+        for package in [&app, &services] {
+            std::fs::create_dir_all(package.join("android/res/values")).unwrap();
+        }
+        std::fs::create_dir_all(platform.join("android/res")).unwrap();
+        let mut packages = linked(&[&app, &platform, &services]);
+        packages[2].namespace = Some("dev.viso.services".into());
+        let shell = android_shell(&packages, &[], Vec::new()).unwrap();
+        let found: Vec<(&str, Option<&str>)> = shell
+            .resources
+            .iter()
+            .map(|r| (r.package.as_str(), r.namespace.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [("services", Some("dev.viso.services")), ("app", None)]
+        );
+        assert_eq!(shell.resources[1].dir, app.join("android/res"));
+        packages[2].namespace = Some("dev.viso.2nd".into());
+        let refused = android_shell(&packages, &[], Vec::new()).unwrap_err();
+        assert!(refused.contains("no Java package name"), "{refused}");
+        assert!(is_java_package("dev.viso._x1") && !is_java_package("dev..viso"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

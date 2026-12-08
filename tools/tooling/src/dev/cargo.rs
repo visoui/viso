@@ -46,6 +46,9 @@ pub struct Linked {
     /// `[package.metadata.viso.extensions]` gates behind a feature the app
     /// builds it without.
     pub skipped: Vec<String>,
+    /// The Java package of the `R` class its Android Java reads its
+    /// `android/res/` through: `[package.metadata.viso.android] namespace`.
+    pub namespace: Option<String>,
 }
 
 impl RustScope {
@@ -171,6 +174,7 @@ impl RustScope {
                         .to_owned(),
                     dir: dir.to_owned(),
                     skipped: skipped(package, features),
+                    namespace: namespace(package),
                 });
             }
         }
@@ -332,6 +336,18 @@ fn skipped(package: &JsonValue, features: &[JsonValue]) -> Vec<String> {
         .collect()
 }
 
+/// The Java package `package`'s `[package.metadata.viso.android]
+/// namespace` names for the `R` class of its `android/res/`.
+fn namespace(package: &JsonValue) -> Option<String> {
+    package
+        .get("metadata")?
+        .get("viso")?
+        .get("android")?
+        .get("namespace")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +403,16 @@ mod tests {
         assert_eq!(skipped(&package, &[]), ["VisoNotificationService"]);
         assert!(skipped(&package, &on).is_empty());
         assert!(skipped(&JsonValue::parse("{}").unwrap(), &[]).is_empty());
+    }
+
+    #[test]
+    fn a_package_names_the_namespace_of_its_resources() {
+        let package = JsonValue::parse(
+            r#"{"metadata": {"viso": {"android": {"namespace": "dev.viso.widget"}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(namespace(&package).as_deref(), Some("dev.viso.widget"));
+        assert_eq!(namespace(&JsonValue::parse("{}").unwrap()), None);
     }
 
     #[test]

@@ -145,6 +145,7 @@ impl Fake {
                 manifest: PathBuf::new(),
                 fragments: Vec::new(),
                 libraries: Vec::new(),
+                resources: Vec::new(),
             },
             reversed: None,
         }
