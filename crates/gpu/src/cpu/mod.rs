@@ -45,7 +45,7 @@ mod scene;
 mod span;
 
 use core::ptr::NonNull;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use viso_handle::{RawWindowHandle, Scanout, ScanoutFormat};
 
@@ -654,15 +654,18 @@ fn encode_pass(
         }
     }
     if let Some(depth) = pass.depth {
-        scene_pass(
-            res,
-            &mut px,
-            (width, height, fmt),
-            load,
-            depth,
-            &list[range],
-            view,
-        );
+        // Only scenes draw with depth here: none draws before they link.
+        if let Some(scene_pass) = SCENE_PASS.get() {
+            scene_pass(
+                res,
+                &mut px,
+                (width, height, fmt),
+                load,
+                depth,
+                &list[range],
+                view,
+            );
+        }
         *target_pixels(res, surfaces, pass.target).0 = px;
         return;
     }
@@ -708,6 +711,21 @@ fn encode_pass(
     }
     *target_pixels(res, surfaces, pass.target).0 = px;
 }
+
+/// What draws a pass with depth: [`scene_pass`], once
+/// [`link_scenes`](GpuBackend::link_scenes) links it.
+type ScenePass = fn(
+    &mut Resources,
+    &mut Pixels,
+    (u32, u32, Fmt),
+    LoadOp,
+    DepthAttachment,
+    &[DrawCommand],
+    usize,
+);
+
+/// The scene pass, once linked.
+static SCENE_PASS: OnceLock<ScenePass> = OnceLock::new();
 
 /// Draws the scene commands of a pass with depth attachment `depth` into
 /// `px`, a `width × height` target of `fmt`, cleared first when `load` (what
@@ -788,6 +806,10 @@ fn target_pixels<'a>(
 impl GpuBackend for CpuRaster {
     const SHADER_LANG: crate::ShaderLang = crate::ShaderLang::None;
     const TIMES_FRAMES: bool = !cfg!(target_arch = "wasm32");
+
+    fn link_scenes() {
+        SCENE_PASS.get_or_init(|| scene_pass);
+    }
 
     fn keep_contents(&mut self, texture: TextureId, keep: bool) {
         let at = self.kept.iter().position(|&t| t == texture);

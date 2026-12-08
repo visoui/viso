@@ -233,6 +233,7 @@ impl PipelineEntry {
     /// `GpuBackend::SHADER_LANG`. Only the
     /// requested language is materialized; compiled once at device-init
     /// prewarm, never on a draw.
+    #[inline(always)]
     pub fn code(&self, lang: ShaderLang) -> ShaderCode {
         shader_code(self.kind, lang).expect("every manifest entry names a shaded kind")
     }

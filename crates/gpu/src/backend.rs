@@ -389,12 +389,24 @@ pub const HOST_PAGE: usize = 16384;
 
 /// The single RHI trait. Cold-path methods create resources; the hot path is
 /// `write_buffer` + `encode` + `present`.
-pub trait GpuBackend {
+pub trait GpuBackend: 'static {
     /// The shading language [`PipelineDesc::code`] must be in for this backend.
     const SHADER_LANG: crate::ShaderLang;
 
+    /// Every shading language this backend may read: [`SHADER_LANG`](Self::SHADER_LANG)
+    /// alone, unless it chooses how to draw only once running
+    /// ([`shader_lang`](Self::shader_lang)). What prints the others is not
+    /// linked for it.
+    const SHADER_LANGS: &'static [crate::ShaderLang] = &[Self::SHADER_LANG];
+
     /// Whether [`time_frames`](Self::time_frames) measures anything.
     const TIMES_FRAMES: bool = false;
+
+    /// Links what this backend draws 3D scene passes with, where that is
+    /// code a build without scenes need not carry (the software raster's
+    /// scene shading). Called once scenes are linked for the backend; a
+    /// depth pass draws nothing before.
+    fn link_scenes() {}
 
     /// The shading language this backend reads: [`SHADER_LANG`](Self::SHADER_LANG),
     /// unless it chose how to draw only once running.

@@ -832,6 +832,20 @@ pub enum ShaderLang {
     Glsl,
 }
 
+impl ShaderLang {
+    /// Whether it is one of `langs`; usable in a constant.
+    pub const fn among(self, langs: &[ShaderLang]) -> bool {
+        let mut i = 0;
+        while i < langs.len() {
+            if langs[i] as u8 == self as u8 {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
 /// One pipeline's program, in one [`ShaderLang`].
 ///
 /// Every stage reads the same interface: the attribute fields at locations /

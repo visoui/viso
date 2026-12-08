@@ -33,13 +33,13 @@ use std::sync::OnceLock;
 
 use viso_gpu_abi::{InstanceSchema, SchemaAttr};
 
-use crate::ir::codegen_msl::{emit_msl, emit_schema_attrs, schema_from_attrs};
+use crate::ir::codegen_msl::{emit_msl, schema_from_attrs};
 use crate::ir::module::{
-    ShaderIr, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
+    IrField, advanced_blend_ir, analytic_capsule_ir, analytic_ellipse_ir, analytic_line_ir,
     analytic_rrect_ir, analytic_shadow_ir, blur_ir, color_transform_ir, curves_ir, glyphrun_ir,
     gradient_ir, image_ir, layer_filter_ir, line_mesh_ir, material_ir, mesh_ir, mtsdf_ir,
     output_encode_ir, paint_mesh_ir, projected_ir, quad_core_ir, quad_edge_ir, quad_ir,
-    quad_octagon_core_ir, scene_ir,
+    quad_octagon_core_ir, scene_ir, schema_attrs_of,
 };
 
 /// The built-in primitive shaders. One entry per
@@ -182,12 +182,16 @@ pub fn instance_schema(kind: PrimitiveKind) -> Option<InstanceSchema> {
     }
 }
 
-/// Cache a primitive's IR-derived schema attributes to `'static` and return the
-/// [`InstanceSchema`] borrowing them. The `OnceLock` is materialized once on the
-/// cold registration path (running the IR → `SchemaAttr` projection); every later
-/// call returns the same `&'static` slice.
-fn cached_schema(cell: &'static OnceLock<Vec<SchemaAttr>>, ir: &ShaderIr) -> InstanceSchema {
-    let attrs = cell.get_or_init(|| emit_schema_attrs(ir));
+/// Cache the schema attributes a primitive's IR `attributes` project to as
+/// `'static` and return the [`InstanceSchema`] borrowing them. The `OnceLock`
+/// is materialized once on the cold registration path; every later call
+/// returns the same `&'static` slice. Only the attribute list is read, so a
+/// build that needs a schema links none of the program's text.
+fn cached_schema(
+    cell: &'static OnceLock<Vec<SchemaAttr>>,
+    attributes: &'static [IrField],
+) -> InstanceSchema {
+    let attrs = cell.get_or_init(|| schema_attrs_of(attributes));
     schema_from_attrs(attrs)
 }
 
@@ -197,7 +201,7 @@ fn cached_schema(cell: &'static OnceLock<Vec<SchemaAttr>>, ir: &ShaderIr) -> Ins
 /// same IR's `InstanceIn` in [`QUAD_MSL`].
 pub fn quad_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &quad_ir())
+    cached_schema(&CELL, crate::ir::module::QUAD_ATTRS)
 }
 
 /// The instance schema the Image shader declares — projected from [`image_ir`].
@@ -206,7 +210,7 @@ pub fn quad_schema() -> InstanceSchema {
 /// same path serves full textures and atlas sub-regions without shader variants.
 pub fn image_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &image_ir())
+    cached_schema(&CELL, crate::ir::module::IMAGE_ATTRS)
 }
 
 /// The instance schema the Blur shader declares — projected from [`blur_ir`].
@@ -217,14 +221,14 @@ pub fn image_schema() -> InstanceSchema {
 /// viewport.
 pub fn blur_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &blur_ir())
+    cached_schema(&CELL, crate::ir::module::BLUR_ATTRS)
 }
 
 /// The instance schema the OutputEncode shader declares — projected from
 /// [`output_encode_ir`]: the Image-style quad fields and the dither step.
 pub fn output_encode_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &output_encode_ir())
+    cached_schema(&CELL, crate::ir::module::OUTPUT_ENCODE_ATTRS)
 }
 
 /// The instance schema the ColorTransform shader declares — projected from
@@ -236,7 +240,7 @@ pub fn output_encode_schema() -> InstanceSchema {
 /// run of mergeable effects collapse into one draw.
 pub fn color_transform_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &color_transform_ir())
+    cached_schema(&CELL, crate::ir::module::COLOR_TRANSFORM_ATTRS)
 }
 
 /// The instance schema the Material shader declares — projected from
@@ -247,7 +251,7 @@ pub fn color_transform_schema() -> InstanceSchema {
 /// one instance, so a panel is one draw whatever its material says.
 pub fn material_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &material_ir())
+    cached_schema(&CELL, crate::ir::module::MATERIAL_ATTRS)
 }
 
 /// The instance schema the AdvancedBlend shader declares — projected from
@@ -261,7 +265,7 @@ pub fn material_schema() -> InstanceSchema {
 /// shares one pipeline and one draw.
 pub fn advanced_blend_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &advanced_blend_ir())
+    cached_schema(&CELL, crate::ir::module::ADVANCED_BLEND_ATTRS)
 }
 
 /// The instance schema the Projected shader declares — projected from
@@ -269,7 +273,7 @@ pub fn advanced_blend_schema() -> InstanceSchema {
 /// columns, the rounded mask, the layer opacity and the edge's room.
 pub fn projected_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &projected_ir())
+    cached_schema(&CELL, crate::ir::module::PROJECTED_ATTRS)
 }
 
 /// The instance schema the LayerFilter shader declares — projected from
@@ -277,7 +281,7 @@ pub fn projected_schema() -> InstanceSchema {
 /// noise's map and parameters, the displacement and the morphology's taps.
 pub fn layer_filter_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &layer_filter_ir())
+    cached_schema(&CELL, crate::ir::module::LAYER_FILTER_ATTRS)
 }
 
 /// The instance schema the GlyphRun shader declares — projected from
@@ -288,7 +292,7 @@ pub fn layer_filter_schema() -> InstanceSchema {
 /// per-pixel coverage and the fragment modulates the run color by it directly.
 pub fn glyphrun_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &glyphrun_ir())
+    cached_schema(&CELL, crate::ir::module::GLYPHRUN_ATTRS)
 }
 
 /// The instance schema the MTSDF shader declares — projected from [`mtsdf_ir`].
@@ -299,14 +303,14 @@ pub fn glyphrun_schema() -> InstanceSchema {
 /// without re-packing its instances.
 pub fn mtsdf_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &mtsdf_ir())
+    cached_schema(&CELL, crate::ir::module::MTSDF_ATTRS)
 }
 
 /// The per-instance schema the curve shader declares — projected from
 /// [`curves_ir`]; the field lane's layout.
 pub fn curves_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &curves_ir())
+    cached_schema(&CELL, crate::ir::module::CURVES_ATTRS)
 }
 
 /// The per-vertex schema the general mesh shader declares — projected from
@@ -319,21 +323,21 @@ pub fn curves_schema() -> InstanceSchema {
 /// identical to an instance layout).
 pub fn mesh_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &mesh_ir())
+    cached_schema(&CELL, crate::ir::module::MESH_ATTRS)
 }
 
 /// The per-vertex schema the painted-mesh shader declares, projected from
 /// [`paint_mesh_ir`].
 pub fn paint_mesh_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &paint_mesh_ir())
+    cached_schema(&CELL, crate::ir::module::PAINT_MESH_ATTRS)
 }
 
 /// The per-vertex schema the stroked-line shader declares — projected from
 /// [`line_mesh_ir`].
 pub fn line_mesh_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &line_mesh_ir())
+    cached_schema(&CELL, crate::ir::module::LINE_MESH_ATTRS)
 }
 
 /// The instance schema the AnalyticRRect shader declares — projected from
@@ -344,7 +348,7 @@ pub fn line_mesh_schema() -> InstanceSchema {
 /// distinct instance contract with its own `#[derive(GpuPod)]` layout.
 pub fn analytic_rrect_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &analytic_rrect_ir())
+    cached_schema(&CELL, crate::ir::module::ANALYTIC_RRECT_ATTRS)
 }
 
 /// The instance schema the AnalyticEllipse shader declares — projected from
@@ -354,7 +358,7 @@ pub fn analytic_rrect_schema() -> InstanceSchema {
 /// so the instance carries no radius field — just rect, color, and border.
 pub fn analytic_ellipse_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &analytic_ellipse_ir())
+    cached_schema(&CELL, crate::ir::module::ANALYTIC_ELLIPSE_ATTRS)
 }
 
 /// The instance schema the AnalyticCapsule shader declares — projected from
@@ -365,7 +369,7 @@ pub fn analytic_ellipse_schema() -> InstanceSchema {
 /// instance carries no radius field — just rect, color, and border.
 pub fn analytic_capsule_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &analytic_capsule_ir())
+    cached_schema(&CELL, crate::ir::module::ANALYTIC_CAPSULE_ATTRS)
 }
 
 /// The instance schema the AnalyticLine shader declares — projected from
@@ -377,7 +381,7 @@ pub fn analytic_capsule_schema() -> InstanceSchema {
 /// layout, unrelated to the rect-based analytic families.
 pub fn analytic_line_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &analytic_line_ir())
+    cached_schema(&CELL, crate::ir::module::ANALYTIC_LINE_ATTRS)
 }
 
 /// The instance schema the Gradient shader declares — projected from
@@ -391,7 +395,7 @@ pub fn analytic_line_schema() -> InstanceSchema {
 /// `#[derive(GpuPod)]` layout.
 pub fn gradient_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &gradient_ir())
+    cached_schema(&CELL, crate::ir::module::GRADIENT_ATTRS)
 }
 
 /// The instance schema the AnalyticShadow shader declares — projected from
@@ -403,7 +407,7 @@ pub fn gradient_schema() -> InstanceSchema {
 /// `#[derive(GpuPod)]` layout.
 pub fn analytic_shadow_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &analytic_shadow_ir())
+    cached_schema(&CELL, crate::ir::module::ANALYTIC_SHADOW_ATTRS)
 }
 
 /// The per-vertex schema the scene shader declares, projected from
@@ -411,7 +415,7 @@ pub fn analytic_shadow_schema() -> InstanceSchema {
 /// instances are the fixed `scene::INSTANCE_SCHEMA` stream.
 pub fn scene_schema() -> InstanceSchema {
     static CELL: OnceLock<Vec<SchemaAttr>> = OnceLock::new();
-    cached_schema(&CELL, &scene_ir())
+    cached_schema(&CELL, scene_ir().attributes)
 }
 
 /// Cache a primitive's IR-derived MSL to `'static` and return it. Materialized

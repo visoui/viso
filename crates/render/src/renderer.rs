@@ -2081,8 +2081,16 @@ pub struct Renderer {
     /// then [`Renderer::lower_from_scene`] derives every instance buffer and
     /// [`Segment`] from the scene.
     scene: Scene,
-    /// The 3D scenes the stream draws, their meshes and targets.
-    scene3d: crate::scene3d::SceneLane,
+    /// The 3D scenes the stream draws, their meshes and targets: made by
+    /// the first scene, once [`scene3d::link_for`](crate::scene3d::link_for)
+    /// linked them for the backend this renderer draws with.
+    scene3d: Option<Box<dyn crate::scene3d::Lane>>,
+    /// The backend this renderer draws with.
+    backend: std::any::TypeId,
+    /// The scene upload budget set before the lane was made, if one was.
+    scene_budget: Option<usize>,
+    /// Whether scene frames are drawn settled, set before the lane was made.
+    scene_settled: bool,
     /// Bytes uploaded to instance/vertex/index buffers by the last
     /// [`upload`](Self::upload), summed over every pool (each pool's
     /// [`last_upload_bytes`](InstancePool::last_upload_bytes)). Zero on a steady
@@ -2616,6 +2624,32 @@ fn color_transform_instance(
     }
 }
 
+/// `entry`'s program in `lang`, the language the backend reads. Only the
+/// languages `B` may read are printed here, so a build links the printers
+/// of its backend's languages alone, and a software-raster build none.
+pub(crate) fn builtin_code<B: GpuBackend>(
+    entry: &PipelineEntry,
+    lang: viso_gpu::ShaderLang,
+) -> viso_gpu::ShaderCode {
+    use viso_gpu::ShaderLang::{Glsl, Hlsl, Msl, SpirV, Wgsl};
+    if const { Msl.among(B::SHADER_LANGS) } && lang == Msl {
+        return entry.code(Msl);
+    }
+    if const { Wgsl.among(B::SHADER_LANGS) } && lang == Wgsl {
+        return entry.code(Wgsl);
+    }
+    if const { Hlsl.among(B::SHADER_LANGS) } && lang == Hlsl {
+        return entry.code(Hlsl);
+    }
+    if const { SpirV.among(B::SHADER_LANGS) } && lang == SpirV {
+        return entry.code(SpirV);
+    }
+    if const { Glsl.among(B::SHADER_LANGS) } && lang == Glsl {
+        return entry.code(Glsl);
+    }
+    viso_gpu::ShaderCode::None
+}
+
 impl Renderer {
     /// Create a renderer for a surface of `surface_format` in the ordinary SDR
     /// sRGB color space, registering the built-in pipelines and a shared
@@ -2677,7 +2711,7 @@ impl Renderer {
             label,
             builtin: entry.builtin,
             variant: entry.variant.packed(),
-            code: entry.code(lang),
+            code: builtin_code::<B>(entry, lang),
             vertex_entry: entry.vertex_entry,
             fragment_entry: entry.fragment_entry,
             color_format: target_format,
@@ -2711,7 +2745,11 @@ impl Renderer {
             )
             .expect("QuadInstance layout matches the quad shader schema");
         let quad_depth =
-            (backend.caps().depth_2d && lang == viso_gpu::ShaderLang::Msl).then(|| {
+            // Metal's alone: no other backend links its programs.
+            (matches!(B::SHADER_LANG, viso_gpu::ShaderLang::Msl)
+                && backend.caps().depth_2d
+                && lang == viso_gpu::ShaderLang::Msl)
+                .then(|| {
                 let quad = entry(PipelineFamily::SolidRect);
                 let mut make = |label, code, blend, write, variant| {
                     let desc = desc(quad, label);
@@ -3127,11 +3165,10 @@ impl Renderer {
             passes: Vec::with_capacity(4),
             dispatches: Vec::new(),
             scene: Scene::new(),
-            scene3d: {
-                let mut lane = crate::scene3d::SceneLane::default();
-                lane.set_views_format(surface_format);
-                lane
-            },
+            scene3d: None,
+            backend: std::any::TypeId::of::<B>(),
+            scene_budget: None,
+            scene_settled: false,
             gpu_upload_bytes: 0,
             extended: false,
             lights: Vec::new(),
@@ -8251,7 +8288,7 @@ impl Renderer {
         let Some((at, slot)) = self.direct_scene(viewport, true, true) else {
             return false;
         };
-        if !self.scene3d.stereo(slot) || self.draws_over(at) {
+        if !self.scene3d.as_ref().is_some_and(|lane| lane.stereo(slot)) || self.draws_over(at) {
             return false;
         }
         self.encode(
@@ -8284,7 +8321,7 @@ impl Renderer {
             return None;
         }
         let (at, slot) = self.direct_scene(viewport, true, true)?;
-        if !self.scene3d.stereo(slot) || self.draws_over(at) {
+        if !self.scene3d.as_ref().is_some_and(|lane| lane.stereo(slot)) || self.draws_over(at) {
             return None;
         }
         Some(self.encode(
@@ -8368,12 +8405,14 @@ impl Renderer {
             matches!(redraw, Region::Full),
             matches!(into, RenderTarget::Views(_)),
         );
-        let kept_depth = self.scene3d.encode(
-            &mut commands,
-            &mut passes,
-            &mut dispatches,
-            direct.map(|(_, slot)| (slot, main, depth)),
-        );
+        let kept_depth = self.scene3d.as_mut().is_some_and(|lane| {
+            lane.encode(
+                &mut commands,
+                &mut passes,
+                &mut dispatches,
+                direct.map(|(_, slot)| (slot, main, depth)),
+            )
+        });
         let under = direct.map(|(at, _)| at);
 
         // A capture whose texture still holds what lies behind it now skips

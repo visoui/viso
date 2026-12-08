@@ -82,6 +82,7 @@ fn frame() -> SceneFrame {
 
 /// The ground lit by `map` and the box on it, drawn on `gpu`.
 fn drawn<B: Device>(gpu: &mut B, s: &Scene, map: &Lightmap) -> Vec<u8> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -298,6 +299,7 @@ fn grid() -> (SceneMesh, BakeScene) {
 
 /// `ground` in the baked material, under the box, drawn on `gpu`.
 fn drawn_occluded<B: Device>(gpu: &mut B, ground: &SceneMesh) -> Vec<u8> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -468,6 +470,7 @@ fn how_long_a_lightmap_takes_on_metal_and_the_cpu() {
     let map = traced
         .lightmap(&unwrapped.mesh, Mat4::IDENTITY, size, Some(sun), Some(sky))
         .unwrap();
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
     r.set_surface_size([64.0, 64.0], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -601,6 +604,7 @@ fn how_long_a_vertex_occlusion_takes_on_metal_and_the_cpu() {
     let t = std::time::Instant::now();
     let _ = world.vertex_occlusion(&ground, Mat4::IDENTITY, bake);
     let cpu = t.elapsed();
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
     r.set_surface_size([64.0, 64.0], 1.0);
     let target = gpu.create_texture(&TextureDesc {

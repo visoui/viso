@@ -52,6 +52,12 @@ type Decode = fn(&[u8], &mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<Model
 /// The decoder, once something draws models.
 static DECODE: OnceLock<Decode> = OnceLock::new();
 
+/// How a model's stand-in is made, set by [`ModelAsset::link`].
+type StandIn = fn(&ModelAsset, f32) -> Option<crate::scene3d::SceneMesh>;
+
+/// What makes stand-ins, once something draws models.
+static STAND_IN: OnceLock<StandIn> = OnceLock::new();
+
 /// A decoded glTF asset: its geometry, materials, images, rig and lights.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelAsset {
@@ -160,6 +166,7 @@ impl ModelAsset {
     /// by what draws models, so only an app that can draw one links it.
     pub fn link() {
         DECODE.get_or_init(|| Self::decode);
+        STAND_IN.get_or_init(|| Self::stand_in);
     }
 
     /// As [`decode`](Self::decode), once [`link`](Self::link)ed; `None`
@@ -169,6 +176,12 @@ impl ModelAsset {
         resolve: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     ) -> Option<Result<ModelAsset, ModelError>> {
         DECODE.get().map(|decode| decode(bytes, resolve))
+    }
+
+    /// As [`stand_in`](Self::stand_in), once [`link`](Self::link)ed;
+    /// `None` before.
+    pub fn stand_in_linked(&self, detail: f32) -> Option<crate::scene3d::SceneMesh> {
+        STAND_IN.get().and_then(|stand_in| stand_in(self, detail))
     }
 
     /// About the bytes it holds.

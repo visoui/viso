@@ -11349,6 +11349,7 @@ mod tests {
         };
         let (w, h) = (640u32, 360u32);
         let before = gpu.library_compiles();
+        crate::scene3d::link_for(&gpu);
         let made = std::time::Instant::now();
         let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
         let made = made.elapsed();

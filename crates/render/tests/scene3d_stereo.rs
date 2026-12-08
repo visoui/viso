@@ -57,6 +57,7 @@ fn drawn<B: Device>(gpu: &mut B, projection: Projection, size: [u32; 2]) -> Vec<
 /// `f` drawn on `gpu` into a target `size` large.
 fn drawn_frame<B: Device>(gpu: &mut B, mut f: SceneFrame, size: [u32; 2]) -> Vec<u8> {
     let [w, h] = size;
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
     r.set_surface_size([w as f32, h as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -222,6 +223,7 @@ fn at_once_in<B: Device>(
     mut f: SceneFrame,
     format: TextureFormat,
 ) -> Option<[Vec<u8>; 2]> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, format);
     // Read once the renderer has made its resources: a GLES device knows
     // its extensions once its context opens.

@@ -163,6 +163,7 @@ fn crowd(moving: bool) {
     let mut gpu = CpuRaster::new();
     let surface = gpu.create_surface(RawWindowHandle::Headless, 64, 64);
     let format = gpu.surface_format(surface);
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, format);
     r.set_surface_size([64.0, 64.0], 1.0);
     let mut scene = WorldScene::default();

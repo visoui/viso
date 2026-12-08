@@ -237,6 +237,18 @@ impl Varying {
     }
 }
 
+/// The [`SchemaAttr`]s `attributes` project to: each field's name and its
+/// type's attribute format.
+pub fn schema_attrs_of(attributes: &[IrField]) -> Vec<SchemaAttr> {
+    attributes
+        .iter()
+        .map(|f| SchemaAttr {
+            name: f.name,
+            format: f.ty.to_attr_format(),
+        })
+        .collect()
+}
+
 impl ShaderIr {
     /// Whether the fragment body returns `dual(color, blend)`, the two
     /// sources of a dual-source blend, rather than one color.
@@ -254,13 +266,7 @@ impl ShaderIr {
     /// a one-time, cold-path (pipeline-registration) materialization with zero
     /// steady-state cost.
     pub fn schema_attrs(&self) -> Vec<SchemaAttr> {
-        self.attributes
-            .iter()
-            .map(|f| SchemaAttr {
-                name: f.name,
-                format: f.ty.to_attr_format(),
-            })
-            .collect()
+        schema_attrs_of(self.attributes)
     }
 
     /// The expected byte offset of each attribute field in a tightly-packed
@@ -564,20 +570,22 @@ static inline float clip_cover(float2 frag, float2 density, float2 shapes, float
 // varyings, and body math are written. Everything downstream (the MSL struct, the
 // schema, the offset expectations) projects from them.
 
+/// The per-instance fields of [`quad_ir`], all its instance schema needs.
+pub(crate) static QUAD_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("radius", IrType::F32),
+    IrField::new("border_width", IrType::F32),
+    IrField::new("border_color", IrType::F32X4),
+];
+
 /// Rounded/bordered-rectangle built-in. Per-instance data, uniforms at buffer 0.
 ///
 /// Fields, varyings and body math are byte-for-byte the historical hand-written
 /// `QUAD_MSL`; codegen re-emits them so the migration to an IR source is a no-op
 /// on the produced Metal text.
 pub fn quad_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("radius", IrType::F32),
-        IrField::new("border_width", IrType::F32),
-        IrField::new("border_color", IrType::F32X4),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -605,7 +613,7 @@ pub fn quad_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::Quad,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: QUAD_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -708,23 +716,25 @@ pub fn quad_edge_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`image_ir`], all its instance schema needs.
+pub(crate) static IMAGE_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("mask_pos", IrType::F32X2),
+    IrField::new("mask_size", IrType::F32X2),
+    IrField::new("mask_radius", IrType::F32X4),
+    IrField::new("turn", IrType::F32X2),
+    IrField::new("mask_shape", IrType::F32),
+    IrField::new("tone", IrType::F32X2),
+    IrField::new("slot", IrType::F32),
+    IrField::new("recolor", IrType::F32),
+];
+
 /// Textured-image built-in. Per-instance data, uniforms at buffer 0, one texture.
 pub fn image_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("mask_pos", IrType::F32X2),
-        IrField::new("mask_size", IrType::F32X2),
-        IrField::new("mask_radius", IrType::F32X4),
-        IrField::new("turn", IrType::F32X2),
-        IrField::new("mask_shape", IrType::F32),
-        IrField::new("tone", IrType::F32X2),
-        IrField::new("slot", IrType::F32),
-        IrField::new("recolor", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -767,7 +777,7 @@ pub fn image_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::Image,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: IMAGE_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -779,6 +789,17 @@ pub fn image_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`blur_ir`], all its instance schema needs.
+pub(crate) static BLUR_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("dir", IrType::F32X2),
+    IrField::new("sigma", IrType::F32),
+    IrField::new("radius", IrType::F32),
+];
+
 /// Separable Gaussian blur built-in: one full-target quad sampling a source
 /// texture along a single axis. Per-instance data, uniforms at buffer 0, one
 /// texture. The blur parameters ride in the instance (`dir`/`sigma`/`radius`)
@@ -786,15 +807,6 @@ pub fn image_ir() -> ShaderIr {
 /// forwards the blur params to the fragment, which runs a 1D Gaussian tap loop
 /// over the source uv.
 pub fn blur_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("dir", IrType::F32X2),
-        IrField::new("sigma", IrType::F32),
-        IrField::new("radius", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -812,7 +824,7 @@ pub fn blur_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::Blur,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: BLUR_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -823,6 +835,20 @@ pub fn blur_ir() -> ShaderIr {
         fragment_body: BLUR_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`color_transform_ir`], all its instance schema needs.
+pub(crate) static COLOR_TRANSFORM_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("row0", IrType::F32X4),
+    IrField::new("row1", IrType::F32X4),
+    IrField::new("row2", IrType::F32X4),
+    IrField::new("row3", IrType::F32X4),
+    IrField::new("offset", IrType::F32X4),
+    IrField::new("gamma", IrType::F32),
+];
 
 /// Fused color-effect built-in: one quad sampling a source texture and mapping
 /// each texel through an affine color matrix plus an optional gamma. Per-instance
@@ -835,18 +861,6 @@ pub fn blur_ir() -> ShaderIr {
 /// `(r, g, b, a)`, `offset` is the matrix's fifth (constant) column, and `gamma`
 /// is the one stage matrices cannot express.
 pub fn color_transform_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("row0", IrType::F32X4),
-        IrField::new("row1", IrType::F32X4),
-        IrField::new("row2", IrType::F32X4),
-        IrField::new("row3", IrType::F32X4),
-        IrField::new("offset", IrType::F32X4),
-        IrField::new("gamma", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -861,7 +875,7 @@ pub fn color_transform_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::ColorTransform,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: COLOR_TRANSFORM_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -872,6 +886,23 @@ pub fn color_transform_ir() -> ShaderIr {
         fragment_body: COLOR_TRANSFORM_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`layer_filter_ir`], all its instance schema needs.
+pub(crate) static LAYER_FILTER_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("kind", IrType::U32),
+    IrField::new("octaves", IrType::U32),
+    IrField::new("flags", IrType::U32),
+    IrField::new("noise_x", IrType::F32X3),
+    IrField::new("noise_y", IrType::F32X3),
+    IrField::new("frequency", IrType::F32X2),
+    IrField::new("stitch", IrType::F32X4),
+    IrField::new("displace", IrType::F32X4),
+    IrField::new("taps", IrType::F32X3),
+];
 
 /// Layer-filter built-in: one full-target quad over an offscreen layer's
 /// content, run between its render and its blur. Per-instance data, uniforms
@@ -889,21 +920,6 @@ pub fn color_transform_ir() -> ShaderIr {
 /// 3 the lookup or the displacement reads in sRGB, bits 8..10 and 10..12 the
 /// channels a displacement reads.
 pub fn layer_filter_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("kind", IrType::U32),
-        IrField::new("octaves", IrType::U32),
-        IrField::new("flags", IrType::U32),
-        IrField::new("noise_x", IrType::F32X3),
-        IrField::new("noise_y", IrType::F32X3),
-        IrField::new("frequency", IrType::F32X2),
-        IrField::new("stitch", IrType::F32X4),
-        IrField::new("displace", IrType::F32X4),
-        IrField::new("taps", IrType::F32X3),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -923,7 +939,7 @@ pub fn layer_filter_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::LayerFilter,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: LAYER_FILTER_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -935,6 +951,17 @@ pub fn layer_filter_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`output_encode_ir`], all its instance schema needs.
+pub(crate) static OUTPUT_ENCODE_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("dither", IrType::F32),
+    IrField::new("encode", IrType::F32),
+    IrField::new("gain", IrType::F32),
+];
+
 /// Output-encode built-in: the last pass of a frame drawn into a working
 /// target. One quad samples the working target, whose texels are
 /// premultiplied linear light. With `encode` at `1` (a surface whose format
@@ -945,15 +972,6 @@ pub fn layer_filter_ir() -> ShaderIr {
 /// `0` it writes them as sampled, into a surface that encodes itself: the
 /// copy of a frame kept for a drawable that comes back with nothing.
 pub fn output_encode_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("dither", IrType::F32),
-        IrField::new("encode", IrType::F32),
-        IrField::new("gain", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -976,7 +994,7 @@ pub fn output_encode_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::OutputEncode,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: OUTPUT_ENCODE_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -987,6 +1005,26 @@ pub fn output_encode_ir() -> ShaderIr {
         fragment_body: OUTPUT_ENCODE_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`advanced_blend_ir`], all its instance schema needs.
+pub(crate) static ADVANCED_BLEND_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("dst_uv_pos", IrType::F32X2),
+    IrField::new("dst_uv_size", IrType::F32X2),
+    IrField::new("mode", IrType::U32),
+    IrField::new("opacity", IrType::F32),
+    IrField::new("light", IrType::F32X4),
+    IrField::new("dark", IrType::F32X4),
+    IrField::new("red", IrType::F32X4),
+    IrField::new("green", IrType::F32X4),
+    IrField::new("blue", IrType::F32X4),
+    IrField::new("adapt", IrType::F32X4),
+    IrField::new("glass", IrType::F32X4),
+    IrField::new("tone", IrType::F32X4),
+];
 
 /// Advanced-blend built-in: the isolated composite of a layer that asked for a
 /// blend mode the fixed-function stage cannot express. Per-instance data,
@@ -999,24 +1037,6 @@ pub fn output_encode_ir() -> ShaderIr {
 /// ABI): `0..=12` are the Porter-Duff separable-coverage modes, `13..=23` the
 /// W3C separable artistic ones, `24..=27` the non-separable HSL ones.
 pub fn advanced_blend_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("dst_uv_pos", IrType::F32X2),
-        IrField::new("dst_uv_size", IrType::F32X2),
-        IrField::new("mode", IrType::U32),
-        IrField::new("opacity", IrType::F32),
-        IrField::new("light", IrType::F32X4),
-        IrField::new("dark", IrType::F32X4),
-        IrField::new("red", IrType::F32X4),
-        IrField::new("green", IrType::F32X4),
-        IrField::new("blue", IrType::F32X4),
-        IrField::new("adapt", IrType::F32X4),
-        IrField::new("glass", IrType::F32X4),
-        IrField::new("tone", IrType::F32X4),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1067,7 +1087,7 @@ pub fn advanced_blend_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::AdvancedBlend,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: ADVANCED_BLEND_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1078,6 +1098,23 @@ pub fn advanced_blend_ir() -> ShaderIr {
         fragment_body: ADVANCED_BLEND_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`projected_ir`], all its instance schema needs.
+pub(crate) static PROJECTED_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("hx", IrType::F32X3),
+    IrField::new("hy", IrType::F32X3),
+    IrField::new("ho", IrType::F32X3),
+    IrField::new("mask_pos", IrType::F32X2),
+    IrField::new("mask_size", IrType::F32X2),
+    IrField::new("mask_radius", IrType::F32X4),
+    IrField::new("mask_shape", IrType::F32),
+    IrField::new("opacity", IrType::F32),
+    IrField::new("pad", IrType::F32),
+];
 
 /// Projected-composite built-in: an offscreen layer composited through a
 /// homography, the plane it drew seen in perspective. Per-instance data,
@@ -1093,21 +1130,6 @@ pub fn advanced_blend_ir() -> ShaderIr {
 /// over its screen-space slope: an edge one device pixel soft however the
 /// plane is turned.
 pub fn projected_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("hx", IrType::F32X3),
-        IrField::new("hy", IrType::F32X3),
-        IrField::new("ho", IrType::F32X3),
-        IrField::new("mask_pos", IrType::F32X2),
-        IrField::new("mask_size", IrType::F32X2),
-        IrField::new("mask_radius", IrType::F32X4),
-        IrField::new("mask_shape", IrType::F32),
-        IrField::new("opacity", IrType::F32),
-        IrField::new("pad", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1128,7 +1150,7 @@ pub fn projected_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::Projected,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: PROJECTED_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1139,6 +1161,24 @@ pub fn projected_ir() -> ShaderIr {
         fragment_body: PROJECTED_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`material_ir`], all its instance schema needs.
+pub(crate) static MATERIAL_ATTRS: &[IrField] = &[
+    IrField::new("rect", IrType::F32X4),
+    IrField::new("uv", IrType::F32X4),
+    IrField::new("red", IrType::F32X4),
+    IrField::new("green", IrType::F32X4),
+    IrField::new("blue", IrType::F32X4),
+    IrField::new("radius", IrType::F32X4),
+    IrField::new("lens", IrType::F32X4),
+    IrField::new("glint", IrType::F32X4),
+    IrField::new("tone", IrType::F32X4),
+    IrField::new("adapt", IrType::F32X4),
+    IrField::new("glow", IrType::F32X4),
+    IrField::new("shapes01", IrType::U32X4),
+    IrField::new("shapes23", IrType::U32X4),
+    IrField::new("outline", IrType::F32X2),
+];
 
 /// Material-composite built-in: the one draw a frosted surface costs.
 ///
@@ -1166,22 +1206,6 @@ pub fn projected_ir() -> ShaderIr {
 /// (GLES and WebGPU: sixteen attributes, fifteen varyings of sixty floats).
 /// Per-instance data, uniforms at buffer 0, one texture (the blurred backdrop).
 pub fn material_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect", IrType::F32X4),
-        IrField::new("uv", IrType::F32X4),
-        IrField::new("red", IrType::F32X4),
-        IrField::new("green", IrType::F32X4),
-        IrField::new("blue", IrType::F32X4),
-        IrField::new("radius", IrType::F32X4),
-        IrField::new("lens", IrType::F32X4),
-        IrField::new("glint", IrType::F32X4),
-        IrField::new("tone", IrType::F32X4),
-        IrField::new("adapt", IrType::F32X4),
-        IrField::new("glow", IrType::F32X4),
-        IrField::new("shapes01", IrType::U32X4),
-        IrField::new("shapes23", IrType::U32X4),
-        IrField::new("outline", IrType::F32X2),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1243,7 +1267,7 @@ pub fn material_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::Material,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: MATERIAL_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1255,19 +1279,21 @@ pub fn material_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`glyphrun_ir`], all its instance schema needs.
+pub(crate) static GLYPHRUN_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("turn", IrType::F32X2),
+    IrField::new("grow", IrType::F32),
+];
+
 /// Glyph-run built-in: the image contract sampling a single-channel A8 coverage
 /// atlas. The fragment reads the texel's coverage directly and modulates the
 /// run color by it — no signed-distance decode.
 pub fn glyphrun_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("turn", IrType::F32X2),
-        IrField::new("grow", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1277,7 +1303,7 @@ pub fn glyphrun_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::GlyphRun,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: GLYPHRUN_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1289,6 +1315,17 @@ pub fn glyphrun_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`mtsdf_ir`], all its instance schema needs.
+pub(crate) static MTSDF_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("turn", IrType::F32X2),
+    IrField::new("grow", IrType::F32),
+];
+
 /// MTSDF built-in: the scalable text lane. Same instance ABI as the glyph-run
 /// built-in — the same atlas quad, the same run color — but the atlas holds a
 /// multi-channel signed distance field instead of coverage, so one field stays
@@ -1298,15 +1335,6 @@ pub fn glyphrun_ir() -> ShaderIr {
 /// decode is different work, and a field glyph and a coverage glyph live in
 /// different atlases. Viso 1.0 has no third, single-channel lane.
 pub fn mtsdf_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("turn", IrType::F32X2),
-        IrField::new("grow", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1317,7 +1345,7 @@ pub fn mtsdf_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::Mtsdf,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: MTSDF_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1329,6 +1357,17 @@ pub fn mtsdf_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`curves_ir`], all its instance schema needs.
+pub(crate) static CURVES_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("uv_pos", IrType::F32X2),
+    IrField::new("uv_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("turn", IrType::F32X2),
+    IrField::new("grow", IrType::F32),
+];
+
 /// Curve built-in: the lane for type too large for any distance field. The
 /// same instance ABI as the field lane, but the texture holds each glyph's
 /// quadratic curves ([`viso_gpu_abi::glyph_curves`]) and the fragment reads
@@ -1336,15 +1375,6 @@ pub fn mtsdf_ir() -> ShaderIr {
 /// row) and the margin the quad reaches past the glyph's box, `uv_size` is
 /// unused.
 pub fn curves_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("uv_pos", IrType::F32X2),
-        IrField::new("uv_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("turn", IrType::F32X2),
-        IrField::new("grow", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1355,7 +1385,7 @@ pub fn curves_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::GlyphCurves,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: CURVES_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1367,15 +1397,17 @@ pub fn curves_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`mesh_ir`], all its instance schema needs.
+pub(crate) static MESH_ATTRS: &[IrField] = &[
+    IrField::new("pos", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("edge", IrType::F32),
+    IrField::new("extrude", IrType::F32X2),
+];
+
 /// General mesh built-in (shared by Path and Mesh): a real per-vertex buffer at
 /// index 0, uniforms at index 1, no instance buffer, no texture.
 pub fn mesh_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("pos", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("edge", IrType::F32),
-        IrField::new("extrude", IrType::F32X2),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1385,7 +1417,7 @@ pub fn mesh_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::Mesh,
         vertex_source: VertexSource::PerVertex,
-        attributes: ATTRS,
+        attributes: MESH_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1396,6 +1428,18 @@ pub fn mesh_ir() -> ShaderIr {
         fragment_body: MESH_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`paint_mesh_ir`], all its instance schema needs.
+pub(crate) static PAINT_MESH_ATTRS: &[IrField] = &[
+    IrField::new("pos", IrType::F32X2),
+    IrField::new("edge", IrType::F32),
+    IrField::new("extrude", IrType::F32X2),
+    IrField::new("ramp", IrType::F32X2),
+    IrField::new("conic", IrType::F32X2),
+    IrField::new("lut_v", IrType::F32),
+    IrField::new("alpha", IrType::F32),
+    IrField::new("mode", IrType::U32),
+];
 
 /// Painted-mesh built-in: a path's tessellation painted with a gradient. A
 /// real per-vertex buffer at index 0, uniforms at index 1, no instance
@@ -1409,16 +1453,6 @@ pub fn mesh_ir() -> ShaderIr {
 /// by, and `mode` (kind, extend, then how the target stores color, a byte
 /// each).
 pub fn paint_mesh_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("pos", IrType::F32X2),
-        IrField::new("edge", IrType::F32),
-        IrField::new("extrude", IrType::F32X2),
-        IrField::new("ramp", IrType::F32X2),
-        IrField::new("conic", IrType::F32X2),
-        IrField::new("lut_v", IrType::F32),
-        IrField::new("alpha", IrType::F32),
-        IrField::new("mode", IrType::U32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1442,7 +1476,7 @@ pub fn paint_mesh_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::PaintMesh,
         vertex_source: VertexSource::PerVertex,
-        attributes: ATTRS,
+        attributes: PAINT_MESH_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1453,6 +1487,16 @@ pub fn paint_mesh_ir() -> ShaderIr {
         fragment_body: PAINT_MESH_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`line_mesh_ir`], all its instance schema needs.
+pub(crate) static LINE_MESH_ATTRS: &[IrField] = &[
+    IrField::new("pos", IrType::U32),
+    IrField::new("extrude", IrType::U32),
+    IrField::new("color", IrType::U32),
+    IrField::new("dist", IrType::F32),
+    IrField::new("shape", IrType::U32),
+    IrField::new("dash", IrType::U32),
+];
 
 /// Stroked-line built-in: a triangle strip of packed per-vertex records at
 /// buffer index 0, uniforms at index 1, no instances, no texture.
@@ -1466,14 +1510,6 @@ pub fn paint_mesh_ir() -> ShaderIr {
 /// (zero for a solid line). The fragment antialiases the line's sides from
 /// the offset across it and its dash ends from the distance along it.
 pub fn line_mesh_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("pos", IrType::U32),
-        IrField::new("extrude", IrType::U32),
-        IrField::new("color", IrType::U32),
-        IrField::new("dist", IrType::F32),
-        IrField::new("shape", IrType::U32),
-        IrField::new("dash", IrType::U32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1491,7 +1527,7 @@ pub fn line_mesh_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::LineMesh,
         vertex_source: VertexSource::PerVertex,
-        attributes: ATTRS,
+        attributes: LINE_MESH_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1503,6 +1539,17 @@ pub fn line_mesh_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`analytic_rrect_ir`], all its instance schema needs.
+pub(crate) static ANALYTIC_RRECT_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("radius", IrType::F32X4),
+    IrField::new("border_width", IrType::F32),
+    IrField::new("border_color", IrType::F32X4),
+    IrField::new("shape", IrType::F32),
+];
+
 /// Analytic rounded-rectangle built-in: an axis-aligned rectangle with an
 /// independent corner radius per corner (`radius[4]`, ordered left-top,
 /// right-top, right-bottom, left-bottom) and an optional inner/outer
@@ -1511,15 +1558,6 @@ pub fn line_mesh_ir() -> ShaderIr {
 /// The single scalar-radius Quad built-in cannot express per-corner radii, so
 /// this is a distinct family with its own `packed_float4 radius` instance field.
 pub fn analytic_rrect_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("radius", IrType::F32X4),
-        IrField::new("border_width", IrType::F32),
-        IrField::new("border_color", IrType::F32X4),
-        IrField::new("shape", IrType::F32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1550,7 +1588,7 @@ pub fn analytic_rrect_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::AnalyticRRect,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: ANALYTIC_RRECT_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1561,6 +1599,19 @@ pub fn analytic_rrect_ir() -> ShaderIr {
         fragment_body: ANALYTIC_RRECT_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`analytic_shadow_ir`], all its instance schema needs.
+pub(crate) static ANALYTIC_SHADOW_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("radius", IrType::F32X4),
+    IrField::new("offset", IrType::F32X2),
+    IrField::new("sigma", IrType::F32),
+    IrField::new("spread", IrType::F32),
+    IrField::new("shape", IrType::U32),
+    IrField::new("inner", IrType::U32),
+];
 
 /// Analytic shadow fast lane: a soft drop shadow for
 /// the analytic shape families — rounded box, ellipse/circle, capsule — drawn as
@@ -1580,17 +1631,6 @@ pub fn analytic_rrect_ir() -> ShaderIr {
 /// softens over `~sigma`; a near-zero `sigma` falls back to the device-pixel AA
 /// ramp so a spread-only shadow stays crisp.
 pub fn analytic_shadow_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("radius", IrType::F32X4),
-        IrField::new("offset", IrType::F32X2),
-        IrField::new("sigma", IrType::F32),
-        IrField::new("spread", IrType::F32),
-        IrField::new("shape", IrType::U32),
-        IrField::new("inner", IrType::U32),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1633,7 +1673,7 @@ pub fn analytic_shadow_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::AnalyticShadow,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: ANALYTIC_SHADOW_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1645,18 +1685,20 @@ pub fn analytic_shadow_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`analytic_ellipse_ir`], all its instance schema needs.
+pub(crate) static ANALYTIC_ELLIPSE_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("border_width", IrType::F32),
+    IrField::new("border_color", IrType::F32X4),
+];
+
 /// Analytic ellipse built-in: a scaled-circle SDF filling the rect's inscribed
 /// ellipse (equal axes give a circle), with an optional inner/outer antialiased
 /// border. Per-instance data, uniforms at buffer 0. The ellipse radii are the
 /// rect's half-extents, so no radius instance field is needed.
 pub fn analytic_ellipse_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("border_width", IrType::F32),
-        IrField::new("border_color", IrType::F32X4),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1680,7 +1722,7 @@ pub fn analytic_ellipse_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::AnalyticEllipse,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: ANALYTIC_ELLIPSE_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1692,6 +1734,15 @@ pub fn analytic_ellipse_ir() -> ShaderIr {
     }
 }
 
+/// The per-instance fields of [`analytic_capsule_ir`], all its instance schema needs.
+pub(crate) static ANALYTIC_CAPSULE_ATTRS: &[IrField] = &[
+    IrField::new("rect_pos", IrType::F32X2),
+    IrField::new("rect_size", IrType::F32X2),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("border_width", IrType::F32),
+    IrField::new("border_color", IrType::F32X4),
+];
+
 /// Analytic capsule (stadium) built-in: a rounded box whose corner radius is the
 /// smaller half-extent, so the short axis is fully rounded into a semicircle and
 /// the long axis is a straight run — a pill shape. Fill plus an optional
@@ -1699,13 +1750,6 @@ pub fn analytic_ellipse_ir() -> ShaderIr {
 /// capsule radius is derived in the shader (`min` of the half-extents), so no
 /// radius instance field is needed.
 pub fn analytic_capsule_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect_pos", IrType::F32X2),
-        IrField::new("rect_size", IrType::F32X2),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("border_width", IrType::F32),
-        IrField::new("border_color", IrType::F32X4),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1729,7 +1773,7 @@ pub fn analytic_capsule_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::AnalyticCapsule,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: ANALYTIC_CAPSULE_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1740,6 +1784,19 @@ pub fn analytic_capsule_ir() -> ShaderIr {
         fragment_body: ANALYTIC_CAPSULE_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`analytic_line_ir`], all its instance schema needs.
+pub(crate) static ANALYTIC_LINE_ATTRS: &[IrField] = &[
+    IrField::new("p0", IrType::F32X2),
+    IrField::new("p1", IrType::F32X2),
+    IrField::new("width", IrType::F32),
+    IrField::new("color", IrType::F32X4),
+    IrField::new("cap", IrType::U32),
+    IrField::new("join", IrType::U32),
+    IrField::new("miter_limit", IrType::F32),
+    IrField::new("border_width", IrType::F32),
+    IrField::new("border_color", IrType::F32X4),
+];
 
 /// Analytic line built-in: a stroked line segment defined by two endpoints
 /// (`p0`/`p1`) and a center-aligned width, with per-end caps (butt/square/round),
@@ -1754,17 +1811,6 @@ pub fn analytic_capsule_ir() -> ShaderIr {
 /// than a rect. `cap`/`join` are scalar `u32` enums (a `packed_uint3` is never
 /// produced; the type system maps u32 vectors only to Uint2/Uint4).
 pub fn analytic_line_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("p0", IrType::F32X2),
-        IrField::new("p1", IrType::F32X2),
-        IrField::new("width", IrType::F32),
-        IrField::new("color", IrType::F32X4),
-        IrField::new("cap", IrType::U32),
-        IrField::new("join", IrType::U32),
-        IrField::new("miter_limit", IrType::F32),
-        IrField::new("border_width", IrType::F32),
-        IrField::new("border_color", IrType::F32X4),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1782,7 +1828,7 @@ pub fn analytic_line_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::AnalyticLine,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: ANALYTIC_LINE_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,
@@ -1793,6 +1839,23 @@ pub fn analytic_line_ir() -> ShaderIr {
         fragment_body: ANALYTIC_LINE_FRAGMENT_BODY,
     }
 }
+
+/// The per-instance fields of [`gradient_ir`], all its instance schema needs.
+pub(crate) static GRADIENT_ATTRS: &[IrField] = &[
+    IrField::new("rect", IrType::F32X4),
+    IrField::new("kind", IrType::U32),
+    IrField::new("extend", IrType::U32),
+    IrField::new("points", IrType::F32X4),
+    IrField::new("lut_v", IrType::F32),
+    IrField::new("use_lut", IrType::U32),
+    IrField::new("color0", IrType::F32X4),
+    IrField::new("color1", IrType::F32X4),
+    IrField::new("mask", IrType::F32X4),
+    IrField::new("mask_radius", IrType::F32X4),
+    IrField::new("cover", IrType::F32X4),
+    IrField::new("mask_shape", IrType::F32),
+    IrField::new("frame", IrType::F32X4),
+];
 
 /// Gradient built-in: an axis-aligned rect filled by a 1D gradient. Per-instance
 /// data, uniforms at buffer 0, two textures: the 1D gradient LUT atlas at
@@ -1807,21 +1870,6 @@ pub fn analytic_line_ir() -> ShaderIr {
 /// fast 2-stop path lerps the two inline **premultiplied** colors. `extend`
 /// selects the clamp/repeat/mirror wrap of the gradient parameter `t`.
 pub fn gradient_ir() -> ShaderIr {
-    static ATTRS: &[IrField] = &[
-        IrField::new("rect", IrType::F32X4),
-        IrField::new("kind", IrType::U32),
-        IrField::new("extend", IrType::U32),
-        IrField::new("points", IrType::F32X4),
-        IrField::new("lut_v", IrType::F32),
-        IrField::new("use_lut", IrType::U32),
-        IrField::new("color0", IrType::F32X4),
-        IrField::new("color1", IrType::F32X4),
-        IrField::new("mask", IrType::F32X4),
-        IrField::new("mask_radius", IrType::F32X4),
-        IrField::new("cover", IrType::F32X4),
-        IrField::new("mask_shape", IrType::F32),
-        IrField::new("frame", IrType::F32X4),
-    ];
     static UNIFORMS: &[IrField] = VIEW_UNIFORMS;
     static VARYINGS: &[Varying] = &[
         Varying::new("position", IrType::F32X4, " [[position]]", ""),
@@ -1881,7 +1929,7 @@ pub fn gradient_ir() -> ShaderIr {
     ShaderIr {
         kind: PrimitiveKind::Gradient,
         vertex_source: VertexSource::PerInstance,
-        attributes: ATTRS,
+        attributes: GRADIENT_ATTRS,
         instance_attributes: &[],
         uniforms: UNIFORMS,
         varyings: VARYINGS,

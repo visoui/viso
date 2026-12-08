@@ -96,7 +96,9 @@ fn run<G: XrBackend>(
     read: fn(&mut G, TextureId) -> Vec<u8>,
     depths: bool,
 ) -> Seen {
+    viso_render::scene3d::link_for(gpu);
     let mut renderer = Renderer::new(gpu, xr.format());
+    viso_render::scene3d::link_for(gpu);
     let mut panel_renderer = Renderer::new(gpu, xr.format());
     let panel = xr
         .add_panel(

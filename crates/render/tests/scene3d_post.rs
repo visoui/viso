@@ -38,6 +38,7 @@ impl Kit {
         let mut gpu = CpuRaster::new();
         let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
         let format = gpu.surface_format(surface);
+        viso_render::scene3d::link_for(&gpu);
         let mut r = Renderer::new(&mut gpu, format);
         r.set_surface_size([W as f32, H as f32], 1.0);
         Kit {
@@ -950,6 +951,7 @@ struct Lens;
 impl devices::Draw for Lens {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
         use viso_gpu::{TextureDesc, TextureFormat};
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let mut frame = near_and_far(focused(11.7));
@@ -1088,6 +1090,7 @@ struct Inked;
 impl devices::Draw for Inked {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
         use viso_gpu::{TextureDesc, TextureFormat};
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let mut frame = near_and_far(Post {
@@ -1290,6 +1293,7 @@ struct Streaked {
 impl devices::Draw for Streaked {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
         use viso_gpu::{TextureDesc, TextureFormat};
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let rect = Rect {
@@ -1455,6 +1459,7 @@ struct Accumulated;
 impl devices::Draw for Accumulated {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
         use viso_gpu::{TextureDesc, TextureFormat};
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let rect = Rect {
@@ -1626,6 +1631,7 @@ struct Highlighted;
 impl devices::Draw for Highlighted {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
         use viso_gpu::{TextureDesc, TextureFormat};
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let rect = Rect {
@@ -1895,6 +1901,7 @@ struct Passed;
 impl devices::Draw for Passed {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
         use viso_gpu::{TextureDesc, TextureFormat};
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let rect = Rect {
@@ -2024,6 +2031,7 @@ fn a_look_draws_alike_on_every_device_here() {
     impl devices::Draw for Looked {
         fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
             use viso_gpu::{TextureDesc, TextureFormat};
+            viso_render::scene3d::link_for(gpu);
             let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
             r.set_surface_size([W as f32, H as f32], 1.0);
             // A teal-orange look, warm highlights and cool shadows.
@@ -2225,6 +2233,7 @@ struct Echoed;
 impl devices::Draw for Echoed {
     fn draw<B: devices::Device>(&self, gpu: &mut B) -> Vec<u8> {
         use viso_gpu::{TextureDesc, TextureFormat};
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let rect = Rect {
@@ -2309,6 +2318,7 @@ fn what_a_pass_reading_its_own_history_costs() {
         .iter()
         .enumerate()
         {
+            viso_render::scene3d::link_for(&gpu);
             let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
             r.set_surface_size([w, h], 1.0);
             let run = |r: &mut Renderer, gpu: &mut MetalBackend, revision: u64| {

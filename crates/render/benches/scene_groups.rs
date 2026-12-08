@@ -52,6 +52,7 @@ fn bench(c: &mut Criterion) {
     let mut gpu = CpuRaster::new();
     let surface = gpu.create_surface(RawWindowHandle::Headless, 256, 256);
     let format = gpu.surface_format(surface);
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, format);
     r.set_surface_size([256.0, 256.0], 1.0);
     let slot = SceneSlot(0);

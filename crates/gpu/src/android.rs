@@ -207,6 +207,7 @@ impl GpuBackend for AndroidBackend {
     /// The preferred API's; [`shader_lang`](GpuBackend::shader_lang) tells
     /// which this backend reads.
     const SHADER_LANG: ShaderLang = ShaderLang::SpirV;
+    const SHADER_LANGS: &'static [ShaderLang] = &[ShaderLang::SpirV, ShaderLang::Glsl];
 
     const TIMES_FRAMES: bool = VulkanBackend::TIMES_FRAMES || Gles3Backend::TIMES_FRAMES;
 

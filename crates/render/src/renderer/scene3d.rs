@@ -7,8 +7,8 @@ use super::{PassTarget, Renderer, SegmentKind};
 use crate::primitive::{Primitive, SceneSlot};
 use crate::scene::bounds::Bounds;
 use crate::scene::ingest::Instance;
-use crate::scene3d::SceneLane;
 use crate::scene3d::model::ModelAsset;
+use crate::scene3d::{Lane, Look};
 use crate::scene3d::{
     Material, MaterialId, MeshId, SceneFrame, SceneModel, SceneStats, SceneVertex, SkinnedVertex,
     VertexExtra,
@@ -18,6 +18,28 @@ use crate::scene3d::{
 const MAX_TARGET: u32 = 8192;
 
 impl Renderer {
+    /// The scene lane, made by the first scene.
+    ///
+    /// # Panics
+    ///
+    /// Where scenes are not linked for this renderer's backend
+    /// ([`scene3d::link_for`](crate::scene3d::link_for)).
+    fn lane(&mut self) -> &mut dyn Lane {
+        if self.scene3d.is_none() {
+            let mut lane = crate::scene3d::make_lane(self.backend, self.surface_format).expect(
+                "a renderer draws scenes once `scene3d::link_for` links them for its backend",
+            );
+            if let Some(bytes) = self.scene_budget {
+                lane.set_upload_budget(bytes);
+            }
+            if self.scene_settled {
+                lane.set_settled(true);
+            }
+            self.scene3d = Some(lane);
+        }
+        self.scene3d.as_deref_mut().expect("made above")
+    }
+
     /// Hand `frame` to the scene in `slot`, taking back the frame the slot
     /// held (empty for a new slot) in its place: refill that one for the next
     /// frame, so a steady scene neither copies nor allocates. A frame whose
@@ -29,12 +51,13 @@ impl Renderer {
     /// [`SceneDraw`](crate::SceneDraw) must carry a new revision so the rect
     /// it composites into redraws.
     pub fn swap_scene(&mut self, slot: SceneSlot, frame: &mut SceneFrame) {
-        self.scene3d.swap(slot, frame);
+        self.lane().swap(slot, frame);
     }
 
     /// Free the scene in `slot`: its frame, targets and buffers.
     pub fn release_scene<B: GpuBackend>(&mut self, backend: &mut B, slot: SceneSlot) {
-        if let Some(color) = self.scene3d.release(backend, slot) {
+        let lane = self.scene3d.as_mut();
+        if let Some(color) = lane.and_then(|lane| lane.release(backend, slot)) {
             self.release_texture(backend, color);
         }
     }
@@ -47,7 +70,7 @@ impl Renderer {
         vertices: &[SceneVertex],
         indices: &[u32],
     ) -> MeshId {
-        self.scene3d.create_mesh(backend, vertices, indices)
+        self.lane().create_mesh(backend, vertices, None, indices)
     }
 
     /// Upload a skinned mesh of `vertices` in their bind pose and
@@ -60,7 +83,8 @@ impl Renderer {
         vertices: &[SkinnedVertex],
         indices: &[u32],
     ) -> MeshId {
-        self.scene3d.create_skinned_mesh(backend, vertices, indices)
+        self.lane()
+            .create_skinned_mesh(backend, vertices, None, indices)
     }
 
     /// [`create_scene_mesh`](Self::create_scene_mesh) of vertices that each
@@ -75,8 +99,8 @@ impl Renderer {
         extras: &[VertexExtra],
         indices: &[u32],
     ) -> MeshId {
-        self.scene3d
-            .create_mesh_extra(backend, vertices, extras, indices)
+        self.lane()
+            .create_mesh(backend, vertices, Some(extras), indices)
     }
 
     /// [`create_scene_skinned_mesh`](Self::create_scene_skinned_mesh) of
@@ -90,8 +114,8 @@ impl Renderer {
         extras: &[VertexExtra],
         indices: &[u32],
     ) -> MeshId {
-        self.scene3d
-            .create_skinned_mesh_extra(backend, vertices, extras, indices)
+        self.lane()
+            .create_skinned_mesh(backend, vertices, Some(extras), indices)
     }
 
     /// Have still mesh `mesh` occlude, under
@@ -106,7 +130,9 @@ impl Renderer {
         mesh: MeshId,
         occluder: Option<(&[[f32; 3]], &[u32])>,
     ) -> bool {
-        self.scene3d.set_mesh_occluder(mesh, occluder)
+        self.scene3d
+            .as_mut()
+            .is_some_and(|lane| lane.set_mesh_occluder(mesh, occluder))
     }
 
     /// Give still mesh `mesh` simpler `levels` (made by
@@ -125,14 +151,18 @@ impl Renderer {
         levels: &[crate::scene3d::Simplified],
     ) -> bool {
         let levels: Vec<(&[u32], f32)> = levels.iter().map(|l| (&l.indices[..], l.error)).collect();
-        self.scene3d.set_mesh_lods(backend, mesh, &levels)
+        self.scene3d
+            .as_mut()
+            .is_some_and(|lane| lane.set_mesh_lods(backend, mesh, &levels))
     }
 
     /// Destroy a mesh [`create_scene_mesh`](Self::create_scene_mesh)
     /// uploaded. Its id may be handed out again; a frame that still names it
     /// draws whatever mesh holds the id then.
     pub fn release_scene_mesh<B: GpuBackend>(&mut self, backend: &mut B, mesh: MeshId) {
-        self.scene3d.release_mesh(backend, mesh);
+        if let Some(lane) = &mut self.scene3d {
+            lane.release_mesh(backend, mesh);
+        }
     }
 
     /// Make a material for scenes to draw instances in with
@@ -142,10 +172,9 @@ impl Renderer {
         backend: &mut B,
         material: &Material,
     ) -> MaterialId {
-        let uniforms = SceneLane::uniforms_of(material);
-        let sampler = viso_gpu::SamplerDesc::LINEAR_CLAMP;
-        self.scene3d
-            .create_material(backend, &uniforms, [None; 5], sampler)
+        self.lane()
+            .create_material(backend, Look::Plain(material))
+            .expect("a plain material is always made")
     }
 
     /// Make a material drawing `material` with `maps` over the first
@@ -158,7 +187,8 @@ impl Renderer {
         material: &Material,
         maps: &crate::scene3d::MaterialMaps,
     ) -> Option<MaterialId> {
-        crate::scene3d::create_mapped(&mut self.scene3d, backend, material, maps)
+        self.lane()
+            .create_material(backend, Look::Mapped(material, maps))
     }
 
     /// Make `impostor`'s quad and its material (`material`'s surface, its
@@ -174,7 +204,7 @@ impl Renderer {
         impostor: &crate::scene3d::Impostor,
         material: &Material,
     ) -> Option<(MeshId, MaterialId)> {
-        crate::scene3d::create_impostor(&mut self.scene3d, backend, impostor, material)
+        self.lane().create_impostor(backend, impostor, material)
     }
 
     /// Draw `mesh` by `impostor` (a quad
@@ -188,7 +218,9 @@ impl Renderer {
     /// level mesh, or an `impostor` that is not one. The impostor stays the
     /// caller's to release; released, `mesh` is drawn by its levels again.
     pub fn set_scene_mesh_impostor(&mut self, mesh: MeshId, impostor: Option<MeshId>) -> bool {
-        self.scene3d.set_mesh_impostor(mesh, impostor)
+        self.scene3d
+            .as_mut()
+            .is_some_and(|lane| lane.set_mesh_impostor(mesh, impostor))
     }
 
     /// Make a material drawing `terrain`'s layers mixed by its splat map,
@@ -201,7 +233,7 @@ impl Renderer {
         backend: &mut B,
         terrain: &crate::scene3d::Terrain,
     ) -> Option<MaterialId> {
-        crate::scene3d::create_terrain(&mut self.scene3d, backend, terrain)
+        self.lane().create_material(backend, Look::Terrain(terrain))
     }
 
     /// Make a material drawing `river`'s flowing water, for scenes to draw
@@ -214,7 +246,7 @@ impl Renderer {
         backend: &mut B,
         river: &crate::scene3d::River,
     ) -> Option<MaterialId> {
-        crate::scene3d::create_river(&mut self.scene3d, backend, river)
+        self.lane().create_material(backend, Look::River(river))
     }
 
     /// Make a material drawing `particles` wherever a frame pushes a
@@ -227,7 +259,8 @@ impl Renderer {
         backend: &mut B,
         particles: &crate::scene3d::Particles,
     ) -> Option<MaterialId> {
-        crate::scene3d::create_particles(&mut self.scene3d, backend, particles)
+        self.lane()
+            .create_material(backend, Look::Particles(particles))
     }
 
     /// Make a material drawing the cloud of `splats` wherever a frame pushes
@@ -241,8 +274,7 @@ impl Renderer {
         backend: &mut B,
         splats: &crate::scene3d::Splats,
     ) -> Option<MaterialId> {
-        self.scene3d
-            .create_splats(backend, &splats.splats, splats.harmonics.as_ref())
+        self.lane().create_material(backend, Look::Splats(splats))
     }
 
     /// Make a material laying `decal` over what lies inside the boxes a
@@ -255,7 +287,7 @@ impl Renderer {
         backend: &mut B,
         decal: &crate::scene3d::Decal,
     ) -> Option<MaterialId> {
-        crate::scene3d::create_decal(&mut self.scene3d, backend, decal)
+        self.lane().create_material(backend, Look::Decal(decal))
     }
 
     /// Make the material [`SceneFrame::push_silhouette_shadow`] lays
@@ -280,7 +312,8 @@ impl Renderer {
             color: Some(silhouette.image.clone()),
             ..Default::default()
         };
-        crate::scene3d::create_mapped(&mut self.scene3d, backend, &material, &maps)
+        self.lane()
+            .create_material(backend, Look::Mapped(&material, &maps))
     }
 
     /// Make a material drawing `interior`'s facade with rooms behind its
@@ -293,7 +326,8 @@ impl Renderer {
         backend: &mut B,
         interior: &crate::scene3d::Interior,
     ) -> Option<MaterialId> {
-        crate::scene3d::create_interior(&mut self.scene3d, backend, interior)
+        self.lane()
+            .create_material(backend, Look::Interior(interior))
     }
 
     /// Have `material` call `hooks` where its fragments are shaded: its
@@ -311,7 +345,8 @@ impl Renderer {
         hooks: &crate::scene3d::MaterialHooks,
     ) -> bool {
         self.scene3d
-            .hook_material(backend, material, hooks.hooks(), hooks.params())
+            .as_mut()
+            .is_some_and(|lane| lane.hook_material(backend, material, hooks))
     }
 
     /// Set the parameters of `material`'s hooks to `hooks`' (whose hooks
@@ -323,7 +358,8 @@ impl Renderer {
         hooks: &crate::scene3d::MaterialHooks,
     ) -> bool {
         self.scene3d
-            .set_hook_params(backend, material, hooks.params())
+            .as_mut()
+            .is_some_and(|lane| lane.set_hook_params(backend, material, hooks))
     }
 
     /// Destroy a material [`create_scene_material`](Self::create_scene_material)
@@ -331,7 +367,9 @@ impl Renderer {
     /// draws in whatever material holds the id then. A built-in material
     /// stays.
     pub fn release_scene_material<B: GpuBackend>(&mut self, backend: &mut B, material: MaterialId) {
-        self.scene3d.release_material(backend, material);
+        if let Some(lane) = &mut self.scene3d {
+            lane.release_material(backend, material);
+        }
     }
 
     /// Upload `asset`'s geometry, materials and images for scenes to draw
@@ -342,19 +380,24 @@ impl Renderer {
         backend: &mut B,
         asset: &ModelAsset,
     ) -> SceneModel {
-        SceneModel::upload(asset, &mut self.scene3d, backend)
+        self.lane().create_model(backend, asset)
     }
 
     /// Destroy what [`create_scene_model`](Self::create_scene_model)
     /// uploaded for `model`. A frame that still draws it draws whatever
     /// takes its meshes' and materials' ids next.
     pub fn release_scene_model<B: GpuBackend>(&mut self, backend: &mut B, model: &SceneModel) {
-        model.release(&mut self.scene3d, backend);
+        if let Some(lane) = &mut self.scene3d {
+            lane.release_model(backend, model);
+        }
     }
 
     /// The scene lane's counters since they were last taken.
     pub fn take_scene_stats(&mut self) -> SceneStats {
-        self.scene3d.take_stats()
+        self.scene3d
+            .as_mut()
+            .map(|lane| lane.take_stats())
+            .unwrap_or_default()
     }
 
     /// Bounds the bytes of retained groups new to the device a frame
@@ -362,7 +405,10 @@ impl Renderer {
     /// set); the first group of a frame is uploaded whatever its size. One
     /// held back draws its stand-in until a later frame uploads it.
     pub fn set_scene_upload_budget(&mut self, bytes: usize) {
-        self.scene3d.set_upload_budget(bytes);
+        self.scene_budget = Some(bytes);
+        if let Some(lane) = &mut self.scene3d {
+            lane.set_upload_budget(bytes);
+        }
     }
 
     /// Draws each scene frame whole when `settled`, as a recording or a
@@ -370,7 +416,10 @@ impl Renderer {
     /// budget, and a sky turned from those lit by before lit by its own
     /// light, made at once rather than off the frame.
     pub fn set_scene_settled(&mut self, settled: bool) {
-        self.scene3d.set_settled(settled);
+        self.scene_settled = settled;
+        if let Some(lane) = &mut self.scene3d {
+            lane.set_settled(settled);
+        }
     }
 
     /// Sizing and fill the scene of every scene draw among `primitives`.
@@ -379,11 +428,18 @@ impl Renderer {
         backend: &mut B,
         primitives: &[Primitive],
     ) {
+        if self.scene3d.is_none() {
+            return;
+        }
         let max = backend.caps().max_texture_size.clamp(1, MAX_TARGET);
         let surface = super::physical_size(self.surface_size, self.scale);
+        let scale = self.scale;
         for prim in primitives {
             if let Primitive::Scene(draw) = prim
-                && let Some(retired) = self.scene3d.place(backend, draw, self.scale, max, surface)
+                && let Some(retired) = self
+                    .scene3d
+                    .as_mut()
+                    .and_then(|lane| lane.place(backend, draw, scale, max, surface))
             {
                 self.release_texture(backend, retired);
             }
@@ -408,6 +464,7 @@ impl Renderer {
         whole: bool,
         views: bool,
     ) -> Option<(usize, usize)> {
+        let lane = self.scene3d.as_deref()?;
         if !whole || self.output.is_some() || !self.backdrop_captures.is_empty() {
             return None;
         }
@@ -461,9 +518,7 @@ impl Renderer {
                 if images.clone().filter(|&t| t == texture).count() != 1 {
                     return None;
                 }
-                let slot = self
-                    .scene3d
-                    .direct_slot(texture, size, self.surface_format, views)?;
+                let slot = lane.direct_slot(texture, size, self.surface_format, views)?;
                 Some((at, slot))
             })
     }
@@ -474,7 +529,7 @@ impl Renderer {
     pub(super) fn leaf_instance(&self, prim: &Primitive, fold: f32) -> Option<(Instance, Bounds)> {
         match prim {
             Primitive::Scene(draw) => {
-                let (image, key) = self.scene3d.image(draw)?;
+                let (image, key) = self.scene3d.as_deref()?.image(draw)?;
                 Some(Instance::image(&image, key, fold))
             }
             _ => {

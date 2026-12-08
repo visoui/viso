@@ -42,6 +42,7 @@ fn frame() -> SceneFrame {
 }
 
 fn renderer<B: GpuBackend>(gpu: &mut B) -> Drawn {
+    viso_render::scene3d::link_for(gpu);
     let mut renderer = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     renderer.set_surface_size([SIDE as f32; 2], 1.0);
     Drawn {

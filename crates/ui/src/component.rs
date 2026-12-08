@@ -4676,6 +4676,8 @@ impl NodeStore {
         if let Some(Content::Scene { slot, .. }) = self.content_payload(id) {
             return Some(*slot);
         }
+        // Only an app that shows a scene links the renderer's scenes.
+        viso_render::scene3d::link();
         self.leave_content(id);
         let slot = self.scenes.take(id);
         self.content_payload[self.arena.slot(id)] =

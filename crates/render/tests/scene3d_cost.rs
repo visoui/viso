@@ -381,6 +381,7 @@ fn run_through_with(
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -833,6 +834,7 @@ fn what_probes_cost() {
         let traced = Arc::new(TracedWorld::new(&world).expect("a world"));
         let mut on_device = Probes::new([16, 8, 16], 1.0, 3);
         on_device.follow([0.0, 2.0, 0.0]);
+        viso_render::scene3d::link_for(&gpu);
         let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let target = gpu.create_texture(&TextureDesc {
@@ -1638,6 +1640,7 @@ fn what_morphs_cost() {
     let asset = morphing_grid(64, 4);
     for _ in 0..6 {
         for count in [0u32, 16, 64] {
+            viso_render::scene3d::link_for(&gpu);
             let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
             r.set_surface_size([W as f32, H as f32], 1.0);
             let target = gpu.create_texture(&TextureDesc {
@@ -1709,6 +1712,7 @@ fn run_city(name: &str, culling: bool, render_scale: f32) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -1832,6 +1836,7 @@ fn run_levels(name: &str, lod_pixels: f32, made: &[viso_render::scene3d::Simplif
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -2040,6 +2045,7 @@ fn run_splats(name: &str, n: u32, turning: bool, shaded: bool, cast: bool) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -2198,6 +2204,7 @@ fn what_a_large_group_costs() {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -2335,6 +2342,7 @@ fn what_static_lights_save() {
             .collect();
         let set = Arc::new(viso_render::scene3d::StaticLights::new(lights.clone()));
         for held in [false, true] {
+            viso_render::scene3d::link_for(&gpu);
             let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
             r.set_surface_size([W as f32, H as f32], 1.0);
             let target = gpu.create_texture(&TextureDesc {
@@ -2410,6 +2418,7 @@ fn what_projected_shadows_cost() {
     };
     for run in 0..8 {
         let tier = run % 4;
+        viso_render::scene3d::link_for(&gpu);
         let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let target = gpu.create_texture(&TextureDesc {
@@ -2507,6 +2516,7 @@ fn run_occlusion(name: &str, ao: AmbientOcclusion) {
     let Some(mut gpu) = MetalBackend::try_new() else {
         return;
     };
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -2620,6 +2630,7 @@ fn run_eyes(name: &str, lights: usize, casting: usize) {
         h: H as f32,
     };
     for at_once in [false, true] {
+        viso_render::scene3d::link_for(&gpu);
         let mut r = Renderer::new(&mut gpu, format);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let mut revision = 0;

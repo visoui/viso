@@ -41,6 +41,7 @@ fn drawn<B: Device>(
     cube: bool,
     tint: LinearStraight,
 ) -> (Vec<u8>, SceneStats) {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -195,6 +196,7 @@ fn a_placements_color_tints_and_fades_the_cloud() {
 #[test]
 fn a_cloud_of_none_is_refused_and_one_goes_with_its_material() {
     let mut gpu = CpuRaster::new();
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     assert!(
         r.create_scene_splats(&mut gpu, &Splats::default())
@@ -230,6 +232,7 @@ fn splats_draw_alike_on_every_device_here() {
 /// A grey splat whose harmonics blue it seen from in front (`+z`) and
 /// redden it from behind, seen from `eye`: the picture.
 fn shaded<B: Device>(gpu: &mut B, eye: Vec3) -> Vec<u8> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -329,6 +332,7 @@ enum Over {
 
 /// The ground seen from above in the sun under `over`: the picture.
 fn sunlit<B: Device>(gpu: &mut B, over: Over) -> Vec<u8> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([SUN as f32, SUN as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -475,6 +479,7 @@ fn splat_shadows_draw_alike_on_every_device_here() {
 /// from each of `views` in turn by one renderer: the pictures, and what the
 /// last frame counted.
 fn crowd<B: Device>(gpu: &mut B, views: &[Vec3]) -> (Vec<Vec<u8>>, SceneStats) {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -589,6 +594,7 @@ fn how_long_the_device_sort_takes() {
         return;
     };
     let gpu = &mut gpu;
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     let (w, h) = (1280u32, 720u32);
     r.set_surface_size([w as f32, h as f32], 1.0);

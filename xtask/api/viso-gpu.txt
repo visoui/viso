@@ -434,61 +434,63 @@ pub struct WebGpuCompiler
 pub struct WebGpuProgram
 pub trait Blitter: Send
 pub trait Blitter: Send :: fn fill(&mut self, fill: Fill<'_>) -> bool
-pub trait GpuBackend
-pub trait GpuBackend :: const SHADER_LANG: crate::ShaderLang
-pub trait GpuBackend :: const TIMES_FRAMES: bool = false
-pub trait GpuBackend :: fn abandon_frame(&mut self, surface: SurfaceId)
-pub trait GpuBackend :: fn acquire_wait(&self, surface: SurfaceId) -> std::time::Duration
-pub trait GpuBackend :: fn adopt_external(&mut self, id: TextureId, image: &ExternalImage) -> bool
-pub trait GpuBackend :: fn begin_frame(&mut self, surface: SurfaceId) -> Option<Frame>
-pub trait GpuBackend :: fn buffer_busy(&self, id: BufferId) -> bool
-pub trait GpuBackend :: fn caps(&self) -> &Caps
-pub trait GpuBackend :: fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId
-pub trait GpuBackend :: fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId
-pub trait GpuBackend :: fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId>
-pub trait GpuBackend :: fn create_pipeline( &mut self, desc: &PipelineDesc, layout: &InstanceLayout, ) -> Result<PipelineId, crate::instance::LayoutError>
-pub trait GpuBackend :: fn create_sampler(&mut self, desc: &SamplerDesc) -> SamplerId
-pub trait GpuBackend :: fn create_surface(&mut self, raw: RawWindowHandle, width: u32, height: u32) -> SurfaceId
-pub trait GpuBackend :: fn create_texture(&mut self, desc: &TextureDesc) -> TextureId
-pub trait GpuBackend :: fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId
-pub trait GpuBackend :: fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId
-pub trait GpuBackend :: fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId
-pub trait GpuBackend :: fn create_texture_table(&mut self, sampler: SamplerId) -> Option<BindGroupId>
-pub trait GpuBackend :: fn destroy_bind_group(&mut self, id: BindGroupId)
-pub trait GpuBackend :: fn destroy_buffer(&mut self, id: BufferId)
-pub trait GpuBackend :: fn destroy_compute_pipeline(&mut self, id: PipelineId)
-pub trait GpuBackend :: fn destroy_pipeline(&mut self, id: PipelineId)
-pub trait GpuBackend :: fn destroy_sampler(&mut self, id: SamplerId)
-pub trait GpuBackend :: fn destroy_surface(&mut self, id: SurfaceId)
-pub trait GpuBackend :: fn destroy_texture(&mut self, id: TextureId)
-pub trait GpuBackend :: fn encode(&mut self, list: &DrawList<'_>)
-pub trait GpuBackend :: fn finished_frame_times(&mut self, out: &mut Vec<(u64, u64)>)
-pub trait GpuBackend :: fn frame_age(&self, frame: Frame) -> u32
-pub trait GpuBackend :: fn frame_epoch(&self) -> u64
-pub trait GpuBackend :: fn import_external(&mut self, image: &ExternalImage) -> Option<TextureId>
-pub trait GpuBackend :: fn install_program(&mut self, program: ProgramOf<Self>) -> PipelineId
-pub trait GpuBackend :: fn is_lost(&self) -> bool
-pub trait GpuBackend :: fn keep_contents(&mut self, texture: TextureId, keep: bool)
-pub trait GpuBackend :: fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>>
-pub trait GpuBackend :: fn present(&mut self, frame: Frame)
-pub trait GpuBackend :: fn present_with_damage(&mut self, frame: Frame, damage: &[(u32, u32, u32, u32)])
-pub trait GpuBackend :: fn program_compiler(&self) -> Self::Compiler
-pub trait GpuBackend :: fn resize_surface(&mut self, id: SurfaceId, width: u32, height: u32)
-pub trait GpuBackend :: fn set_cpu_workers(&mut self, threads: usize)
-pub trait GpuBackend :: fn set_surface_color_space(&mut self, surface: SurfaceId, space: crate::ColorSpace) -> bool
-pub trait GpuBackend :: fn set_table_texture(&mut self, table: BindGroupId, slot: u32, texture: Option<TextureId>)
-pub trait GpuBackend :: fn shader_lang(&self) -> crate::ShaderLang
-pub trait GpuBackend :: fn surface_color_space(&self, surface: SurfaceId) -> crate::ColorSpace
-pub trait GpuBackend :: fn surface_format(&self, surface: SurfaceId) -> TextureFormat
-pub trait GpuBackend :: fn surface_headroom(&self, surface: SurfaceId) -> f32
-pub trait GpuBackend :: fn surface_white(&self, surface: SurfaceId) -> f32
-pub trait GpuBackend :: fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId
-pub trait GpuBackend :: fn time_frames(&mut self, on: bool)
-pub trait GpuBackend :: fn write_buffer(&mut self, id: BufferId, offset: usize, bytes: &[u8])
-pub trait GpuBackend :: fn write_nv12(&mut self, id: Option<TextureId>, picture: &Nv12<'_>) -> Option<TextureId>
-pub trait GpuBackend :: fn write_texture(&mut self, id: TextureId, x: u32, y: u32, w: u32, h: u32, bytes: &[u8])
-pub trait GpuBackend :: type Compiler: ProgramCompiler
-pub trait GpuBackend :: unsafe fn import_host_buffer( &mut self, bytes: NonNull<u8>, len: usize, usage: BufferUsage, ) -> Option<BufferId>
+pub trait GpuBackend: 'static
+pub trait GpuBackend: 'static :: const SHADER_LANG: crate::ShaderLang
+pub trait GpuBackend: 'static :: const SHADER_LANGS: &'static [crate::ShaderLang] = &[Self::SHADER_LANG]
+pub trait GpuBackend: 'static :: const TIMES_FRAMES: bool = false
+pub trait GpuBackend: 'static :: fn abandon_frame(&mut self, surface: SurfaceId)
+pub trait GpuBackend: 'static :: fn acquire_wait(&self, surface: SurfaceId) -> std::time::Duration
+pub trait GpuBackend: 'static :: fn adopt_external(&mut self, id: TextureId, image: &ExternalImage) -> bool
+pub trait GpuBackend: 'static :: fn begin_frame(&mut self, surface: SurfaceId) -> Option<Frame>
+pub trait GpuBackend: 'static :: fn buffer_busy(&self, id: BufferId) -> bool
+pub trait GpuBackend: 'static :: fn caps(&self) -> &Caps
+pub trait GpuBackend: 'static :: fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId
+pub trait GpuBackend: 'static :: fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId
+pub trait GpuBackend: 'static :: fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId>
+pub trait GpuBackend: 'static :: fn create_pipeline( &mut self, desc: &PipelineDesc, layout: &InstanceLayout, ) -> Result<PipelineId, crate::instance::LayoutError>
+pub trait GpuBackend: 'static :: fn create_sampler(&mut self, desc: &SamplerDesc) -> SamplerId
+pub trait GpuBackend: 'static :: fn create_surface(&mut self, raw: RawWindowHandle, width: u32, height: u32) -> SurfaceId
+pub trait GpuBackend: 'static :: fn create_texture(&mut self, desc: &TextureDesc) -> TextureId
+pub trait GpuBackend: 'static :: fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId
+pub trait GpuBackend: 'static :: fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId
+pub trait GpuBackend: 'static :: fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId
+pub trait GpuBackend: 'static :: fn create_texture_table(&mut self, sampler: SamplerId) -> Option<BindGroupId>
+pub trait GpuBackend: 'static :: fn destroy_bind_group(&mut self, id: BindGroupId)
+pub trait GpuBackend: 'static :: fn destroy_buffer(&mut self, id: BufferId)
+pub trait GpuBackend: 'static :: fn destroy_compute_pipeline(&mut self, id: PipelineId)
+pub trait GpuBackend: 'static :: fn destroy_pipeline(&mut self, id: PipelineId)
+pub trait GpuBackend: 'static :: fn destroy_sampler(&mut self, id: SamplerId)
+pub trait GpuBackend: 'static :: fn destroy_surface(&mut self, id: SurfaceId)
+pub trait GpuBackend: 'static :: fn destroy_texture(&mut self, id: TextureId)
+pub trait GpuBackend: 'static :: fn encode(&mut self, list: &DrawList<'_>)
+pub trait GpuBackend: 'static :: fn finished_frame_times(&mut self, out: &mut Vec<(u64, u64)>)
+pub trait GpuBackend: 'static :: fn frame_age(&self, frame: Frame) -> u32
+pub trait GpuBackend: 'static :: fn frame_epoch(&self) -> u64
+pub trait GpuBackend: 'static :: fn import_external(&mut self, image: &ExternalImage) -> Option<TextureId>
+pub trait GpuBackend: 'static :: fn install_program(&mut self, program: ProgramOf<Self>) -> PipelineId
+pub trait GpuBackend: 'static :: fn is_lost(&self) -> bool
+pub trait GpuBackend: 'static :: fn keep_contents(&mut self, texture: TextureId, keep: bool)
+pub trait GpuBackend: 'static :: fn link_scenes()
+pub trait GpuBackend: 'static :: fn mapped_buffer(&mut self, id: BufferId) -> Option<NonNull<u8>>
+pub trait GpuBackend: 'static :: fn present(&mut self, frame: Frame)
+pub trait GpuBackend: 'static :: fn present_with_damage(&mut self, frame: Frame, damage: &[(u32, u32, u32, u32)])
+pub trait GpuBackend: 'static :: fn program_compiler(&self) -> Self::Compiler
+pub trait GpuBackend: 'static :: fn resize_surface(&mut self, id: SurfaceId, width: u32, height: u32)
+pub trait GpuBackend: 'static :: fn set_cpu_workers(&mut self, threads: usize)
+pub trait GpuBackend: 'static :: fn set_surface_color_space(&mut self, surface: SurfaceId, space: crate::ColorSpace) -> bool
+pub trait GpuBackend: 'static :: fn set_table_texture(&mut self, table: BindGroupId, slot: u32, texture: Option<TextureId>)
+pub trait GpuBackend: 'static :: fn shader_lang(&self) -> crate::ShaderLang
+pub trait GpuBackend: 'static :: fn surface_color_space(&self, surface: SurfaceId) -> crate::ColorSpace
+pub trait GpuBackend: 'static :: fn surface_format(&self, surface: SurfaceId) -> TextureFormat
+pub trait GpuBackend: 'static :: fn surface_headroom(&self, surface: SurfaceId) -> f32
+pub trait GpuBackend: 'static :: fn surface_white(&self, surface: SurfaceId) -> f32
+pub trait GpuBackend: 'static :: fn texture_layer(&mut self, array: TextureId, layer: u32) -> TextureId
+pub trait GpuBackend: 'static :: fn time_frames(&mut self, on: bool)
+pub trait GpuBackend: 'static :: fn write_buffer(&mut self, id: BufferId, offset: usize, bytes: &[u8])
+pub trait GpuBackend: 'static :: fn write_nv12(&mut self, id: Option<TextureId>, picture: &Nv12<'_>) -> Option<TextureId>
+pub trait GpuBackend: 'static :: fn write_texture(&mut self, id: TextureId, x: u32, y: u32, w: u32, h: u32, bytes: &[u8])
+pub trait GpuBackend: 'static :: type Compiler: ProgramCompiler
+pub trait GpuBackend: 'static :: unsafe fn import_host_buffer( &mut self, bytes: NonNull<u8>, len: usize, usage: BufferUsage, ) -> Option<BufferId>
 pub type Backend = AndroidBackend
 pub type Backend = CpuRaster
 pub type Backend = D3D12Backend

@@ -140,6 +140,7 @@ impl Lane {
             render_target: true,
             label: "game-gpu-cull-bench",
         });
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let mut lane = Lane {

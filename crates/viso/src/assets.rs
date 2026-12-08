@@ -421,7 +421,7 @@ fn decode_model(bytes: &[u8], dir: Option<&Path>) -> Result<Arc<ModelAsset>, Ass
             .map(|mut model| {
                 // The web decodes on the frame's thread: it makes none.
                 if cfg!(not(target_family = "wasm")) {
-                    model.far = model.stand_in(STAND_IN_DETAIL).map(Arc::new);
+                    model.far = model.stand_in_linked(STAND_IN_DETAIL).map(Arc::new);
                 }
                 Arc::new(model)
             })
@@ -977,6 +977,7 @@ mod tests {
     impl Gpu {
         fn new() -> Gpu {
             let mut backend = CpuRaster::new();
+            viso_render::scene3d::link_for(&backend);
             let surface = backend.create_surface(RawWindowHandle::Headless, 64, 64);
             let format = backend.surface_format(surface);
             let renderer = Renderer::new(&mut backend, format);

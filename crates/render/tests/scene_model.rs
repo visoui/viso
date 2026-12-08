@@ -27,6 +27,7 @@ impl Kit {
         let mut gpu = CpuRaster::new();
         let surface = gpu.create_surface(RawWindowHandle::Headless, w, h);
         let format = gpu.surface_format(surface);
+        viso_render::scene3d::link_for(&gpu);
         let mut r = Renderer::new(&mut gpu, format);
         r.set_surface_size([w as f32, h as f32], 1.0);
         Kit {
@@ -405,6 +406,7 @@ fn front_view<B: Device>(
     morph: Option<f32>,
 ) -> Vec<u8> {
     use viso_gpu::{TextureDesc, TextureFormat};
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([w as f32, h as f32], 1.0);
     let model = r.create_scene_model(gpu, asset);

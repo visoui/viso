@@ -147,6 +147,7 @@ pub fn lane_pictures() -> [LanePicture; 14] {
 /// `picture` drawn by `gpu` into a new BGRA8 texture.
 pub fn draw_lane<B: GpuBackend>(gpu: &mut B, picture: &LanePicture) -> TextureId {
     let side = SIDE as f32;
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([side, side], 1.0);
     let mut frame = SceneFrame::new();

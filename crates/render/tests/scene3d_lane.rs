@@ -36,6 +36,7 @@ impl Kit {
         let mut gpu = CpuRaster::new();
         let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
         let format = gpu.surface_format(surface);
+        viso_render::scene3d::link_for(&gpu);
         let mut r = Renderer::new(&mut gpu, format);
         r.set_surface_size([W as f32, H as f32], 1.0);
         Kit { gpu, surface, r }
@@ -624,6 +625,7 @@ fn ambient_occlusion_shades_where_the_cube_meets_the_ground() {
 /// texture read back.
 fn two_skinned_cubes<B: Device>(gpu: &mut B, joints: [Mat4; 2], placement: Mat4) -> Vec<u8> {
     use viso_gpu::{TextureDesc, TextureFormat};
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let (vertices, indices) = Shape::Cube.geometry();
@@ -859,6 +861,7 @@ fn a_scene_rendered_straight_into_a_texture_keeps_its_depth_where_asked() {
     };
     let target = texture(&mut gpu, TextureFormat::Bgra8UnormSrgb);
     let depth = texture(&mut gpu, TextureFormat::Depth32Float);
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let near = 0.5;
@@ -904,6 +907,7 @@ fn a_scene_rendered_straight_into_a_texture_keeps_its_depth_where_asked() {
 /// normal to the bit, and so drawn by the per-fragment program.
 fn matte_cube<B: Device>(gpu: &mut B, signed: bool) -> Vec<u8> {
     use viso_gpu::{TextureDesc, TextureFormat};
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let (mut vertices, indices) = Shape::Cube.geometry();

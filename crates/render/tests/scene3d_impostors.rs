@@ -74,6 +74,7 @@ fn bands() -> ModelImage {
 /// The banded sphere seen from `eye`, drawn whole or by its impostor, on
 /// a ground: the picture, and what the frame counted.
 fn drawn<B: Device>(gpu: &mut B, eye: Vec3, impostor: bool) -> (Vec<u8>, SceneStats) {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -235,6 +236,7 @@ enum By {
 /// Two rows of spheres running far away: the picture, and what the frame
 /// counted.
 fn far_rows<B: Device>(gpu: &mut B, by: By, held: Held) -> (Vec<u8>, SceneStats) {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {

@@ -202,6 +202,10 @@ fn program_index(kind: PrimitiveKind) -> Option<usize> {
 }
 
 /// `kind`'s program in `lang`, or `None` if `kind` has no shader.
+///
+/// Inlined, so a backend whose language is known when it builds links the
+/// printer of that language alone.
+#[inline(always)]
 pub fn shader_code(kind: PrimitiveKind, lang: ShaderLang) -> Option<ShaderCode> {
     static WGSL: [OnceLock<String>; 22] = [const { OnceLock::new() }; 22];
     static HLSL: [OnceLock<String>; 22] = [const { OnceLock::new() }; 22];
@@ -384,6 +388,7 @@ fn hooked_code(
 
 /// `program` in `lang`, written into its cell of `text` (WGSL, HLSL and
 /// GLSL), `spirv` or `msl` on first request.
+#[inline(always)]
 fn code(
     program: &Program,
     lang: ShaderLang,

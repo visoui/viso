@@ -51,6 +51,7 @@ fn drawn_with<B: Device>(
     fills: u64,
     (at, half): (Vec3, Vec3),
 ) -> Vec<u8> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([w as f32, h as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {

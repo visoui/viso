@@ -92,6 +92,7 @@ fn drawn<B: Device>(
     samples: u32,
     denoise: Option<Denoise>,
 ) -> (Vec<u8>, u32) {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -279,6 +280,7 @@ fn how_long_a_path_a_pixel_takes_on_metal() {
     let packed = Arc::new(TracedWorld::new(&scene).unwrap());
     for denoise in [None, Some(Denoise::DEFAULT)] {
         let (w, h) = (1280u32, 720u32);
+        viso_render::scene3d::link_for(&gpu);
         let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
         r.set_surface_size([w as f32, h as f32], 1.0);
         let target = gpu.create_texture(&TextureDesc {

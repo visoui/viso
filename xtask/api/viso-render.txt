@@ -500,6 +500,7 @@ impl ModelAsset :: pub fn decode_linked( bytes: &[u8], resolve: &mut dyn FnMut(&
 impl ModelAsset :: pub fn decode_rig(bytes: &[u8]) -> Result<ModelRig, ModelError>
 impl ModelAsset :: pub fn link()
 impl ModelAsset :: pub fn stand_in(&self, detail: f32) -> Option<SceneMesh>
+impl ModelAsset :: pub fn stand_in_linked(&self, detail: f32) -> Option<crate::scene3d::SceneMesh>
 impl ModelAsset :: pub fn to_glb(&self) -> Vec<u8>
 impl ModelImage :: pub fn mipped(width: u32, height: u32, rgba: Vec<u8>, kind: ImageKind) -> ModelImage
 impl ModelLight :: pub fn light(&self, world: &Mat4, scale: f32) -> Option<crate::scene3d::Light>
@@ -1467,6 +1468,8 @@ pub fn fuse(effects: impl IntoIterator<Item = ColorEffect>, out: &mut Vec<ColorO
 pub fn install(fork: &'static dyn Fork)
 pub fn instance( position: Vec3, rotation: Quat, scale: Vec3, color: LinearStraight, ) -> SceneInstance
 pub fn joins(prev: &BatchItem, next: &BatchItem) -> bool
+pub fn link()
+pub fn link_for<B: GpuBackend>(backend: &B)
 pub fn lods(positions: &[[f32; 3]], indices: &[u32], levels: usize) -> Vec<Simplified>
 pub fn lookup_table(curve: impl Fn(usize, f32) -> f32) -> RasterImage
 pub fn noise_lattice(seed: i32) -> RasterImage
@@ -3125,6 +3128,7 @@ pub use interior::Interior
 pub use lane::
 pub use layer_filter::
 pub use lines::
+pub use linked::
 pub use lowered::
 pub use lut::
 pub use mask::

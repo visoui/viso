@@ -31,6 +31,7 @@ impl Kit {
         let mut gpu = CpuRaster::new();
         let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
         let format = gpu.surface_format(surface);
+        viso_render::scene3d::link_for(&gpu);
         let mut r = Renderer::new(&mut gpu, format);
         r.set_surface_size([W as f32, H as f32], 1.0);
         Kit { gpu, surface, r }
@@ -366,6 +367,7 @@ struct Rows {
 
 impl Rows {
     fn drawn<B: Device>(&self, gpu: &mut B) -> (Vec<u8>, viso_render::scene3d::SceneStats) {
+        viso_render::scene3d::link_for(gpu);
         let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
         r.set_surface_size([W as f32, H as f32], 1.0);
         let mut group = SceneGroup::new();
@@ -964,6 +966,7 @@ fn baked_plane<B: viso_gpu::GpuBackend>(
 ) -> [u8; 4] {
     use viso_gpu::{TextureDesc, TextureFormat};
     use viso_render::scene3d::{AmbientOcclusion, MaterialId};
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {

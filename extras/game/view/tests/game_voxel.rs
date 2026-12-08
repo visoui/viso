@@ -110,6 +110,7 @@ fn held_to(image: &Image, name: &str) {
 /// `group` drawn from `camera`, `w` by `h`, on `clear`.
 fn draw(group: SceneGroup, camera: Camera, w: u32, h: u32, clear: [f32; 4]) -> Image {
     let mut gpu = CpuRaster::new();
+    viso_render::scene3d::link_for(&gpu);
     let mut r = Renderer::new(&mut gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([w as f32, h as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {

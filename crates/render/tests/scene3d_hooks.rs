@@ -82,6 +82,7 @@ struct Scene {
 /// sun high toward `+z` so its shadow falls two units toward `-z` (up the
 /// view).
 fn drawn<B: Device>(gpu: &mut B, scene: &Scene) -> Vec<u8> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {

@@ -75,6 +75,7 @@ fn render_with(
     let tw = ((lw * scale).round() as u32).max(1);
     let th = ((lh * scale).round() as u32).max(1);
     let mut gpu = CpuRaster::new();
+    viso_render::scene3d::link_for(&gpu);
     let mut renderer = Renderer::new(&mut gpu, TextureFormat::Bgra8UnormSrgb);
     renderer.set_surface_size([lw, lh], scale);
     // Each frame shown whole: nothing held back for a later frame.

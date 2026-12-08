@@ -105,8 +105,14 @@ impl GpuBackend for WebBackend {
     /// The device's; [`shader_lang`](GpuBackend::shader_lang) tells which
     /// this backend reads.
     const SHADER_LANG: ShaderLang = ShaderLang::Wgsl;
+    const SHADER_LANGS: &'static [ShaderLang] = &[ShaderLang::Wgsl, ShaderLang::None];
 
     const TIMES_FRAMES: bool = WebGpuBackend::TIMES_FRAMES || CpuRaster::TIMES_FRAMES;
+
+    fn link_scenes() {
+        WebGpuBackend::link_scenes();
+        CpuRaster::link_scenes();
+    }
 
     fn shader_lang(&self) -> ShaderLang {
         each!(self, b => b.shader_lang())

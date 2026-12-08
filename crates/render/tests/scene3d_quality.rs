@@ -22,6 +22,7 @@ const SLOT: SceneSlot = SceneSlot(0);
 
 /// A few shapes on a ground at rendering scale `scale`.
 fn drawn<B: Device>(gpu: &mut B, scale: f32) -> Vec<u8> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([W as f32, H as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
@@ -132,6 +133,7 @@ fn scaled_frames_draw_alike_on_every_device_here() {
 /// bar it draws over the scene, each fill a patch of the scene alone as a
 /// view's frame is, read back after each.
 fn rescaled<B: Device>(gpu: &mut B, scales: &[f32], post: Post) -> Vec<Vec<u8>> {
+    viso_render::scene3d::link_for(gpu);
     let mut r = Renderer::new(gpu, TextureFormat::Bgra8Unorm);
     r.set_surface_size([RW as f32, RH as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {

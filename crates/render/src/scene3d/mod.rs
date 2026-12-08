@@ -22,6 +22,10 @@
 //! shaded metallic-roughness by the frame's light and its [`Environment`],
 //! then tone mapped.
 //!
+//! A renderer draws scenes once they are linked for its backend: [`link`]
+//! for the build's, which showing a scene in a node does, or [`link_for`].
+//! An app that shows none links none of the lane.
+//!
 //! [`Renderer::swap_scene`]: crate::Renderer::swap_scene
 //! [`Renderer::create_scene_mesh`]: crate::Renderer::create_scene_mesh
 //! [`Renderer::create_scene_material`]: crate::Renderer::create_scene_material
@@ -43,6 +47,7 @@ mod impostor;
 mod interior;
 mod lane;
 mod lines;
+mod linked;
 mod local;
 mod lut;
 pub mod model;
@@ -158,6 +163,8 @@ pub use impostor::{Impostor, ImpostorLook, bake_impostor};
 pub(crate) use lane::SceneLane;
 pub use lane::{SceneStats, UPLOAD_BUDGET};
 pub use lines::{Axes, ViewCube};
+pub(crate) use linked::{Lane, Look, make as make_lane};
+pub use linked::{link, link_for};
 pub use lut::{ColorLut, CubeError};
 pub use model::AlphaMode;
 pub use occlusion::{AmbientOcclusion, AoQuality, Gi, ScreenReflections};

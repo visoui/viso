@@ -154,6 +154,7 @@ fn a_body_drawn_as_a_model_has_its_viewport_hold_the_model() {
     let mut backend = CpuRaster::new();
     let surface = backend.create_surface(RawWindowHandle::Headless, 64, 64);
     let format = backend.surface_format(surface);
+    viso_render::scene3d::link_for(&backend);
     let mut renderer = Renderer::new(&mut backend, format);
     let model = renderer.create_scene_model(&mut backend, &asset);
     assert!(store.attach_model(crate_glb, revision, model).is_ok());
