@@ -5307,6 +5307,25 @@ impl NodeStore {
         Some(id)
     }
 
+    /// Run the future `make` builds from the task's [`AsyncCx`] as a task
+    /// owned by `owner`, first polled at the next
+    /// [`poll_tasks`](Self::poll_tasks): a task that writes back as it goes,
+    /// across its `.await`s, such as a Rust widget's listener. `None`,
+    /// building nothing, when `owner` is freed.
+    pub fn spawn_task_with(
+        &mut self,
+        owner: NodeId,
+        make: impl FnOnce(AsyncCx) -> TaskFuture,
+    ) -> Option<TaskId> {
+        if !self.arena.is_live(owner) {
+            return None;
+        }
+        let id = TaskId::fresh();
+        let future = make(AsyncCx::new(Rc::clone(&self.commits), owner));
+        self.tasks.spawn(id, owner, future);
+        Some(id)
+    }
+
     /// Drop task `id`; a finished or unknown id is a no-op.
     pub fn cancel_task(&mut self, id: TaskId) {
         self.tasks.cancel(id);

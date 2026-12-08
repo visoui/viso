@@ -6135,6 +6135,50 @@ mod task_tests {
     }
 
     #[test]
+    fn a_task_spawned_with_its_cx_writes_back_while_it_runs() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let bindings = BindingTable::new();
+        let count = states.alloc(StateValue::Int(0));
+        let root = task_root(&mut store, |_| {});
+        let owner = store.arena().children(root).next().expect("the leaf");
+        let id = store.spawn_task_with(owner, move |acx| {
+            Box::pin(async move {
+                acx.set(count, StateValue::Int(1));
+                let mut yielded = false;
+                std::future::poll_fn(|cx| {
+                    if std::mem::replace(&mut yielded, true) {
+                        std::task::Poll::Ready(())
+                    } else {
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    }
+                })
+                .await;
+                acx.update(move |cx| {
+                    cx.set(count, StateValue::Int(2));
+                });
+                std::future::pending::<()>().await;
+                None
+            })
+        });
+        assert!(id.is_some());
+        let mut out = Vec::new();
+        crate::task::commit_tasks(&mut store, &mut states, &bindings, &mut out, 4);
+        assert_eq!(states.get(count), Some(StateValue::Int(2)));
+        assert_eq!(store.task_count(), 1, "it runs on, past its writes");
+        let mut effects = crate::reactive::EffectStore::new();
+        store.free_subtree(root, &mut effects, &mut Vec::new());
+        assert_eq!(store.task_count(), 0, "its owner took it along");
+        assert!(
+            store
+                .spawn_task_with(owner, |_| Box::pin(async { None }))
+                .is_none(),
+            "a freed owner runs nothing"
+        );
+    }
+
+    #[test]
     fn freeing_the_owner_or_clearing_the_store_drops_its_tasks() {
         let mut store = NodeStore::new();
         let mut states = StateStore::new();

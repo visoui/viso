@@ -12,7 +12,9 @@
 //! Live pictures are a `MediaStream` an extension asks the browser for
 //! ([`MediaStreams`]) — a camera's from `getUserMedia` — shown by the same
 //! element: asked for at opening, its tracks stopped while paused, which
-//! lets the device go, and asked for again to play on.
+//! lets the device go, and asked for again to play on. An extension that
+//! reads the pictures too (a camera's tap) is handed each one's RGBA rows
+//! as it is presented.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -459,16 +461,20 @@ impl Player {
             return None;
         }
         self.read_at = now;
-        let time = if presented.is_nan() { now } else { presented };
-        Some(Frame::native_picture(
-            width,
-            height,
-            Duration::from_secs_f64(time.max(0.0)),
-            Picture {
-                video: &self.video,
-                back: &self.back,
-            },
-        ))
+        let time =
+            Duration::from_secs_f64(if presented.is_nan() { now } else { presented }.max(0.0));
+        let picture = Picture {
+            video: &self.video,
+            back: &self.back,
+        };
+        if let Some(capture) = self.capture.as_mut()
+            && capture.streams.reads_pictures()
+        {
+            picture.read(|rows, stride| {
+                capture.streams.picture(rows, stride, width, height, time);
+            });
+        }
+        Some(Frame::native_picture(width, height, time, picture))
     }
 
     fn start(&self) {
@@ -600,6 +606,18 @@ pub trait MediaStreams {
     fn answer(&mut self) -> Option<Result<JsValue, VideoError>>;
     /// Which way the camera `stream` captures faces, where it has one.
     fn facing(&self, stream: &JsValue) -> Option<CameraFacing>;
+    /// Whether the extension reads the pictures' texels too, as a camera's
+    /// tap does: while it does, each picture the stream presents is drawn
+    /// into an offscreen canvas and read back for
+    /// [`picture`](Self::picture). Default: no.
+    fn reads_pictures(&self) -> bool {
+        false
+    }
+    /// A picture the stream presented at `time`, `width` by `height`: RGBA
+    /// rows `stride` bytes apart, lent for the call. Default: nothing.
+    fn picture(&mut self, rows: &[u8], stride: usize, width: u32, height: u32, time: Duration) {
+        let _ = (rows, stride, width, height, time);
+    }
 }
 
 /// Plays the live pictures of the streams `streams` asks for, in a hidden

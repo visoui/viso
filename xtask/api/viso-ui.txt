@@ -914,6 +914,7 @@ impl NodeStore :: pub fn snap_shift(&self, raw: Vec2) -> Vec2
 impl NodeStore :: pub fn snap_to_item(&mut self, id: NodeId, index: usize)
 impl NodeStore :: pub fn snaps_due(&self) -> bool
 impl NodeStore :: pub fn spawn_task(&mut self, owner: NodeId, future: TaskFuture) -> Option<TaskId>
+impl NodeStore :: pub fn spawn_task_with( &mut self, owner: NodeId, make: impl FnOnce(AsyncCx) -> TaskFuture, ) -> Option<TaskId>
 impl NodeStore :: pub fn spinner(&self, id: NodeId) -> Option<Spinner>
 impl NodeStore :: pub fn splices(&self) -> &[viso_render::Splice]
 impl NodeStore :: pub fn stepper(&self, id: NodeId) -> Option<Stepper>
