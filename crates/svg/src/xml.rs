@@ -489,6 +489,19 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Skips the literal whose opening quote is at `pos`, past its closing
+    /// quote. Returns the span between the quotes.
+    fn quoted(&mut self) -> Result<(usize, usize), XmlError> {
+        let quote = self.s[self.pos];
+        let start = self.pos + 1;
+        let len = self.s[start..]
+            .iter()
+            .position(|&b| b == quote)
+            .ok_or(self.err("unterminated literal"))?;
+        self.pos = start + len + 1;
+        Ok((start, start + len))
+    }
+
     fn skip_ws(&mut self) {
         while self.pos < self.s.len() && matches!(self.s[self.pos], b' ' | b'\t' | b'\n' | b'\r') {
             self.pos += 1;
@@ -617,12 +630,7 @@ impl<'a> Parser<'a> {
                     self.parse_internal_subset()?;
                 }
                 b'"' | b'\'' => {
-                    let q = self.s[self.pos];
-                    self.pos += 1;
-                    while self.pos < self.s.len() && self.s[self.pos] != q {
-                        self.pos += 1;
-                    }
-                    self.pos += 1;
+                    self.quoted()?;
                 }
                 _ => self.pos += 1,
             }
@@ -653,15 +661,9 @@ impl<'a> Parser<'a> {
                 let name = self.parse_name()?;
                 self.skip_ws();
                 let value = match self.s.get(self.pos) {
-                    Some(&q @ (b'"' | b'\'')) => {
-                        self.pos += 1;
-                        let start = self.pos;
-                        while self.pos < self.s.len() && self.s[self.pos] != q {
-                            self.pos += 1;
-                        }
-                        let v = String::from_utf8_lossy(&self.s[start..self.pos]).into_owned();
-                        self.pos += 1;
-                        Some(v)
+                    Some(b'"' | b'\'') => {
+                        let (start, end) = self.quoted()?;
+                        Some(String::from_utf8_lossy(&self.s[start..end]).into_owned())
                     }
                     // External (SYSTEM/PUBLIC) entities are not fetched.
                     _ => None,
@@ -676,15 +678,15 @@ impl<'a> Parser<'a> {
                 // ELEMENT / ATTLIST / NOTATION / PI declarations: skip, honoring
                 // quoted strings that may contain '>'.
                 self.pos += 2;
-                while self.pos < self.s.len() && self.s[self.pos] != b'>' {
-                    if matches!(self.s[self.pos], b'"' | b'\'') {
-                        let q = self.s[self.pos];
-                        self.pos += 1;
-                        while self.pos < self.s.len() && self.s[self.pos] != q {
-                            self.pos += 1;
+                loop {
+                    match self.s.get(self.pos) {
+                        Some(b'>') => break,
+                        Some(b'"' | b'\'') => {
+                            self.quoted()?;
                         }
+                        Some(_) => self.pos += 1,
+                        None => return Err(self.err("unterminated declaration")),
                     }
-                    self.pos += 1;
                 }
                 self.pos += 1;
             } else {
@@ -808,5 +810,20 @@ mod tests {
     fn rejects_mismatched_tags() {
         assert!(parse("<svg><g></svg>").is_err());
         assert!(parse("not xml").is_err());
+    }
+
+    #[test]
+    fn rejects_a_doctype_literal_left_open() {
+        for src in [
+            "<!DOCTYPE svg [<!ENTITY g \"never closed",
+            "<!DOCTYPE svg [<!ENTITY g 'never closed>]><svg/>",
+            "<!DOCTYPE svg [<!ATTLIST svg a CDATA \"never closed",
+            "<!DOCTYPE svg [<!ELEMENT svg ANY",
+            "<!DOCTYPE svg PUBLIC \"never closed",
+        ] {
+            assert!(parse(src).is_err(), "{src}");
+        }
+        let doc = parse("<!DOCTYPE svg [<!ATTLIST svg a CDATA \">\">]><svg/>").unwrap();
+        assert_eq!(doc.element_name(doc.root), Some("svg"));
     }
 }
