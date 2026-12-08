@@ -8,11 +8,12 @@
 //!
 //! The package (default `viso-example-i18n`, an app that mounts a `view!`) is
 //! built for the target (default the host) three ways, each checked against
-//! the same marker list — the dev layer's env names, its thread name, its
+//! the same marker list — the dev layer's env names, its link's type, its
 //! patch checks, the failure overlay's text and the behavior interpreter's;
-//! on the web, where the dev link runs on the loop's thread, connects to the
-//! page's own origin and the module keeps no symbols, there is no link
-//! thread, type or address variable to name:
+//! on the web, where the dev link connects to the page's own origin and the
+//! module keeps no symbols, there is no link type or address variable to
+//! name. The link thread's name is no marker: x86-64 code writes so short a
+//! string as immediates, and the artifact keeps none of its bytes together:
 //!
 //! 1. a dev artifact (`--release --features viso/hot-reload`, `VISO_PROFILE=dev`)
 //!    must contain every marker, so a marker that stopped matching fails here
@@ -44,9 +45,7 @@ use std::time::{Duration, Instant};
 
 use viso_package::{android, apple, web};
 
-/// The dev link's reader and writer thread, which the web's link has none
-/// of, and its type, whose name a wasm module keeps no symbol for.
-const LINK_THREAD: &str = "viso-dev-link";
+/// The dev link's type, whose name a wasm module keeps no symbol for.
 const LINK_TYPE: &str = "DevLink";
 /// The dev channel's address, which a page is not told: its channel is at
 /// the origin it was loaded from.
@@ -62,8 +61,7 @@ const MARKERS: &[&str] = &[
     // The runtime's patch checks, and its stage of a candidate view.
     "NACK_REVISION_MISMATCH",
     "NACK_UNLOADABLE_VIEW",
-    // The dev link's thread and type.
-    LINK_THREAD,
+    // The dev link's type.
     LINK_TYPE,
     // The failure overlay.
     "Hot reload failed",
@@ -117,9 +115,7 @@ impl Target {
         MARKERS
             .iter()
             .copied()
-            .filter(|&m| {
-                self != Target::Web || ![LINK_THREAD, LINK_TYPE, LINK_ADDRESS].contains(&m)
-            })
+            .filter(|&m| self != Target::Web || ![LINK_TYPE, LINK_ADDRESS].contains(&m))
             .collect()
     }
 }
@@ -411,16 +407,12 @@ mod tests {
     }
 
     #[test]
-    fn the_web_names_no_link_thread_type_or_address() {
-        assert!(Target::Host.markers().contains(&LINK_THREAD));
+    fn the_web_names_no_link_type_or_address() {
+        assert!(Target::Host.markers().contains(&LINK_TYPE));
         assert!(Target::Host.markers().contains(&LINK_ADDRESS));
         let web = Target::Web.markers();
-        assert!(
-            ![LINK_THREAD, LINK_TYPE, LINK_ADDRESS]
-                .iter()
-                .any(|m| web.contains(m))
-        );
-        assert_eq!(web.len(), MARKERS.len() - 3);
+        assert!(![LINK_TYPE, LINK_ADDRESS].iter().any(|m| web.contains(m)));
+        assert_eq!(web.len(), MARKERS.len() - 2);
     }
 
     #[test]
