@@ -181,6 +181,12 @@ impl<'a> RuntimeCx<'a> {
         self.app.set_badge(badge);
     }
 
+    /// Offer `shortcuts` beside the app's icon; see
+    /// [`PlatformApp::set_app_shortcuts`](viso_platform::PlatformApp::set_app_shortcuts).
+    pub fn set_app_shortcuts(&mut self, shortcuts: &[viso_platform::AppShortcut]) {
+        self.app.set_app_shortcuts(shortcuts);
+    }
+
     /// Declare `window`'s draggable self-drawn-caption regions (logical points,
     /// top-left origin). The platform starts a native window drag on a primary
     /// press inside one instead of routing a pointer event. A no-op on backends

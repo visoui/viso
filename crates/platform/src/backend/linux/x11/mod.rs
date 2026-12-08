@@ -283,6 +283,9 @@ impl PlatformApp for X11App {
         crate::PlatformCaps {
             context_menu: false,
             menus: false,
+            // A desktop entry's actions are the app's shortcuts, written
+            // when it is packaged.
+            app_shortcuts: false,
             ..crate::PlatformCaps::DESKTOP
         }
     }

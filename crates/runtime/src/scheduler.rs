@@ -675,6 +675,7 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
             }
             RawEvent::OpenUrl { url } => self.open(app, |d, cx| d.on_open_url(cx, &url)),
             RawEvent::OpenFiles { paths } => self.open(app, |d, cx| d.on_open_files(cx, &paths)),
+            RawEvent::AppShortcut { id } => self.open(app, |d, cx| d.on_app_shortcut(cx, &id)),
             RawEvent::CopyRequested { window, cut, reply } => {
                 // The driver answers synchronously through `reply`; the backend
                 // reads it once this returns. A cut edits content, so redraw.

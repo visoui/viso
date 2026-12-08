@@ -144,6 +144,33 @@ impl Info {
     /// or imported under one of the app's when it has none, and opened as
     /// an alternate. An iOS app opens a copy, made in its `Inbox`, rather
     /// than the file in place.
+    /// `UIApplicationShortcutItems`: the home-screen icon's quick actions
+    /// before the app sets its own.
+    fn shortcut_items(&self) -> Vec<(&'static str, Value)> {
+        if self.links.shortcuts.is_empty() {
+            return Vec::new();
+        }
+        let items = self
+            .links
+            .shortcuts
+            .iter()
+            .map(|shortcut| {
+                let mut item = vec![
+                    ("UIApplicationShortcutItemType", Value::string(&shortcut.id)),
+                    (
+                        "UIApplicationShortcutItemTitle",
+                        Value::string(&shortcut.title),
+                    ),
+                ];
+                if let Some(subtitle) = &shortcut.subtitle {
+                    item.push(("UIApplicationShortcutItemSubtitle", Value::string(subtitle)));
+                }
+                Value::Dict(Dict::of(item))
+            })
+            .collect();
+        vec![("UIApplicationShortcutItems", Value::Array(items))]
+    }
+
     fn document_types(&self, ios: bool) -> Vec<(&'static str, Value)> {
         if self.links.documents.is_empty() {
             return Vec::new();
@@ -342,6 +369,7 @@ pub fn info_plist(info: &Info, simulator: bool) -> Result<String, Problem> {
     ]);
     dict.extend(info.url_types());
     dict.extend(info.document_types(true));
+    dict.extend(info.shortcut_items());
     dict.extend(info.usage(false));
     info.finish(dict)
 }
@@ -1128,6 +1156,7 @@ mod tests {
                 schemes: vec!["notes".into(), "x-notes".into()],
                 hosts: vec!["notes.example.com".into()],
                 documents: Vec::new(),
+                shortcuts: Vec::new(),
             },
             fragments: Vec::new(),
         }
@@ -1288,6 +1317,32 @@ mod tests {
         let plain = info_plist(&notes(), false).unwrap();
         assert!(!plain.contains("CFBundleDocumentTypes"));
         assert!(!plain.contains("LSSupportsOpeningDocumentsInPlace"));
+    }
+
+    #[test]
+    fn the_shortcuts_are_the_phone_s_quick_actions_before_the_app_s_own() {
+        let mut info = notes();
+        info.links.shortcuts = vec![crate::Shortcut {
+            id: "compose".into(),
+            title: "New Note".into(),
+            subtitle: Some("Blank".into()),
+        }];
+        let phone = info_plist(&info, false).unwrap();
+        assert!(
+            phone.contains(
+                "<key>UIApplicationShortcutItems</key>\n\t<array>\n\t\t<dict>\n\
+                 \t\t\t<key>UIApplicationShortcutItemType</key>\n\t\t\t<string>compose</string>\n\
+                 \t\t\t<key>UIApplicationShortcutItemTitle</key>\n\t\t\t<string>New Note</string>\n\
+                 \t\t\t<key>UIApplicationShortcutItemSubtitle</key>\n\t\t\t<string>Blank</string>\n"
+            ),
+            "{phone}"
+        );
+        assert!(!info_plist(&notes(), false).unwrap().contains("UIApplicationShortcutItems"));
+        assert!(
+            !macos_info_plist(&info, false)
+                .unwrap()
+                .contains("UIApplicationShortcutItems")
+        );
     }
 
     #[test]

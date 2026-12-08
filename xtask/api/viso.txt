@@ -92,6 +92,7 @@ pub enum GlyphShape
 pub enum GlyphShape :: Empty
 pub enum GlyphShape :: Mask
 pub enum GlyphShape :: Outline(Vec<PathCmd>)
+pub fn app_shortcuts_supported() -> bool
 pub fn badge_supported() -> bool
 pub fn cameras() -> Vec<viso_ui::CameraInfo>
 pub fn capture<T: 'static>( paged: Paged, take: impl FnOnce(&mut Capture<'_>) -> T + 'static, ) -> Reply<T>
@@ -105,6 +106,7 @@ pub fn keep_together(node: Handle)
 pub fn open(names: &[&CStr]) -> Option<*mut c_void>
 pub fn page_break(cx: &mut BuildCx<'_>)
 pub fn run<A: Application>()
+pub fn set_app_shortcuts(shortcuts: Vec<AppShortcut>)
 pub fn set_badge(badge: Option<AppBadge>)
 pub fn set_tray(tray: Option<Tray>)
 pub fn text_commit_budget(interval: Duration) -> Duration
@@ -263,6 +265,7 @@ pub trait Application: Sized + 'static :: fn image_loader() -> Option<ImageLoade
 pub trait Application: Sized + 'static :: fn memory_budget() -> MemoryBudget
 pub trait Application: Sized + 'static :: fn menu(&self) -> Option<viso_platform::Menu>
 pub trait Application: Sized + 'static :: fn new(cx: &mut AppCx) -> Self
+pub trait Application: Sized + 'static :: fn on_app_shortcut(&mut self, cx: &mut viso_ui::EventCx<'_>, id: &str)
 pub trait Application: Sized + 'static :: fn on_lifecycle(&mut self, cx: &mut viso_ui::EventCx<'_>, event: Lifecycle)
 pub trait Application: Sized + 'static :: fn on_menu_command( &mut self, cx: &mut viso_ui::EventCx<'_>, command: viso_platform::MenuCommandId, )
 pub trait Application: Sized + 'static :: fn on_open_files(&mut self, cx: &mut viso_ui::EventCx<'_>, paths: &[std::path::PathBuf])

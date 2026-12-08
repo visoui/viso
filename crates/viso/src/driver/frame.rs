@@ -1059,6 +1059,12 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         self.open_pending(cx);
     }
 
+    fn on_app_shortcut(&mut self, cx: &mut RuntimeCx<'_>, id: &str) {
+        self.asked_to_open
+            .push(super::Open::Shortcut(id.to_owned()));
+        self.open_pending(cx);
+    }
+
     fn after_input(&mut self, cx: &mut RuntimeCx<'_>, window: WindowId) {
         let Some(ws) = self.window_mut(window) else {
             return;

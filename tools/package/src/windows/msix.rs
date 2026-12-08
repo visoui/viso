@@ -422,6 +422,7 @@ mod tests {
         schemes: Vec::new(),
         hosts: Vec::new(),
         documents: Vec::new(),
+        shortcuts: Vec::new(),
     };
 
     fn sample() -> Manifest<'static> {

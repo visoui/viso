@@ -61,10 +61,23 @@ pub struct Links {
     pub hosts: Vec<String>,
     /// The kinds of file it opens.
     pub documents: Vec<Document>,
+    /// The actions offered beside its icon, which start it too: a desktop
+    /// entry's actions (Linux), the quick actions it has before it sets its
+    /// own (iOS).
+    pub shortcuts: Vec<Shortcut>,
+}
+
+/// An action offered beside the app's icon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortcut {
+    /// What the app hears: ASCII letters, digits and `-`.
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
 }
 
 impl Links {
-    /// Whether nothing opens the app.
+    /// Whether no URL and no file opens the app (its shortcuts aside).
     pub fn is_empty(&self) -> bool {
         self.schemes.is_empty() && self.hosts.is_empty() && self.documents.is_empty()
     }

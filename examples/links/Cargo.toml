@@ -7,9 +7,10 @@ publish = false
 
 # An app the links of `[package.links]` and the files of `[[package.documents]]`
 # in `Viso.toml` open: `viso run`, or `viso package` and install, then open
-# `visolinks://hello` or a `.visonote` file.
+# `visolinks://hello` or a `.visonote` file, or pick one of its shortcuts
+# beside its icon.
 [dependencies]
-viso = { workspace = true }
+viso = { workspace = true, features = ["app-shortcuts"] }
 
 [lints]
 workspace = true

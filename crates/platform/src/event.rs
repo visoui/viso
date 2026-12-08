@@ -1153,6 +1153,12 @@ pub enum RawEvent {
     /// absolute path the app can read: on iOS and Android a copy the system
     /// made for it. Delivered as [`RawEvent::OpenUrl`] is, in order with it.
     OpenFiles { paths: Vec<PathBuf> },
+    /// The user picked one of the app's shortcuts
+    /// ([`PlatformApp::set_app_shortcuts`](crate::PlatformApp::set_app_shortcuts),
+    /// or a desktop entry's action on Linux), whether it started the app or
+    /// the app was running. Delivered as [`RawEvent::OpenUrl`] is, in order
+    /// with it.
+    AppShortcut { id: String },
     /// The user's locale changed, a BCP 47 tag such as `en-US` or
     /// `zh-Hans-CN`. The current one is also readable from
     /// [`PlatformApp::locale`](crate::PlatformApp::locale).

@@ -52,7 +52,7 @@ pub use manifest::{
     DeployAddress, DeviceDisplay, DeviceTarget, DocumentRole, DocumentType, GpuApi, Icons,
     ImageQuality, Images, IosPackage, Links, MAX_BUILD, MacosPackage, Manifest, NetModel,
     Orientation, PACK_DIR, Pack, ParseOutcome, Permission, PixelFormat, RASTERIZER_FEATURE,
-    Rotation, SimulationDeterminism, Spanned, SurfaceScale, SvgImages, TestSurface,
+    Rotation, Shortcut, SimulationDeterminism, Spanned, SurfaceScale, SvgImages, TestSurface,
     WebProfileConfig, WindowsPackage, World, byte_size, charset_entry, device_target_name,
     locale_tag, nearest,
 };

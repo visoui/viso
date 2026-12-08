@@ -92,6 +92,17 @@ pub trait Application: Sized + 'static {
         let _ = (cx, paths);
     }
 
+    /// Handle the pick of the app's shortcut `id`, one it offers beside its
+    /// icon (`shell::set_app_shortcuts`, with the `app-shortcuts` feature)
+    /// or, on Linux, one `[[package.shortcuts]]` declares in `Viso.toml`.
+    /// Called as [`on_open_url`](Self::on_open_url) is: for the shortcut
+    /// that started the app and for those picked while it runs, in order
+    /// with the links and files, once the app has built its window. The
+    /// default ignores every shortcut.
+    fn on_app_shortcut(&mut self, cx: &mut viso_ui::EventCx<'_>, id: &str) {
+        let _ = (cx, id);
+    }
+
     /// Answer a change in where the app stands in its OS lifecycle. `cx` is
     /// the launch window's, as [`on_open_url`](Self::on_open_url) gets.
     ///

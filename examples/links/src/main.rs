@@ -2,9 +2,12 @@
 //! and the `.visonote` document type, so the system starts the app for
 //! `visolinks://…` or such a file, or hands it to the app while it runs, and
 //! `on_open_url` and `on_open_files` receive each one. The app prints every
-//! link and file and counts them in a state cell.
+//! link and file and counts them in a state cell. It also offers two
+//! shortcuts beside its icon (the Dock menu, the jump list, the home
+//! screen's quick actions), whose picks `on_app_shortcut` prints.
 
 use viso::prelude::*;
+use viso::shell::{self, AppShortcut};
 
 struct Links {
     opened: Option<State<i32>>,
@@ -12,6 +15,10 @@ struct Links {
 
 impl Application for Links {
     fn new(_cx: &mut AppCx) -> Self {
+        shell::set_app_shortcuts(vec![
+            AppShortcut::new("new-note", "New Note"),
+            AppShortcut::new("open-hello", "Open Hello").subtitle("visolinks://hello"),
+        ]);
         Links { opened: None }
     }
 
@@ -48,6 +55,10 @@ impl Application for Links {
             opened.set(cx, count);
             viso::println!("opened file {count}: {}", path.display());
         }
+    }
+
+    fn on_app_shortcut(&mut self, _cx: &mut EventCx<'_>, id: &str) {
+        viso::println!("picked shortcut {id}");
     }
 }
 

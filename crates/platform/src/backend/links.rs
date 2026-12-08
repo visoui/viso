@@ -1,7 +1,8 @@
-//! The URLs and files a desktop app is opened with: the OS starts the
-//! program with the URL or the file's path as an argument, and a second
-//! start hands it to the instance already running. A file goes between
-//! starts as its `file:` URI.
+//! The URLs, files and shortcuts a desktop app is opened with: the OS
+//! starts the program with the URL or the file's path as an argument, or a
+//! shortcut's id after `--viso-shortcut=`, and a second start hands it to
+//! the instance already running. A file goes between starts as its `file:`
+//! URI, a shortcut as `viso-shortcut:<id>`.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -41,10 +42,38 @@ pub(crate) fn declared_extensions() -> impl Iterator<Item = &'static str> + Clon
         .filter(|s| !s.is_empty())
 }
 
-/// Whether the app declares a scheme or a document type, which a start may
-/// be opened with.
+/// The argument a start for one of the app's shortcuts carries, before the
+/// shortcut's id: what a jump list's task and a desktop entry's action run.
+pub(crate) const SHORTCUT_ARG: &str = "--viso-shortcut=";
+
+/// What a shortcut's pick goes between starts as, before its id.
+const SHORTCUT: &str = "viso-shortcut:";
+
+/// The ids of the shortcuts the app declares, its desktop entry's actions,
+/// as its build names them (`VISO_APP_SHORTCUTS`, comma-separated); none for
+/// a build that names none.
+pub(crate) fn declared_shortcuts() -> impl Iterator<Item = &'static str> + Clone {
+    option_env!("VISO_APP_SHORTCUTS")
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether the app declares a scheme, a document type or a shortcut, which
+/// a start may be opened with, or sets its shortcuts at run time (the
+/// `app-shortcuts` feature).
 pub(crate) fn declares_any() -> bool {
-    declared_schemes().next().is_some() || declared_extensions().next().is_some()
+    declared_schemes().next().is_some()
+        || declared_extensions().next().is_some()
+        || declared_shortcuts().next().is_some()
+        || cfg!(feature = "app-shortcuts")
+}
+
+/// The shortcut a start's argument picks, as it goes between starts.
+fn shortcut_in(arg: &str) -> Option<String> {
+    let id = arg.strip_prefix(SHORTCUT_ARG)?;
+    crate::AppShortcut::is_id(id).then(|| format!("{SHORTCUT}{id}"))
 }
 
 /// The file `arg` names, when it is one of `extensions` and there: a `file:`
@@ -70,7 +99,7 @@ fn document_in<'a>(
 
 /// What among `args` (the program's name excluded) opens the app, in order:
 /// each URL of `schemes` as it is, each file of `extensions` as its `file:`
-/// URI.
+/// URI, each shortcut as `viso-shortcut:<id>`.
 pub(crate) fn opens_in<'a>(
     args: impl IntoIterator<Item = OsString>,
     schemes: impl Iterator<Item = &'a str> + Clone,
@@ -80,7 +109,9 @@ pub(crate) fn opens_in<'a>(
     args.into_iter()
         .filter_map(|arg| arg.into_string().ok())
         .filter_map(|arg| {
-            if is_link(&arg, schemes.clone()) && file_path(&arg).is_none() {
+            if let Some(shortcut) = shortcut_in(&arg) {
+                Some(shortcut)
+            } else if is_link(&arg, schemes.clone()) && file_path(&arg).is_none() {
                 Some(arg)
             } else {
                 file_uri(&document_in(&arg, extensions.clone(), cwd)?)
@@ -102,8 +133,12 @@ pub(crate) fn launch_opens() -> Vec<String> {
 }
 
 /// Whether `open`, handed over by another start, opens the app: a URL of a
-/// declared scheme, or the `file:` URI of a file of a declared type.
+/// declared scheme, the `file:` URI of a file of a declared type, or a
+/// shortcut.
 pub(crate) fn is_open(open: &str) -> bool {
+    if let Some(id) = open.strip_prefix(SHORTCUT) {
+        return crate::AppShortcut::is_id(id);
+    }
     match file_path(open) {
         Some(path) => document_in(
             &path.to_string_lossy(),
@@ -115,11 +150,15 @@ pub(crate) fn is_open(open: &str) -> bool {
     }
 }
 
-/// The events for `opens`, in order: one for each link, one for each run of
-/// files.
+/// The events for `opens`, in order: one for each link and shortcut, one
+/// for each run of files.
 pub(crate) fn events(opens: Vec<String>) -> Vec<RawEvent> {
     let mut out: Vec<RawEvent> = Vec::new();
     for open in opens {
+        if let Some(id) = open.strip_prefix(SHORTCUT) {
+            out.push(RawEvent::AppShortcut { id: id.to_owned() });
+            continue;
+        }
         match file_path(&open) {
             Some(path) => match out.last_mut() {
                 Some(RawEvent::OpenFiles { paths }) => paths.push(path),
@@ -247,6 +286,47 @@ mod tests {
             .is_empty()
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_shortcut_s_argument_opens_it_between_the_links() {
+        let args = [
+            "--viso-shortcut=compose",
+            "notes://open/1",
+            "--viso-shortcut=",
+            "--viso-shortcut=a b",
+            "--viso-shortcut=inbox-2",
+        ]
+        .map(OsString::from);
+        let opens = opens_in(args, ["notes"].into_iter(), [].into_iter(), Path::new("/"));
+        assert_eq!(
+            opens,
+            [
+                "viso-shortcut:compose",
+                "notes://open/1",
+                "viso-shortcut:inbox-2"
+            ]
+        );
+        assert!(
+            opens
+                .iter()
+                .all(|open| !open.starts_with("viso-shortcut:") || is_open(open))
+        );
+        assert!(!is_open("viso-shortcut:a b"));
+        assert_eq!(
+            events(opens),
+            [
+                RawEvent::AppShortcut {
+                    id: "compose".to_owned()
+                },
+                RawEvent::OpenUrl {
+                    url: "notes://open/1".to_owned()
+                },
+                RawEvent::AppShortcut {
+                    id: "inbox-2".to_owned()
+                },
+            ]
+        );
     }
 
     #[test]

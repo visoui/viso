@@ -16,6 +16,8 @@ mod badge;
 mod chrome;
 mod clipboard;
 mod drop;
+#[cfg(feature = "app-shortcuts")]
+mod jumplist;
 mod links;
 mod lock;
 mod menu;
@@ -997,6 +999,13 @@ impl PlatformApp for WinApp {
             (q.badge.clone(), windows)
         };
         shown.set(badge.and_then(|b| b.text(true)).as_deref(), &windows);
+    }
+
+    #[cfg(feature = "app-shortcuts")]
+    fn set_app_shortcuts(&mut self, shortcuts: &[crate::AppShortcut]) {
+        // A shell that refuses the list (a session without Explorer) leaves
+        // the app without its tasks, nothing worse.
+        let _ = jumplist::set(shortcuts);
     }
 
     fn set_draggable_regions(&mut self, window: WindowId, regions: &[LogicalRect]) {

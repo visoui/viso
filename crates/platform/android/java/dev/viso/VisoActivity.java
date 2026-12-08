@@ -12,9 +12,12 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutInfo;
+import android.content.pm.ShortcutManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.hardware.input.InputManager;
 import android.os.Build;
@@ -154,15 +157,26 @@ public class VisoActivity extends Activity
         openLink(intent);
     }
 
+    /** The extra naming the shortcut an intent of {@link #setShortcuts} picks. */
+    private static final String SHORTCUT_EXTRA = "dev.viso.shortcut";
+
     /**
      * Hand what an intent asks the app to view or edit to the native loop: a
-     * link of a scheme or host the manifest declares, or a file of one of its
-     * document types. A relaunch from the recent apps repeats the intent that
-     * once started the app, so it opens nothing.
+     * link of a scheme or host the manifest declares, a file of one of its
+     * document types, or a shortcut the app set. A relaunch from the recent
+     * apps repeats the intent that once started the app, so it opens nothing.
      */
     private void openLink(Intent intent) {
-        if (intent == null || intent.getData() == null
+        if (intent == null
                 || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return;
+        }
+        String shortcut = intent.getStringExtra(SHORTCUT_EXTRA);
+        if (shortcut != null) {
+            nativeShortcut(shortcut);
+            return;
+        }
+        if (intent.getData() == null) {
             return;
         }
         Uri data = intent.getData();
@@ -218,7 +232,7 @@ public class VisoActivity extends Activity
         java.util.ArrayList<String> pairs = new java.util.ArrayList<>();
         for (String key : extras.keySet()) {
             String value = extras.getString(key);
-            if (value != null) {
+            if (value != null && !SHORTCUT_EXTRA.equals(key)) {
                 pairs.add(key);
                 pairs.add(value);
             }
@@ -716,6 +730,48 @@ public class VisoActivity extends Activity
         });
     }
 
+    /**
+     * Make the shortcuts {@code ids} the launcher's menu for the app, in
+     * place of those there, as many as it takes: native. Each has its title,
+     * and its icon when {@code sizes} gives it one, a width and a height for
+     * each shortcut (0 for none), its pixels next in {@code argb}. Picking one
+     * starts the activity, or brings it back, with the shortcut's id.
+     */
+    void setShortcuts(String[] ids, String[] titles, int[] sizes, int[] argb) {
+        if (Build.VERSION.SDK_INT < 25) {
+            return;
+        }
+        ShortcutManager manager = getSystemService(ShortcutManager.class);
+        if (manager == null) {
+            return;
+        }
+        int room = manager.getMaxShortcutCountPerActivity();
+        ArrayList<ShortcutInfo> shortcuts = new ArrayList<>();
+        int at = 0;
+        for (int i = 0; i < ids.length && shortcuts.size() < room; i++) {
+            Intent open = new Intent(Intent.ACTION_MAIN)
+                    .setClass(this, getClass())
+                    .putExtra(SHORTCUT_EXTRA, ids[i]);
+            ShortcutInfo.Builder shortcut = new ShortcutInfo.Builder(this, ids[i])
+                    .setShortLabel(titles[i])
+                    .setIntent(open);
+            int width = sizes[2 * i];
+            int height = sizes[2 * i + 1];
+            if (width > 0 && height > 0) {
+                Bitmap bitmap = Bitmap.createBitmap(
+                        argb, at, width, width, height, Bitmap.Config.ARGB_8888);
+                shortcut.setIcon(Icon.createWithBitmap(bitmap));
+                at += width * height;
+            }
+            shortcuts.add(shortcut.build());
+        }
+        try {
+            manager.setDynamicShortcuts(shortcuts);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            android.util.Log.w("viso", "the shortcuts were not set", e);
+        }
+    }
+
     /** The label of the clip the app last set, to know its own copy. */
     private static volatile String ownClip;
 
@@ -946,6 +1002,7 @@ public class VisoActivity extends Activity
 
     static native void nativeOpenUrl(String url);
     static native void nativeOpenFiles(String[] paths);
+    static native void nativeShortcut(String id);
 
     /**
      * A step of a drag from another app: over the view at ({@code x}, {@code y}) in px, offering

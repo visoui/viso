@@ -65,6 +65,8 @@ struct Methods {
     start_gamepads: Global<jmethodID>,
     rumble_gamepad: Global<jmethodID>,
     report_drawn: Global<jmethodID>,
+    #[cfg(feature = "app-shortcuts")]
+    set_shortcuts: Global<jmethodID>,
 }
 
 struct Java {
@@ -457,6 +459,113 @@ pub(super) fn set_pointer_image(id: i32, image: Option<(&[i32], u32, u32, [u32; 
     }
 }
 
+/// Make `shortcuts` the launcher's menu for the app. Their subtitles are
+/// left out: a shortcut's longer label stands in for its title where there
+/// is room.
+#[cfg(feature = "app-shortcuts")]
+pub(super) fn set_shortcuts(shortcuts: &[crate::AppShortcut]) {
+    let Some(env) = env() else {
+        return;
+    };
+    let mut sizes = Vec::with_capacity(shortcuts.len() * 2);
+    let mut argb = Vec::new();
+    for shortcut in shortcuts {
+        match &shortcut.icon {
+            Some(icon) => {
+                sizes.extend([icon.width() as jint, icon.height() as jint]);
+                argb.extend(
+                    icon.rgba()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&[r, g, b, a]| i32::from_be_bytes([a, r, g, b])),
+                );
+            }
+            None => sizes.extend([0, 0]),
+        }
+    }
+    // SAFETY: `env` is this thread's environment. Each local reference is
+    // made here and deleted after the call; each array is sized for what is
+    // copied into it.
+    unsafe {
+        let ids = new_strings(env, shortcuts.iter().map(|s| s.id.as_str()));
+        let titles = new_strings(env, shortcuts.iter().map(|s| s.title.as_str()));
+        let (sizes, argb) = (new_ints(env, &sizes), new_ints(env, &argb));
+        let locals = [ids, titles, sizes, argb];
+        if check(env) && locals.iter().all(|l| !l.is_null()) {
+            call_void(
+                |m| m.set_shortcuts,
+                &[
+                    jvalue { l: ids },
+                    jvalue { l: titles },
+                    jvalue { l: sizes },
+                    jvalue { l: argb },
+                ],
+            );
+        }
+        for local in locals {
+            if !local.is_null() {
+                env_call!(env, DeleteLocalRef, local);
+            }
+        }
+    }
+}
+
+/// A `String[]` of `texts`, as a local reference, or null.
+///
+/// # Safety
+/// `env` must be the calling thread's attached environment.
+#[cfg(feature = "app-shortcuts")]
+unsafe fn new_strings<'a>(
+    env: *mut JNIEnv,
+    texts: impl ExactSizeIterator<Item = &'a str>,
+) -> jobjectArray {
+    let Ok(len) = jint::try_from(texts.len()) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: the caller's contract; each element set is within the array,
+    // and its local reference is deleted once set.
+    unsafe {
+        let class = env_call!(env, FindClass, c"java/lang/String".as_ptr());
+        if !check(env) || class.is_null() {
+            return ptr::null_mut();
+        }
+        let array = env_call!(env, NewObjectArray, len, class, ptr::null_mut());
+        env_call!(env, DeleteLocalRef, class);
+        if !check(env) || array.is_null() {
+            return ptr::null_mut();
+        }
+        for (i, text) in (0..len).zip(texts) {
+            let s = new_string(env, text);
+            env_call!(env, SetObjectArrayElement, array, i, s);
+            if !s.is_null() {
+                env_call!(env, DeleteLocalRef, s);
+            }
+        }
+        array
+    }
+}
+
+/// An `int[]` of `values`, as a local reference, or null.
+///
+/// # Safety
+/// `env` must be the calling thread's attached environment.
+#[cfg(feature = "app-shortcuts")]
+unsafe fn new_ints(env: *mut JNIEnv, values: &[jint]) -> jintArray {
+    let Ok(len) = jint::try_from(values.len()) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: the caller's contract; the new array holds `len` ints, exactly
+    // the region copied into it.
+    unsafe {
+        let array = env_call!(env, NewIntArray, len);
+        if check(env) && !array.is_null() {
+            env_call!(env, SetIntArrayRegion, array, 0, len, values.as_ptr());
+        }
+        array
+    }
+}
+
 pub(super) fn set_fullscreen(on: bool) {
     call_void(|m| m.set_fullscreen, &[jvalue { z: on }]);
 }
@@ -776,6 +885,11 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
             start_gamepads: method(c"startGamepads", c"()V"),
             rumble_gamepad: method(c"rumbleGamepad", c"(IFFI)Z"),
             report_drawn: method(c"reportDrawn", c"()V"),
+            #[cfg(feature = "app-shortcuts")]
+            set_shortcuts: method(
+                c"setShortcuts",
+                c"([Ljava/lang/String;[Ljava/lang/String;[I[I)V",
+            ),
         };
         if !check(env) {
             return JNI_ERR;
@@ -798,7 +912,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
 /// `env` must be the calling thread's environment and `class` the
 /// `VisoActivity` class.
 unsafe fn register_natives(env: *mut JNIEnv, class: jclass) -> bool {
-    let natives: [(&CStr, &CStr, *mut c_void); 30] = [
+    let natives: [(&CStr, &CStr, *mut c_void); 31] = [
         (
             c"nativeStart",
             c"(Ldev/viso/VisoActivity;FIFLjava/lang/String;[Ljava/lang/String;)V",
@@ -873,6 +987,11 @@ unsafe fn register_natives(env: *mut JNIEnv, class: jclass) -> bool {
             c"nativeOpenFiles",
             c"([Ljava/lang/String;)V",
             native_open_files as *mut c_void,
+        ),
+        (
+            c"nativeShortcut",
+            c"(Ljava/lang/String;)V",
+            native_shortcut as *mut c_void,
         ),
         (
             c"nativePadAdded",
@@ -1445,6 +1564,13 @@ extern "system" fn native_open_url(env: *mut JNIEnv, _class: jclass, url: jstrin
     // SAFETY: `url` is a live string or null.
     if let Some(url) = unsafe { read_string(env, url) } {
         send(Msg::OpenUrl(url));
+    }
+}
+
+extern "system" fn native_shortcut(env: *mut JNIEnv, _class: jclass, id: jstring) {
+    // SAFETY: `id` is a live string or null.
+    if let Some(id) = unsafe { read_string(env, id) } {
+        send(Msg::Shortcut(id));
     }
 }
 

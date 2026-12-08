@@ -45,6 +45,24 @@ pub fn desktop_entry(name: &str, exec: &str, icon: Option<&str>, links: &Links) 
         }
         entry.push('\n');
     }
+    if !links.shortcuts.is_empty() {
+        entry.push_str("Actions=");
+        for shortcut in &links.shortcuts {
+            entry.push_str(&shortcut.id);
+            entry.push(';');
+        }
+        entry.push('\n');
+        // Each action starts the program for its shortcut, which the
+        // running instance takes when there is one.
+        for shortcut in &links.shortcuts {
+            entry.push_str(&format!(
+                "\n[Desktop Action {id}]\nName={}\nExec={} --viso-shortcut={id}\n",
+                value(&shortcut.title),
+                exec_quoted(exec),
+                id = shortcut.id,
+            ));
+        }
+    }
     entry
 }
 
@@ -118,6 +136,35 @@ mod tests {
         assert!(!entry.contains("MimeType"));
         assert!(!desktop_entry("A", "a", None, &none).contains("Icon="));
         assert!(desktop_entry("A", "my app", None, &none).contains("Exec=\"my app\"\n"));
+    }
+
+    #[test]
+    fn each_shortcut_is_an_action_starting_the_program_for_it() {
+        let links = Links {
+            shortcuts: vec![
+                crate::Shortcut {
+                    id: "compose".into(),
+                    title: "New Message".into(),
+                    subtitle: Some("Unused here".into()),
+                },
+                crate::Shortcut {
+                    id: "inbox".into(),
+                    title: "Inbox".into(),
+                    subtitle: None,
+                },
+            ],
+            ..Links::default()
+        };
+        let entry = desktop_entry("Mail", "my mail", None, &links);
+        assert!(entry.contains("\nExec=\"my mail\"\n"), "{entry}");
+        assert!(
+            entry.ends_with(
+                "\nActions=compose;inbox;\n\
+                 \n[Desktop Action compose]\nName=New Message\nExec=\"my mail\" --viso-shortcut=compose\n\
+                 \n[Desktop Action inbox]\nName=Inbox\nExec=\"my mail\" --viso-shortcut=inbox\n"
+            ),
+            "{entry}"
+        );
     }
 
     #[test]

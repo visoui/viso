@@ -11,3 +11,9 @@ schemes = ["visolinks"]
 name = "Links Note"
 extensions = ["visonote"]
 owned = true
+
+# Offered beside the icon before the app first runs: the desktop entry's
+# actions (Linux), the home screen's quick actions (iOS).
+[[package.shortcuts]]
+id = "new-note"
+title = "New Note"

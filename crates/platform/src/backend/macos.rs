@@ -1113,6 +1113,12 @@ impl PlatformApp for MacApp {
         shell::set_badge(self.mtm, badge);
     }
 
+    #[cfg(feature = "app-shortcuts")]
+    fn set_app_shortcuts(&mut self, shortcuts: &[crate::AppShortcut]) {
+        let menu = shell::dock_menu(self.mtm, shortcuts, &self._app_delegate);
+        self._app_delegate.ivars().dock_menu.replace(menu);
+    }
+
     fn set_window_material(
         &mut self,
         window: WindowId,
@@ -2047,6 +2053,9 @@ impl WindowDelegate {
 /// Quit action and a Dock-driven terminate both request a clean pump exit.
 struct AppDelegateIvars {
     shared: Shared,
+    /// The Dock icon's menu of the app's shortcuts.
+    #[cfg(feature = "app-shortcuts")]
+    dock_menu: RefCell<Option<Retained<NSMenu>>>,
 }
 
 define_class!(
@@ -2086,6 +2095,13 @@ define_class!(
         /// types (opened in Finder, dropped on its Dock icon), whether they
         /// launched the app or arrived while it runs; the pump delivers
         /// them after launch.
+        /// The menu of the app's shortcuts, above the Dock's own items.
+        #[cfg(feature = "app-shortcuts")]
+        #[unsafe(method_id(applicationDockMenu:))]
+        fn dock_menu(&self, _app: &NSApplication) -> Option<Retained<NSMenu>> {
+            self.ivars().dock_menu.borrow().clone()
+        }
+
         #[unsafe(method(application:openURLs:))]
         fn open_urls(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
             let mut paths = Vec::new();
@@ -2108,6 +2124,21 @@ define_class!(
     }
 
     impl AppDelegate {
+        /// A pick of one of the app's shortcuts in the Dock icon's menu,
+        /// its id the item's object.
+        #[cfg(feature = "app-shortcuts")]
+        #[unsafe(method(appShortcut:))]
+        fn app_shortcut(&self, sender: Option<&objc2_app_kit::NSMenuItem>) {
+            let id = sender
+                .and_then(|item| item.representedObject())
+                .and_then(|object| object.downcast::<NSString>().ok())
+                .map(|id| id.to_string());
+            if let Some(id) = id {
+                self.push(RawEvent::AppShortcut { id });
+                wake_pump();
+            }
+        }
+
         /// Target of the "Quit" menu item (Command-Q). Requests a clean pump
         /// exit rather than a hard terminate.
         #[unsafe(method(quit:))]
@@ -2136,7 +2167,11 @@ define_class!(
 
 impl AppDelegate {
     fn new(mtm: MainThreadMarker, shared: Shared) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(AppDelegateIvars { shared });
+        let this = Self::alloc(mtm).set_ivars(AppDelegateIvars {
+            shared,
+            #[cfg(feature = "app-shortcuts")]
+            dock_menu: RefCell::new(None),
+        });
         // SAFETY: `this` is freshly allocated with its ivars set; `NSObject`'s
         // `init` is its designated initializer.
         unsafe { msg_send![super(this), init] }

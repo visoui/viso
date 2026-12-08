@@ -128,6 +128,10 @@ gles = ["viso-gpu/gles"]
 # The embedded Linux display backend: the card driven through DRM/KMS where no
 # Wayland or X11 session runs (the embedded profiles).
 kms = ["viso-platform/kms"]
+# The shortcuts the app offers beside its icon (`shell::set_app_shortcuts`):
+# the Dock icon's menu on macOS, the taskbar's jump list on Windows, the
+# home screen's quick actions on iOS and Android.
+app-shortcuts = ["viso-platform/app-shortcuts"]
 # The software raster as the backend, drawing to the display (the
 # embedded-cpu profile).
 cpu = ["viso-gpu/cpu"]

@@ -1174,6 +1174,7 @@ mod tests {
                 schemes: vec!["notes".into(), "x-notes".into()],
                 hosts: vec!["notes.example.com".into(), "*.example.org".into()],
                 documents: Vec::new(),
+                shortcuts: Vec::new(),
             },
         };
         let filled = fill_manifest(&template, &notes, "notes", &[]).unwrap();

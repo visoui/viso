@@ -104,6 +104,9 @@ pub struct Package {
     pub links: Links,
     /// `[[package.documents]]`: the kinds of file the app opens.
     pub documents: Vec<DocumentType>,
+    /// `[[package.shortcuts]]`: the actions offered beside the app's icon
+    /// before it sets its own.
+    pub shortcuts: Vec<Shortcut>,
     /// `[package.ios]`: delivery configuration, not a build property, so not
     /// under `[target.ios]`.
     pub ios: IosPackage,
@@ -227,6 +230,23 @@ pub struct DocumentType {
     /// rather than one another program declares.
     pub owned: bool,
 }
+
+/// `[[package.shortcuts]]`: an action offered beside the app's icon, which
+/// the system starts the app for: a desktop entry's action on Linux, a
+/// quick action on iOS before the app sets its own. Its pick reaches
+/// `Application::on_app_shortcut` with its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shortcut {
+    /// What the app hears: 1 to 64 ASCII letters, digits and `-`.
+    pub id: Spanned<String>,
+    /// What the shortcut is called.
+    pub title: Spanned<String>,
+    /// A second line, where the platform shows one.
+    pub subtitle: Option<Spanned<String>>,
+}
+
+/// A table of an array of tables, with its span.
+type Entry<'t> = (&'t dyn TableLike, Option<std::ops::Range<usize>>);
 
 /// What an app does with the files of a [`DocumentType`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1621,6 +1641,38 @@ fn link_host(host: &str) -> Result<(), &'static str> {
     }
 }
 
+/// A [`Shortcut`]'s id: what a command line and a desktop entry carry as
+/// it is.
+fn shortcut_id(id: &str) -> Result<(), &'static str> {
+    if (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        Ok(())
+    } else {
+        Err("an id such as `compose`: 1 to 64 ASCII letters, digits or `-`")
+    }
+}
+
+/// A [`Shortcut`]'s title: not empty, at most 40 characters (a launcher
+/// cuts what is longer), no control characters.
+fn shortcut_title(title: &str) -> Result<(), &'static str> {
+    if !title.trim().is_empty()
+        && title.chars().count() <= 40
+        && !title.chars().any(char::is_control)
+    {
+        Ok(())
+    } else {
+        Err("a title of 1 to 40 characters, such as `New Message`")
+    }
+}
+
+/// A [`Shortcut`]'s subtitle: at most 80 characters, no control characters.
+fn shortcut_subtitle(subtitle: &str) -> Result<(), &'static str> {
+    if subtitle.chars().count() <= 80 && !subtitle.chars().any(char::is_control) {
+        Ok(())
+    } else {
+        Err("a line of at most 80 characters")
+    }
+}
+
 /// The name of a [`DocumentType`]: not empty, at most 60 characters, no
 /// control characters.
 fn document_name(name: &str) -> Result<(), &'static str> {
@@ -1830,6 +1882,7 @@ impl<'a> Reader<'a> {
                         "permissions",
                         "links",
                         "documents",
+                        "shortcuts",
                         "ios",
                         "android",
                         "macos",
@@ -1855,6 +1908,7 @@ impl<'a> Reader<'a> {
                     permissions: self.permissions(t),
                     links: self.links(t),
                     documents: self.documents(t),
+                    shortcuts: self.shortcuts(t),
                     ios: match self.table(t, "ios") {
                         Some(ios) => {
                             self.deny_unknown(
@@ -3061,13 +3115,13 @@ impl<'a> Reader<'a> {
 
     /// Every `[[package.documents]]`, each checked, no extension claimed
     /// twice; an array of inline tables reads the same.
-    fn documents(&mut self, t: &dyn TableLike) -> Vec<DocumentType> {
-        const PATH: &str = "package.documents";
-        let Some(item) = t.get("documents") else {
+    /// The tables of `t`'s array `key`, written as `[[…]]` or as an array of
+    /// inline tables, each with its span; none, reported, for anything else.
+    fn tables<'t>(&mut self, t: &'t dyn TableLike, key: &str, path: &str) -> Vec<Entry<'t>> {
+        let Some(item) = t.get(key) else {
             return Vec::new();
         };
-        type Entry<'t> = (&'t dyn TableLike, Option<std::ops::Range<usize>>);
-        let tables: Vec<Entry<'_>> = if let Some(array) = item.as_array_of_tables() {
+        if let Some(array) = item.as_array_of_tables() {
             array
                 .iter()
                 .map(|t| (t as &dyn TableLike, t.span()))
@@ -3082,9 +3136,65 @@ impl<'a> Reader<'a> {
                 .map(|t| (t as &dyn TableLike, t.span()))
                 .collect()
         } else {
-            self.wrong_type(t, "documents", item, "an array of tables", PATH);
-            return Vec::new();
-        };
+            self.wrong_type(t, key, item, "an array of tables", path);
+            Vec::new()
+        }
+    }
+
+    fn shortcuts(&mut self, t: &dyn TableLike) -> Vec<Shortcut> {
+        const PATH: &str = "package.shortcuts";
+        let mut out: Vec<Shortcut> = Vec::new();
+        for (table, range) in self.tables(t, "shortcuts", PATH) {
+            self.deny_unknown(table, &["id", "title", "subtitle"], PATH);
+            let id = self.checked(table, "id", PATH, shortcut_id);
+            let title = self.checked(table, "title", PATH, shortcut_title);
+            let subtitle = self.checked(table, "subtitle", PATH, shortcut_subtitle);
+            let span = self
+                .span_of(range.or_else(|| self.key_range(t, "shortcuts")))
+                .unwrap_or(Span::FILE_START);
+            for (key, note) in [
+                ("id", "what the app hears, such as `compose`"),
+                (
+                    "title",
+                    "what the shortcut is called, such as `New Message`",
+                ),
+            ] {
+                if table.get(key).is_none() {
+                    self.diags.push(
+                        ConfigDiagnostic::error(
+                            ConfigCode::MissingRequired,
+                            format!("`{PATH}.{key}` is required"),
+                        )
+                        .at(self.path)
+                        .span(span)
+                        .note(note.to_owned()),
+                    );
+                }
+            }
+            if let Some(id) = &id
+                && out.iter().any(|s| s.id.value == id.value)
+            {
+                self.invalid(
+                    &format!("`{PATH}.id` names `{}` twice", id.value),
+                    id.span,
+                    "each shortcut's id once",
+                );
+                continue;
+            }
+            if let (Some(id), Some(title)) = (id, title) {
+                out.push(Shortcut {
+                    id,
+                    title,
+                    subtitle,
+                });
+            }
+        }
+        out
+    }
+
+    fn documents(&mut self, t: &dyn TableLike) -> Vec<DocumentType> {
+        const PATH: &str = "package.documents";
+        let tables = self.tables(t, "documents", PATH);
         let roles: Vec<(&str, DocumentRole)> =
             DocumentRole::ALL.iter().map(|r| (r.as_str(), *r)).collect();
         let mut out: Vec<DocumentType> = Vec::with_capacity(tables.len());
@@ -4308,6 +4418,47 @@ publisher = "CN=Example Ltd, O=\"Example, Ltd\", C=US"
         let diags = errors("[package.links]\nscheme = [\"notes\"]\n");
         assert_eq!(diags[0].code, ConfigCode::UnknownKey);
         assert_eq!(diags[0].notes, ["did you mean `schemes`?"]);
+    }
+
+    #[test]
+    fn shortcuts_are_checked_and_named_once() {
+        let (m, warnings) = parse(
+            "[[package.shortcuts]]\nid = \"compose\"\ntitle = \"New Message\"\n\n\
+             [[package.shortcuts]]\nid = \"inbox-2\"\ntitle = \"Inbox\"\nsubtitle = \"Unread first\"\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let [compose, inbox] = &m.package.shortcuts[..] else {
+            panic!("{:?}", m.package.shortcuts);
+        };
+        assert_eq!(
+            (compose.id.value.as_str(), compose.id.span.line),
+            ("compose", 2)
+        );
+        assert_eq!(compose.title.value, "New Message");
+        assert_eq!(compose.subtitle, None);
+        assert_eq!(
+            inbox.subtitle.as_ref().map(|s| s.value.as_str()),
+            Some("Unread first")
+        );
+        for (text, line) in [
+            ("id = \"a b\"\ntitle = \"A\"", 2),
+            ("id = \"a\"\ntitle = \"\"", 3),
+            ("id = \"a\"\ntitle = \"A\"\nsubtitle = \"x\ty\"", 4),
+        ] {
+            let diags = errors(&format!("[[package.shortcuts]]\n{text}\n"));
+            assert_eq!(diags.len(), 1, "{text}: {diags:?}");
+            assert_eq!(diags[0].code, ConfigCode::InvalidValue, "{text}");
+            assert_eq!(diags[0].span.unwrap().line, line, "{text}");
+        }
+        let missing = errors("[[package.shortcuts]]\nid = \"a\"\n");
+        assert_eq!(missing.len(), 1, "{missing:?}");
+        assert_eq!(missing[0].code, ConfigCode::MissingRequired);
+        let twice = errors(
+            "[[package.shortcuts]]\nid = \"a\"\ntitle = \"A\"\n\
+             [[package.shortcuts]]\nid = \"a\"\ntitle = \"B\"\n",
+        );
+        assert_eq!(twice.len(), 1, "{twice:?}");
+        assert_eq!(twice[0].span.unwrap().line, 5);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The app's item in the macOS menu bar: an `NSStatusItem` whose button
 //! shows the tray icon and tooltip, delivers clicks, and pops up the tray
-//! menu; and the badge on its icon in the Dock.
+//! menu; and the badge on its icon in the Dock, and its shortcuts in the
+//! Dock icon's menu.
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -154,6 +155,45 @@ pub(super) fn set_badge(mtm: MainThreadMarker, badge: Option<&AppBadge>) {
     NSApplication::sharedApplication(mtm)
         .dockTile()
         .setBadgeLabel(label.as_deref());
+}
+
+/// The Dock icon's menu for `shortcuts`, `None` for none: an item each,
+/// sending `appShortcut:` to `delegate` with its id as the item's object.
+#[cfg(feature = "app-shortcuts")]
+pub(super) fn dock_menu(
+    mtm: MainThreadMarker,
+    shortcuts: &[crate::AppShortcut],
+    delegate: &AppDelegate,
+) -> Option<Retained<NSMenu>> {
+    if shortcuts.is_empty() {
+        return None;
+    }
+    let menu = NSMenu::new(mtm);
+    for shortcut in shortcuts {
+        // SAFETY: the designated initializer, with a selector the delegate
+        // implements and an empty key equivalent.
+        let item = unsafe {
+            objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
+                objc2_app_kit::NSMenuItem::alloc(mtm),
+                &NSString::from_str(&shortcut.title),
+                Some(sel!(appShortcut:)),
+                &NSString::new(),
+            )
+        };
+        // SAFETY: the delegate outlives the menu, which AppKit asks of it;
+        // the item holds its target weakly.
+        unsafe { item.setTarget(Some(delegate)) };
+        // SAFETY: an immutable string, which the item retains.
+        unsafe { item.setRepresentedObject(Some(&NSString::from_str(&shortcut.id))) };
+        if let Some(subtitle) = &shortcut.subtitle {
+            item.setToolTip(Some(&NSString::from_str(subtitle)));
+        }
+        if let Some(image) = shortcut.icon.as_ref().and_then(|i| ns_image(i, 16.0)) {
+            item.setImage(Some(&image));
+        }
+        menu.addItem(&item);
+    }
+    Some(menu)
 }
 
 /// `icon` as an image `points` tall, keeping its aspect.

@@ -317,6 +317,11 @@ impl<A: Application> DrivenApp<A> {
         self.driver().shell.badge.as_ref()
     }
 
+    /// The shortcuts the session last handed to the platform.
+    pub fn app_shortcuts(&self) -> &[crate::shell::AppShortcut] {
+        &self.driver().shell.shortcuts
+    }
+
     /// The pointer cursor last pushed to the platform for the launch
     /// window.
     pub fn cursor(&self) -> viso_platform::CursorIcon {

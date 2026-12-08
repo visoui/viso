@@ -33,6 +33,7 @@ impl<'a> RuntimeCx<'a> :: pub fn request_redraw(&mut self, window: WindowId)
 impl<'a> RuntimeCx<'a> :: pub fn request_state_flush(&mut self, window: WindowId)
 impl<'a> RuntimeCx<'a> :: pub fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rumble) -> bool
 impl<'a> RuntimeCx<'a> :: pub fn scale_factor(&self, window: WindowId) -> Option<f64>
+impl<'a> RuntimeCx<'a> :: pub fn set_app_shortcuts(&mut self, shortcuts: &[viso_platform::AppShortcut])
 impl<'a> RuntimeCx<'a> :: pub fn set_badge(&mut self, badge: Option<&viso_platform::AppBadge>)
 impl<'a> RuntimeCx<'a> :: pub fn set_clipboard(&mut self, data: viso_platform::ClipboardData)
 impl<'a> RuntimeCx<'a> :: pub fn set_color_scheme(&mut self, scheme: Option<viso_platform::ColorScheme>)
@@ -240,6 +241,7 @@ pub trait FrameDriver
 pub trait FrameDriver :: fn after_input(&mut self, _cx: &mut RuntimeCx<'_>, _window: WindowId)
 pub trait FrameDriver :: fn next_timer_deadline(&self) -> Option<Instant>
 pub trait FrameDriver :: fn on_accessibility(&mut self, _window: WindowId, _request: AccessRequest)
+pub trait FrameDriver :: fn on_app_shortcut(&mut self, _cx: &mut RuntimeCx<'_>, _id: &str)
 pub trait FrameDriver :: fn on_appearance(&mut self, _appearance: Appearance)
 pub trait FrameDriver :: fn on_display_features(&mut self, _window: WindowId, _features: &[DisplayFeature])
 pub trait FrameDriver :: fn on_fullscreen_changed(&mut self, _window: WindowId, _fullscreen: bool)

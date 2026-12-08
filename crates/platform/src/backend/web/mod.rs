@@ -1330,6 +1330,7 @@ impl PlatformApp for WebApp {
             pointer_lock: true,
             tray: false,
             badge: app_badging(&dom_window().navigator()).is_some(),
+            app_shortcuts: false,
         }
     }
 

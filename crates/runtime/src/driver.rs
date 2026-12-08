@@ -156,6 +156,10 @@ pub trait FrameDriver {
     /// is. Default no-op.
     fn on_open_files(&mut self, _cx: &mut RuntimeCx<'_>, _paths: &[std::path::PathBuf]) {}
 
+    /// The user picked the app's shortcut `id`, at launch or while it runs;
+    /// handled as [`on_open_url`](Self::on_open_url) is. Default no-op.
+    fn on_app_shortcut(&mut self, _cx: &mut RuntimeCx<'_>, _id: &str) {}
+
     /// An assistive technology started or stopped listening to `window`, or
     /// asked for an action on one of its nodes. Default no-op.
     fn on_accessibility(&mut self, _window: WindowId, _request: AccessRequest) {}

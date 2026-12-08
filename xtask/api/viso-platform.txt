@@ -13,6 +13,10 @@ impl AccessActions :: pub fn iter(self) -> impl Iterator<Item = AccessAction>
 impl AndroidApp :: pub fn new() -> Result<Self, PlatformError>
 impl AppBadge :: pub fn count(&self) -> Option<u32>
 impl AppBadge :: pub fn text(&self, short: bool) -> Option<String>
+impl AppShortcut :: pub fn icon(mut self, icon: IconImage) -> AppShortcut
+impl AppShortcut :: pub fn is_id(id: &str) -> bool
+impl AppShortcut :: pub fn new(id: impl Into<String>, title: impl Into<String>) -> AppShortcut
+impl AppShortcut :: pub fn subtitle(mut self, subtitle: impl Into<String>) -> AppShortcut
 impl AudioOutput :: pub fn format(&self) -> AudioFormat
 impl AudioOutput :: pub fn is_running(&self) -> bool
 impl AudioOutput :: pub fn open() -> Result<AudioOutput, AudioError>
@@ -129,6 +133,7 @@ impl Gbm :: pub unsafe fn lock_front(&self, surface: *mut c_void) -> *mut c_void
 impl Gbm :: pub unsafe fn release(&self, surface: *mut c_void, bo: *mut c_void)
 impl Haptic :: pub const TICK: Duration = Duration::from_millis(20)
 impl Haptic :: pub fn as_rumble(self) -> Option<Rumble>
+impl HeadlessApp :: pub fn app_shortcuts(&self) -> &[crate::AppShortcut]
 impl HeadlessApp :: pub fn attach_gamepads(&mut self, pads: HeadlessGamepads)
 impl HeadlessApp :: pub fn badge(&self) -> Option<&crate::AppBadge>
 impl HeadlessApp :: pub fn clipboard(&self) -> &ClipboardData
@@ -714,6 +719,7 @@ pub enum PointerPhase :: Up
 pub enum RawEvent
 pub enum RawEvent :: Accessibility
 pub enum RawEvent :: AppLaunched
+pub enum RawEvent :: AppShortcut
 pub enum RawEvent :: AppearanceChanged(Appearance)
 pub enum RawEvent :: CloseRequested
 pub enum RawEvent :: CopyRequested
@@ -953,6 +959,11 @@ pub struct AccessNode :: pub transform: Option<SemanticsTransform>
 pub struct AccessNode :: pub value: Option<String>
 pub struct AndroidApp
 pub struct AndroidWindow
+pub struct AppShortcut
+pub struct AppShortcut :: pub icon: Option<IconImage>
+pub struct AppShortcut :: pub id: String
+pub struct AppShortcut :: pub subtitle: Option<String>
+pub struct AppShortcut :: pub title: String
 pub struct Appearance
 pub struct Appearance :: pub accent: Option<[f32; 3]>
 pub struct Appearance :: pub color_scheme: ColorScheme
@@ -1099,6 +1110,7 @@ pub struct Modifiers :: pub shift: bool
 pub struct PasteReply(Rc<Cell<ClipboardKinds>>)
 pub struct PlatformCaps
 pub struct PlatformCaps :: pub accessibility: bool
+pub struct PlatformCaps :: pub app_shortcuts: bool
 pub struct PlatformCaps :: pub badge: bool
 pub struct PlatformCaps :: pub context_menu: bool
 pub struct PlatformCaps :: pub custom_cursors: bool
@@ -1278,6 +1290,7 @@ pub trait PlatformApp :: fn request_paste(&mut self, window: WindowId, kinds: Cl
 pub trait PlatformApp :: fn request_redraw(&mut self, window: WindowId)
 pub trait PlatformApp :: fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rumble) -> bool
 pub trait PlatformApp :: fn run(&mut self, handler: &mut dyn AppHandler)
+pub trait PlatformApp :: fn set_app_shortcuts(&mut self, shortcuts: &[AppShortcut])
 pub trait PlatformApp :: fn set_badge(&mut self, badge: Option<&AppBadge>)
 pub trait PlatformApp :: fn set_clipboard(&mut self, data: ClipboardData)
 pub trait PlatformApp :: fn set_color_scheme(&mut self, scheme: Option<ColorScheme>)

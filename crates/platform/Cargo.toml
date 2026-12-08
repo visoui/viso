@@ -48,6 +48,9 @@ emulate = []
 # server, evdev input and uevent hotplug (libgbm and libseat loaded at run
 # time when present). Picked when no Wayland or X11 session is advertised.
 kms = []
+# The shortcuts an app offers beside its icon (`set_app_shortcuts`): the
+# Dock menu, the jump list, the home screen's quick actions.
+app-shortcuts = ["windows/Win32_UI_Shell_PropertiesSystem"]
 
 [dependencies]
 # The shared native-window-handle vocabulary (leaf crate). Produced here by

@@ -577,10 +577,12 @@ pub(crate) fn at_root(ws: &mut WindowState, mut f: impl FnMut(&mut viso_ui::Even
 pub(crate) enum Open {
     Url(String),
     Files(Vec<std::path::PathBuf>),
+    Shortcut(String),
 }
 
 impl<A: Application> AppDriver<A> {
-    /// Hand the app each link and file it was asked to open, in order, once
+    /// Hand the app each link, file and shortcut it was asked to open, in
+    /// order, once
     /// it has a window: with the launch window's context placed at its root,
     /// applying what the app asked of the tree as a handler's requests are,
     /// and framing the window.
@@ -601,6 +603,7 @@ impl<A: Application> AppDriver<A> {
                     app.on_open_files(ev, paths);
                     views.run(Opened::Files(paths), ev);
                 }),
+                Open::Shortcut(id) => at_root(ws, |ev| app.on_app_shortcut(ev, id)),
             }
             ws.store.restore_open_hooks(views);
         }

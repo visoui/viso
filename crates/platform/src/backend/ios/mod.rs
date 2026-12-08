@@ -44,7 +44,6 @@ use objc2_foundation::{
     NSTimer, NSURL, NSUserActivity, NSUserActivityTypeBrowsingWeb, NSValue, ns_string,
 };
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
-use objc2_ui_kit::UIOpenURLContext;
 use objc2_ui_kit::{
     UIAccessibilityContrast, UIAccessibilityDarkerSystemColorsEnabled,
     UIAccessibilityDarkerSystemColorsStatusDidChangeNotification,
@@ -65,6 +64,7 @@ use objc2_ui_kit::{
     UITraitEnvironment, UIUserActivityRestoring, UIUserInterfaceStyle, UIViewController, UIWindow,
     UIWindowScene, UIWindowSceneDelegate,
 };
+use objc2_ui_kit::{UIApplicationShortcutItem, UIOpenURLContext};
 
 use self::view::VisoView;
 use super::drive::Drive;
@@ -386,6 +386,40 @@ fn open_contexts(contexts: &NSSet<UIOpenURLContext>) {
     }
 }
 
+/// Queue the pick of the quick action `item`, whose type is the shortcut's
+/// id: one the app set, or one its `Info.plist` declares.
+fn pick_shortcut(item: &UIApplicationShortcutItem) {
+    push(RawEvent::AppShortcut {
+        id: item.r#type().to_string(),
+    });
+}
+
+/// `shortcuts` as the home-screen icon's quick actions, in order, in place
+/// of those there. A quick action's icon comes only from the app's asset
+/// catalog or the system's symbols, so a shortcut's own is not shown.
+#[cfg(feature = "app-shortcuts")]
+fn set_shortcut_items(mtm: MainThreadMarker, shortcuts: &[crate::AppShortcut]) {
+    let items: Vec<Retained<UIApplicationShortcutItem>> = shortcuts
+        .iter()
+        .map(|shortcut| {
+            let subtitle = shortcut.subtitle.as_deref().map(NSString::from_str);
+            // SAFETY: no user info, so its element type is moot.
+            unsafe {
+                UIApplicationShortcutItem::initWithType_localizedTitle_localizedSubtitle_icon_userInfo(
+                    <UIApplicationShortcutItem as objc2::AnyThread>::alloc(),
+                    &NSString::from_str(&shortcut.id),
+                    &NSString::from_str(&shortcut.title),
+                    subtitle.as_deref(),
+                    None,
+                    None,
+                )
+            }
+        })
+        .collect();
+    UIApplication::sharedApplication(mtm)
+        .setShortcutItems(Some(&NSArray::from_retained_slice(&items)));
+}
+
 /// Queue the web link `activity` continues, if it browses one: a universal
 /// link to a host the app declares.
 fn open_activity(activity: &NSUserActivity) -> bool {
@@ -704,6 +738,11 @@ impl PlatformApp for IosApp {
     /// the app badge it: the app asks for notification authorization with
     /// the badge option first (a notifications extension does). Without it
     /// the system ignores the count.
+    #[cfg(feature = "app-shortcuts")]
+    fn set_app_shortcuts(&mut self, shortcuts: &[crate::AppShortcut]) {
+        set_shortcut_items(self.mtm, shortcuts);
+    }
+
     fn set_badge(&mut self, badge: Option<&crate::AppBadge>) {
         let count = badge.and_then(crate::AppBadge::count).unwrap_or(0);
         let count = isize::try_from(count).unwrap_or(isize::MAX);
@@ -1029,6 +1068,22 @@ define_class!(
             true
         }
 
+        /// A quick action picked, for an app without scenes: on a cold
+        /// start too, once the launch is through.
+        #[unsafe(method(application:performActionForShortcutItem:completionHandler:))]
+        fn perform_shortcut(
+            &self,
+            _app: &UIApplication,
+            item: &UIApplicationShortcutItem,
+            done: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
+        ) {
+            guarded(|| {
+                pick_shortcut(item);
+                drive();
+            });
+            done.call((objc2::runtime::Bool::YES,));
+        }
+
         /// A universal link, for an app without scenes.
         #[unsafe(method(application:continueUserActivity:restorationHandler:))]
         fn continue_activity(
@@ -1090,6 +1145,10 @@ define_class!(
                 for activity in activities.iter().flat_map(|set| set.iter()) {
                     open_activity(&activity);
                 }
+                // A quick action that started the app comes here alone.
+                if let Some(item) = options.shortcutItem() {
+                    pick_shortcut(&item);
+                }
                 drive();
             });
         }
@@ -1131,5 +1190,20 @@ define_class!(
         }
     }
 
-    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
+    unsafe impl UIWindowSceneDelegate for SceneDelegate {
+        /// A quick action picked while the scene is connected.
+        #[unsafe(method(windowScene:performActionForShortcutItem:completionHandler:))]
+        fn perform_shortcut(
+            &self,
+            _scene: &UIWindowScene,
+            item: &UIApplicationShortcutItem,
+            done: &block2::DynBlock<dyn Fn(objc2::runtime::Bool)>,
+        ) {
+            guarded(|| {
+                pick_shortcut(item);
+                drive();
+            });
+            done.call((objc2::runtime::Bool::YES,));
+        }
+    }
 );

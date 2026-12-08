@@ -38,11 +38,22 @@
 //!
 //! A badge is a count or a short label: `shell::set_badge(Some(AppBadge::Count(3)))`
 //! shows it, `None` clears it.
+//!
+//! With the `app-shortcuts` feature, `shell::set_app_shortcuts` offers
+//! actions beside the app's icon, whose picks reach
+//! `Application::on_app_shortcut`:
+//!
+//! ```ignore
+//! shell::set_app_shortcuts(vec![
+//!     AppShortcut::new("compose", "New message"),
+//!     AppShortcut::new("inbox", "Inbox").subtitle("3 unread"),
+//! ]);
+//! ```
 
 use std::cell::RefCell;
 
 use viso_platform::LoopWaker;
-pub use viso_platform::{AppBadge, IconImage, Tray, TrayEvent};
+pub use viso_platform::{AppBadge, AppShortcut, IconImage, Tray, TrayEvent};
 pub use viso_render::asset::AssetError;
 use viso_runtime::RuntimeCx;
 use viso_ui::{Asset, AssetSource};
@@ -55,8 +66,11 @@ struct Asked {
     tray: Option<Option<Tray>>,
     /// A badge to show or clear, or no change.
     badge: Option<Option<AppBadge>>,
+    /// The shortcuts to offer, or no change.
+    shortcuts: Option<Vec<AppShortcut>>,
     tray_supported: bool,
     badge_supported: bool,
+    shortcuts_supported: bool,
     waker: Option<LoopWaker>,
 }
 
@@ -100,6 +114,48 @@ pub fn set_badge(badge: Option<AppBadge>) {
             waker.wake();
         }
     });
+}
+
+/// Offers `shortcuts` beside the app's icon, in order, in place of those
+/// offered; an empty list offers none. A pick reaches
+/// `Application::on_app_shortcut` with the shortcut's id, starting the app
+/// when it is not running. A shortcut whose id is not one
+/// ([`AppShortcut::is_id`]) is left out.
+///
+/// - macOS: the Dock icon's menu, above the system's items; the icons show.
+/// - Windows: the taskbar button's and Start menu's jump list, under
+///   "Tasks"; the subtitle is the tooltip. An app with document types gets
+///   their "Recent" category too.
+/// - iOS: the home-screen icon's quick actions (the system shows four);
+///   the subtitle shows, the icons do not.
+/// - Android: the launcher icon's shortcuts (Android 7.1+; launchers show
+///   four or five); the subtitle is the long label.
+/// - Linux: none ([`app_shortcuts_supported`] is false); the desktop
+///   entry's actions, from `[[package.shortcuts]]` in `Viso.toml`, reach
+///   `on_app_shortcut` instead. Web: none.
+///
+/// The system keeps them between launches; set them as the app starts.
+#[cfg(feature = "app-shortcuts")]
+pub fn set_app_shortcuts(shortcuts: Vec<AppShortcut>) {
+    ASKED.with(|asked| {
+        let mut asked = asked.borrow_mut();
+        asked.shortcuts = Some(
+            shortcuts
+                .into_iter()
+                .filter(|s| AppShortcut::is_id(&s.id))
+                .collect(),
+        );
+        if let Some(waker) = &asked.waker {
+            waker.wake();
+        }
+    });
+}
+
+/// Whether the platform offers the shortcuts [`set_app_shortcuts`] sets:
+/// on macOS, Windows, iOS and Android, yes; on Linux and the web, no.
+#[cfg(feature = "app-shortcuts")]
+pub fn app_shortcuts_supported() -> bool {
+    ASKED.with(|asked| asked.borrow().shortcuts_supported)
 }
 
 /// Whether the platform shows a badge on the app's icon: on the desktop and
@@ -147,6 +203,7 @@ pub fn icon(asset: &Asset) -> Result<IconImage, AssetError> {
 pub(crate) struct Shown {
     pub(crate) tray: Option<Tray>,
     pub(crate) badge: Option<AppBadge>,
+    pub(crate) shortcuts: Vec<AppShortcut>,
 }
 
 /// Starts a session on this thread: forgets what an earlier one asked.
@@ -169,15 +226,20 @@ pub(crate) fn launch(cx: &RuntimeCx<'_>) {
         let mut asked = asked.borrow_mut();
         asked.tray_supported = caps.tray;
         asked.badge_supported = caps.badge;
+        asked.shortcuts_supported = caps.app_shortcuts;
         asked.waker = Some(waker);
     });
 }
 
 /// Hands what the app asked down to the platform, recording it in `shown`.
 pub(crate) fn apply(cx: &mut RuntimeCx<'_>, shown: &mut Shown) {
-    let (tray, badge) = ASKED.with(|asked| {
+    let (tray, badge, shortcuts) = ASKED.with(|asked| {
         let mut asked = asked.borrow_mut();
-        (asked.tray.take(), asked.badge.take())
+        (
+            asked.tray.take(),
+            asked.badge.take(),
+            asked.shortcuts.take(),
+        )
     });
     if let Some(tray) = tray
         && tray != shown.tray
@@ -191,5 +253,11 @@ pub(crate) fn apply(cx: &mut RuntimeCx<'_>, shown: &mut Shown) {
     {
         cx.set_badge(badge.as_ref());
         shown.badge = badge;
+    }
+    if let Some(shortcuts) = shortcuts
+        && shortcuts != shown.shortcuts
+    {
+        cx.set_app_shortcuts(&shortcuts);
+        shown.shortcuts = shortcuts;
     }
 }

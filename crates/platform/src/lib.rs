@@ -127,7 +127,7 @@ pub use gamepad::{
 pub use handler::AppHandler;
 pub use launch::{launch_var, run_ended};
 pub use menu::{Accel, Menu, MenuCommandId, SystemAction};
-pub use shell::{AppBadge, IconImage, Tray, TrayEvent};
+pub use shell::{AppBadge, AppShortcut, IconImage, Tray, TrayEvent};
 pub use time::{FrameTiming, Instant};
 pub use wake::LoopWaker;
 // The native window handle lives in the `viso-handle` leaf crate so `viso-gpu`
@@ -192,6 +192,17 @@ pub trait PlatformApp {
     /// no-op where [`PlatformCaps::badge`] is false.
     fn set_badge(&mut self, badge: Option<&AppBadge>) {
         let _ = badge;
+    }
+
+    /// Offer `shortcuts` beside the app's icon, in order, in place of those
+    /// offered: the Dock icon's menu (macOS), the taskbar button's jump list
+    /// (Windows), the home-screen icon's quick actions (iOS, Android). An
+    /// empty list offers none. Picks arrive as [`RawEvent::AppShortcut`],
+    /// launching the app when it is not running. Cold path: called when the
+    /// app changes them. A no-op where [`PlatformCaps::app_shortcuts`] is
+    /// false.
+    fn set_app_shortcuts(&mut self, shortcuts: &[AppShortcut]) {
+        let _ = shortcuts;
     }
 
     /// Declare which regions of `window`'s self-drawn caption are draggable, in

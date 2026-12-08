@@ -9,7 +9,7 @@ use viso_image::snapshot::Image;
 use viso_package::android::{self, MIN_API};
 use viso_package::apple::{self, MIN_IOS};
 use viso_package::windows::msix;
-use viso_package::{Access, Document, Links, Orientations};
+use viso_package::{Access, Document, Links, Orientations, Shortcut};
 use viso_project::{ConfigCode, ConfigDiagnostic, DocumentRole, Orientation, Permission, Project};
 
 use super::fragments::Fragments;
@@ -211,6 +211,21 @@ impl Metadata {
             w.end_object();
         }
         w.end_array();
+        w.name("shortcuts");
+        w.begin_array();
+        for shortcut in &self.links.shortcuts {
+            w.begin_object();
+            w.name("id");
+            w.string(&shortcut.id);
+            w.name("title");
+            w.string(&shortcut.title);
+            if let Some(subtitle) = &shortcut.subtitle {
+                w.name("subtitle");
+                w.string(subtitle);
+            }
+            w.end_object();
+        }
+        w.end_array();
         w.end_object();
     }
 }
@@ -292,6 +307,15 @@ fn links(project: &Project) -> Links {
                 owned: doc.owned,
             })
             .collect(),
+        shortcuts: package
+            .shortcuts
+            .iter()
+            .map(|shortcut| Shortcut {
+                id: shortcut.id.value.clone(),
+                title: shortcut.title.value.clone(),
+                subtitle: shortcut.subtitle.as_ref().map(|s| s.value.clone()),
+            })
+            .collect(),
     }
 }
 
@@ -304,10 +328,15 @@ pub const SCHEMES_ENV: &str = "VISO_URL_SCHEMES";
 /// program as an argument.
 pub const DOCUMENTS_ENV: &str = "VISO_DOCUMENTS";
 
-/// Names the URL schemes and the document extensions `project` declares to
-/// its build, in [`SCHEMES_ENV`] and [`DOCUMENTS_ENV`]: the app takes such
-/// a URL or file from its arguments, and an unpackaged Windows app registers
-/// itself for them.
+/// The variable a build names the ids of the app's declared shortcuts in,
+/// comma-separated: a start for one carries its id as an argument.
+pub const SHORTCUTS_ENV: &str = "VISO_APP_SHORTCUTS";
+
+/// Names the URL schemes, the document extensions and the shortcuts
+/// `project` declares to its build, in [`SCHEMES_ENV`], [`DOCUMENTS_ENV`]
+/// and [`SHORTCUTS_ENV`]: the app takes such a URL, file or shortcut from
+/// its arguments, and an unpackaged Windows app registers itself for the
+/// first two.
 pub fn add_schemes(plan: &mut crate::build::RustPlan, project: &Project) {
     let links = links(project);
     if !links.schemes.is_empty() {
@@ -323,6 +352,11 @@ pub fn add_schemes(plan: &mut crate::build::RustPlan, project: &Project) {
     if !extensions.is_empty() {
         plan.env
             .push((DOCUMENTS_ENV.to_owned(), extensions.join(",").into()));
+    }
+    let shortcuts: Vec<&str> = links.shortcuts.iter().map(|s| s.id.as_str()).collect();
+    if !shortcuts.is_empty() {
+        plan.env
+            .push((SHORTCUTS_ENV.to_owned(), shortcuts.join(",").into()));
     }
 }
 
@@ -751,9 +785,13 @@ mod tests {
              build = 7\norientation = \"landscape\"\n\n[package.icons]\nsource = \"icon.png\"\n\n\
              [package.permissions]\ncamera = \"Scans\"\n\n\
              [package.links]\nschemes = [\"notes\"]\nhosts = [\"notes.example.com\"]\n\n\
-             [[package.documents]]\nname = \"Note\"\nextensions = [\"note\"]\nowned = true\n",
+             [[package.documents]]\nname = \"Note\"\nextensions = [\"note\"]\nowned = true\n\n\
+             [[package.shortcuts]]\nid = \"compose\"\ntitle = \"New Note\"\n\n\
+             [[package.shortcuts]]\nid = \"today\"\ntitle = \"Today\"\nsubtitle = \"Due now\"\n",
         );
         let declared = declared(&p);
+        assert_eq!(declared.links.shortcuts.len(), 2);
+        assert_eq!(declared.links.shortcuts[1].subtitle.as_deref(), Some("Due now"));
         assert_eq!(declared.links.documents.len(), 1);
         assert!(declared.links.documents[0].editor && declared.links.documents[0].owned);
         assert_eq!(declared.access(), [Access::Camera]);
@@ -783,6 +821,24 @@ mod tests {
         assert!(json.as_str().contains(
             r#""documents":[{"name":"Note","extensions":["note"],"mime":["application/x-note"],"role":"editor","owned":true}]"#
         ));
+        assert!(json.as_str().contains(
+            r#""shortcuts":[{"id":"compose","title":"New Note"},{"id":"today","title":"Today","subtitle":"Due now"}]"#
+        ));
+        let mut plan = crate::build::RustPlan::default();
+        add_schemes(&mut plan, &p);
+        let env: Vec<_> = plan
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(
+            env,
+            [
+                (SCHEMES_ENV, "notes".to_owned()),
+                (DOCUMENTS_ENV, "note".to_owned()),
+                (SHORTCUTS_ENV, "compose,today".to_owned())
+            ]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

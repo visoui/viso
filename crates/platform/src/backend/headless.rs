@@ -78,6 +78,8 @@ pub struct HeadlessApp {
     tray: Option<crate::Tray>,
     /// The badge shown, as last set.
     badge: Option<crate::AppBadge>,
+    /// The shortcuts offered, as last set.
+    app_shortcuts: Vec<crate::AppShortcut>,
     /// Whether [`PlatformApp::run`] has launched the app: a later run
     /// resumes it with what was fed since, without launching it again.
     launched: bool,
@@ -147,6 +149,7 @@ impl HeadlessApp {
             gamepads: None,
             tray: None,
             badge: None,
+            app_shortcuts: Vec::new(),
             launched: false,
         }
     }
@@ -231,6 +234,11 @@ impl HeadlessApp {
     /// The badge shown, as the app last set it.
     pub fn badge(&self) -> Option<&crate::AppBadge> {
         self.badge.as_ref()
+    }
+
+    /// The shortcuts offered, as the app last set them.
+    pub fn app_shortcuts(&self) -> &[crate::AppShortcut] {
+        &self.app_shortcuts
     }
 
     /// The drags the app carried out of its windows, in order.
@@ -499,6 +507,10 @@ impl PlatformApp for HeadlessApp {
 
     fn set_badge(&mut self, badge: Option<&crate::AppBadge>) {
         self.badge = badge.cloned();
+    }
+
+    fn set_app_shortcuts(&mut self, shortcuts: &[crate::AppShortcut]) {
+        self.app_shortcuts = shortcuts.to_vec();
     }
 
     fn close_window(&mut self, id: WindowId) {

@@ -201,6 +201,8 @@ pub(super) enum Msg {
     /// The activity was started, or started again, to open these files:
     /// copies in the app's cache.
     OpenFiles(Vec<std::path::PathBuf>),
+    /// The activity was started, or started again, for this shortcut.
+    Shortcut(String),
     /// The system recreated the activity: a new host view.
     Recreated,
     Destroy,
@@ -861,6 +863,7 @@ fn apply(msg: Msg) {
         }
         Msg::OpenUrl(url) => open(RawEvent::OpenUrl { url }),
         Msg::OpenFiles(paths) => open(RawEvent::OpenFiles { paths }),
+        Msg::Shortcut(id) => open(RawEvent::AppShortcut { id }),
         Msg::Touch(touch) => apply_touch(&touch),
         Msg::Motion([dx, dy]) => LOOP.with(|l| {
             if l.window_open.get() {
@@ -1381,6 +1384,11 @@ impl PlatformApp for AndroidApp {
         drop(LOOP.with(|l| l.access.borrow_mut().take()));
         jni::finish();
         push(RawEvent::WindowClosed { window });
+    }
+
+    #[cfg(feature = "app-shortcuts")]
+    fn set_app_shortcuts(&mut self, shortcuts: &[crate::AppShortcut]) {
+        jni::set_shortcuts(shortcuts);
     }
 
     fn set_clipboard(&mut self, data: crate::ClipboardData) {

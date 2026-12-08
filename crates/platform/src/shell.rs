@@ -1,6 +1,6 @@
 //! The app's presence in the desktop shell beyond its windows: an icon in
-//! the system tray or menu bar with a menu, and a badge on its icon in the
-//! dock or taskbar.
+//! the system tray or menu bar with a menu, a badge on its icon in the
+//! dock or taskbar, and the shortcuts offered beside that icon.
 //!
 //! A cold path: the app hands a whole value down when it changes, and
 //! the backend compares it with what it shows to skip work it need not
@@ -199,6 +199,56 @@ impl AppBadge {
             AppBadge::Label(text) if text.trim().is_empty() => None,
             AppBadge::Label(text) => Some(text.trim().to_owned()),
         }
+    }
+}
+
+/// One of the app's shortcuts: an action the system offers beside the
+/// app's icon, which starts the app when it is not running. Picking it
+/// delivers [`RawEvent::AppShortcut`](crate::RawEvent::AppShortcut) with
+/// its [`id`](Self::id).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppShortcut {
+    /// What the app hears when the shortcut is picked:
+    /// [`is_id`](Self::is_id).
+    pub id: String,
+    /// What the shortcut is called.
+    pub title: String,
+    /// A second line, where the platform shows one: under the title on iOS,
+    /// as its tooltip on Windows, as the longer label on Android.
+    pub subtitle: Option<String>,
+    /// A picture beside the title, where the platform takes one (macOS,
+    /// Android).
+    pub icon: Option<IconImage>,
+}
+
+impl AppShortcut {
+    /// The shortcut `id` called `title`, with no subtitle and no icon.
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> AppShortcut {
+        AppShortcut {
+            id: id.into(),
+            title: title.into(),
+            subtitle: None,
+            icon: None,
+        }
+    }
+
+    /// The shortcut with `subtitle` as its second line.
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> AppShortcut {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// The shortcut with `icon` beside its title.
+    pub fn icon(mut self, icon: IconImage) -> AppShortcut {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Whether `id` names a shortcut: 1 to 64 ASCII letters, digits and
+    /// `-`, which a command line and a desktop entry's action carry as
+    /// they are.
+    pub fn is_id(id: &str) -> bool {
+        (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }
 }
 

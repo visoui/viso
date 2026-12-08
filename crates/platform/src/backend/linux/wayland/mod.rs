@@ -289,6 +289,9 @@ impl PlatformApp for WaylandApp {
             context_menu: false,
             menus: false,
             pointer_lock: globals.constraints.is_some() && globals.relative.is_some(),
+            // A desktop entry's actions are the app's shortcuts, written
+            // when it is packaged.
+            app_shortcuts: false,
             ..crate::PlatformCaps::DESKTOP
         }
     }

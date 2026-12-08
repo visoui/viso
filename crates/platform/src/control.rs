@@ -595,6 +595,10 @@ pub struct PlatformCaps {
     /// A badge on the app's icon
     /// ([`PlatformApp::set_badge`](crate::PlatformApp::set_badge)).
     pub badge: bool,
+    /// Shortcuts the app offers beside its icon
+    /// ([`PlatformApp::set_app_shortcuts`](crate::PlatformApp::set_app_shortcuts)),
+    /// in a build with the `app-shortcuts` feature.
+    pub app_shortcuts: bool,
 }
 
 impl PlatformCaps {
@@ -613,6 +617,7 @@ impl PlatformCaps {
         pointer_lock: true,
         tray: true,
         badge: true,
+        app_shortcuts: cfg!(feature = "app-shortcuts"),
     };
     /// A phone or tablet backend: one window, the system's clipboard and IME.
     pub const MOBILE: PlatformCaps = PlatformCaps {
@@ -629,6 +634,7 @@ impl PlatformCaps {
         pointer_lock: false,
         tray: false,
         badge: false,
+        app_shortcuts: cfg!(feature = "app-shortcuts"),
     };
     /// A display driven with no display server (KMS): one window, nothing
     /// from a desktop and no accessibility bridge.
@@ -646,5 +652,6 @@ impl PlatformCaps {
         pointer_lock: true,
         tray: false,
         badge: false,
+        app_shortcuts: false,
     };
 }
