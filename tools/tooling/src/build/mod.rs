@@ -908,7 +908,7 @@ fn exchange(_: &Path, _: &Path) -> io::Result<()> {
 
 /// Copies the tree at `from` to `to`, which does not exist: each file
 /// cloned where the filesystem can, links recreated as links.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;

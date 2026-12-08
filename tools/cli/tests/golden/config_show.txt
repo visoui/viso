@@ -2,6 +2,7 @@ profile                             dev          default
 opt_level                           0            default
 source_maps                         true         default
 strip                               false        default
+symbols                             false        default
 dev_runtime                         present      default
 package.name                        demo         Viso.toml:2:8
 package.bundle_id                   (unset)      default
@@ -33,6 +34,7 @@ package.windows.publisher           (unset)      default
 profile.dev.opt_level               0            default
 profile.dev.source_maps             true         default
 profile.dev.strip                   false        default
+profile.dev.symbols                 false        default
 profile.dev.web.optimize            none         default
 profile.dev.web.strip               false        default
 profile.dev.web.source_maps         true         default
@@ -45,6 +47,7 @@ profile.dev.web.font_prefetch       true         default
 profile.release.opt_level           3            default
 profile.release.source_maps         true         Viso.toml [profile.release]:6:15
 profile.release.strip               false        default
+profile.release.symbols             true         default
 profile.release.web.optimize        speed        default
 profile.release.web.strip           false        default
 profile.release.web.source_maps     true         Viso.toml [profile.release]:6:15
@@ -57,6 +60,7 @@ profile.release.web.font_prefetch   true         default
 profile.shipping.opt_level          s            default
 profile.shipping.source_maps        false        default
 profile.shipping.strip              true         default
+profile.shipping.symbols            true         default
 profile.shipping.web.optimize       size         default
 profile.shipping.web.strip          true         default
 profile.shipping.web.source_maps    false        default

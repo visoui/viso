@@ -19,11 +19,12 @@ use crate::args::{PackageArgs, PackageTarget, SigningPolicy};
 use crate::build as service;
 use crate::context::{Context, failure_code, in_its_file};
 use crate::delivery::signing::{self, Machine};
+use crate::delivery::symbols::{Splitter, Symbols};
 use crate::delivery::update::{self, SIGNING_KEY_ENV, UpdateKey};
 use crate::delivery::{Plan, Platform, Policy, metadata};
 use crate::error::{
-    CLI_USAGE, ENV_BUILD_WRITE, PACKAGE_SIGNING, PACKAGE_UNSIGNED, PACKAGE_UPDATE_KEY,
-    PACKAGE_UPDATE_UNSIGNED, SUCCESS,
+    CLI_USAGE, ENV_BUILD_WRITE, PACKAGE_SIGNING, PACKAGE_SYMBOLS, PACKAGE_UNSIGNED,
+    PACKAGE_UPDATE_KEY, PACKAGE_UPDATE_UNSIGNED, SUCCESS,
 };
 use crate::output::sayln;
 use crate::output::{Artifact, Output, human};
@@ -101,6 +102,31 @@ pub fn run(ctx: &Context<'_>, args: &PackageArgs, out: &mut Output) -> u8 {
         .clone()
         .filter(|_| update::updates(platform));
     let mut plan = Plan::new(target, platform, metadata, signing, abis);
+    let settings = &loaded.resolved.config.settings;
+    if settings.symbols.value {
+        let triple = (platform == Platform::Windows)
+            .then(service::host_triple)
+            .flatten();
+        match Splitter::find(platform, triple.as_deref()) {
+            Ok(Some(splitter)) => {
+                plan = plan.with_symbols(Symbols {
+                    splitter,
+                    strip: settings.strip.value,
+                });
+            }
+            Ok(None) => {}
+            Err(why) => out.warning(
+                PACKAGE_SYMBOLS,
+                &format!("{why}, so the package keeps no debug symbols"),
+                &[
+                    "install binutils or LLVM, or `rustup component add llvm-tools`".to_owned(),
+                    format!(
+                        "or set `symbols = false` in `[profile.{profile}]` to package without them"
+                    ),
+                ],
+            ),
+        }
+    }
     if let Some(feed) = feed {
         match UpdateKey::from_env() {
             Err(why) => {
@@ -185,7 +211,7 @@ pub fn run(ctx: &Context<'_>, args: &PackageArgs, out: &mut Output) -> u8 {
             plan.signing.signer.summary()
         );
     }
-    let directories = ["app-bundle", "site"];
+    let directories = ["app-bundle", "site", "symbols"];
     let paths: Vec<String> = written
         .iter()
         .map(|artifact| relative_name(&root, &artifact.path, directories.contains(&artifact.kind)))

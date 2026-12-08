@@ -382,6 +382,8 @@ pub struct ProfileConfig {
     pub source_maps: Option<Spanned<bool>>,
     /// Symbol-stripping override.
     pub strip: Option<Spanned<bool>>,
+    /// Whether a package keeps the program's debug symbols beside it.
+    pub symbols: Option<Spanned<bool>>,
     /// `[profile.X.web]`.
     pub web: WebProfileConfig,
 }
@@ -2411,7 +2413,7 @@ impl<'a> Reader<'a> {
         let label = format!("profile.{profile}");
         self.deny_unknown_except(
             t,
-            &["opt_level", "source_maps", "strip", "web"],
+            &["opt_level", "source_maps", "strip", "symbols", "web"],
             HOT_RELOAD_SYNONYMS,
             &label,
         );
@@ -2481,6 +2483,7 @@ impl<'a> Reader<'a> {
             opt_level: self.opt_level(t, "opt_level", &label),
             source_maps: self.boolean(t, "source_maps", &label),
             strip: self.boolean(t, "strip", &label),
+            symbols: self.boolean(t, "symbols", &label),
             web,
         }
     }

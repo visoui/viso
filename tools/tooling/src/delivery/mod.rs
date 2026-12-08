@@ -12,12 +12,14 @@
 //!   keychain or the environment.
 //! - [`package`]: the built executables wrapped as the platform ships
 //!   them.
+//! - [`symbols`]: the program's debug symbols, kept beside the package.
 
 pub mod fragments;
 pub mod icon;
 pub mod metadata;
 pub mod package;
 pub mod signing;
+pub mod symbols;
 pub mod update;
 
 use std::path::Path;
@@ -92,11 +94,11 @@ impl Platform {
     }
 }
 
-/// A package to make: what goes in, how it is signed, what comes out.
 /// Where a package keeps the files its link hosts serve under
 /// `/.well-known/`.
 const WELL_KNOWN: &str = "well-known";
 
+/// A package to make: what goes in, how it is signed, what comes out.
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub target: Target,
@@ -111,6 +113,9 @@ pub struct Plan {
     /// The key a desktop package's update entry is signed with, when the
     /// project has an update feed: see [`Plan::with_update`].
     pub update: Option<update::UpdateKey>,
+    /// How it keeps the program's debug symbols: see
+    /// [`Plan::with_symbols`].
+    pub symbols: Option<symbols::Symbols>,
 }
 
 impl Plan {
@@ -181,7 +186,16 @@ impl Plan {
             abis,
             outputs,
             update: None,
+            symbols: None,
         }
+    }
+
+    /// This, keeping the program's debug symbols beside the package as
+    /// `symbols` says.
+    pub fn with_symbols(mut self, symbols: symbols::Symbols) -> Plan {
+        self.outputs.push(("symbols", symbols::DIR.to_owned()));
+        self.symbols = Some(symbols);
+        self
     }
 
     /// This, writing the package's signed update entry beside it with
@@ -225,6 +239,9 @@ impl Plan {
             steps.push("render the icon at 16 to 256 pixels".to_owned());
         }
         steps.push(compile);
+        if let Some(symbols) = &self.symbols {
+            steps.push(symbols.splitter.step());
+        }
         let icon = self.metadata.icon.is_some();
         let signed = self.signing.signer != Signer::None;
         let sign = self.signing.signer.describe();

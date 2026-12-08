@@ -39,8 +39,8 @@ pub use cache::{
     CacheKind, HeldLock, LOCK_STALE, Layout, LockError, LockGuard, LockHolder, LockKind,
 };
 pub use config::{
-    ENV_OPT_LEVEL, ENV_PROFILE, ENV_SOURCE_MAPS, ENV_STRIP, ENV_VARS, Env, Origin, Overrides,
-    ProfileSettings, Resolved, ResolvedConfig, Sourced, WebSettings, resolve,
+    ENV_OPT_LEVEL, ENV_PROFILE, ENV_SOURCE_MAPS, ENV_STRIP, ENV_SYMBOLS, ENV_VARS, Env, Origin,
+    Overrides, ProfileSettings, Resolved, ResolvedConfig, Sourced, WebSettings, resolve,
 };
 pub use device::{DeviceProfile, DeviceStore, Platform, Preset, Selection};
 pub use diag::{ConfigCode, ConfigDiagnostic, Severity, Span};

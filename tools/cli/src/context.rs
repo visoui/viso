@@ -156,7 +156,8 @@ impl<'a> Context<'a> {
         out.verbose(|| {
             let s = &config.settings;
             format!(
-                "{target}: profile {} ({}), opt_level {} ({}), source_maps {} ({}), strip {} ({})",
+                "{target}: profile {} ({}), opt_level {} ({}), source_maps {} ({}), strip {} ({}), \
+                 symbols {} ({})",
                 config.profile.value,
                 config.profile.origin,
                 s.opt_level.value,
@@ -165,6 +166,8 @@ impl<'a> Context<'a> {
                 s.source_maps.origin,
                 s.strip.value,
                 s.strip.origin,
+                s.symbols.value,
+                s.symbols.origin,
             )
         });
         let layout = self.layout(&project.root);

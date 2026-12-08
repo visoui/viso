@@ -168,6 +168,7 @@ mod tests {
                 "profile.release.opt_level",
                 "profile.release.source_maps",
                 "profile.release.strip",
+                "profile.release.symbols",
                 "profile.release.web.optimize",
                 "profile.release.web.strip",
                 "profile.release.web.source_maps",

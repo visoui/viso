@@ -1,9 +1,9 @@
 //! Every configuration key of a project, its value and the layer it came from:
 //! what `viso config show` lists and `viso config get` looks up.
 //!
-//! The build keys (`profile`, `opt_level`, `source_maps`, `strip`) resolve
-//! through every layer; `profile.<name>.<key>` is what a build with that profile
-//! would get, `profile.<name>.web.<key>` what a browser build with it would; every other key is the manifest's value or the framework's
+//! The build keys (`profile`, `opt_level`, `source_maps`, `strip`,
+//! `symbols`) resolve through every layer; `profile.<name>.<key>` is what a
+//! build with that profile would get, `profile.<name>.web.<key>` what a browser build with it would; every other key is the manifest's value or the framework's
 //! default. A key with no default and no value is [`Value::Unset`], listed all
 //! the same, so the list is the whole schema.
 
@@ -101,6 +101,7 @@ pub const KEYS: &[&str] = &[
     "opt_level",
     "source_maps",
     "strip",
+    "symbols",
     "dev_runtime",
     "package.name",
     "package.bundle_id",
@@ -132,6 +133,7 @@ pub const KEYS: &[&str] = &[
     "profile.dev.opt_level",
     "profile.dev.source_maps",
     "profile.dev.strip",
+    "profile.dev.symbols",
     "profile.dev.web.optimize",
     "profile.dev.web.strip",
     "profile.dev.web.source_maps",
@@ -144,6 +146,7 @@ pub const KEYS: &[&str] = &[
     "profile.release.opt_level",
     "profile.release.source_maps",
     "profile.release.strip",
+    "profile.release.symbols",
     "profile.release.web.optimize",
     "profile.release.web.strip",
     "profile.release.web.source_maps",
@@ -156,6 +159,7 @@ pub const KEYS: &[&str] = &[
     "profile.shipping.opt_level",
     "profile.shipping.source_maps",
     "profile.shipping.strip",
+    "profile.shipping.symbols",
     "profile.shipping.web.optimize",
     "profile.shipping.web.strip",
     "profile.shipping.web.source_maps",
@@ -234,6 +238,11 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
         "strip",
         Value::Bool(active.strip.value),
         active.strip.origin,
+    );
+    push(
+        "symbols",
+        Value::Bool(active.symbols.value),
+        active.symbols.origin,
     );
     // Derived from the profile: no layer can name it.
     push(
@@ -378,6 +387,11 @@ pub fn settings(project: &Project, config: &ResolvedConfig, env: &Env) -> Vec<En
             keys[2],
             Value::Bool(settings.strip.value),
             settings.strip.origin,
+        );
+        push(
+            keys[12],
+            Value::Bool(settings.symbols.value),
+            settings.symbols.origin,
         );
         let web = &settings.web;
         push(
@@ -648,7 +662,7 @@ pub fn setting(project: &Project, config: &ResolvedConfig, env: &Env, key: &str)
 }
 
 /// The keys of each profile's table, in [`Profile::ALL`] order.
-const PROFILE_KEYS: [[&str; 12]; 3] = [
+const PROFILE_KEYS: [[&str; 13]; 3] = [
     [
         "profile.dev.opt_level",
         "profile.dev.source_maps",
@@ -662,6 +676,7 @@ const PROFILE_KEYS: [[&str; 12]; 3] = [
         "profile.dev.web.threads",
         "profile.dev.web.fonts",
         "profile.dev.web.font_prefetch",
+        "profile.dev.symbols",
     ],
     [
         "profile.release.opt_level",
@@ -676,6 +691,7 @@ const PROFILE_KEYS: [[&str; 12]; 3] = [
         "profile.release.web.threads",
         "profile.release.web.fonts",
         "profile.release.web.font_prefetch",
+        "profile.release.symbols",
     ],
     [
         "profile.shipping.opt_level",
@@ -690,6 +706,7 @@ const PROFILE_KEYS: [[&str; 12]; 3] = [
         "profile.shipping.web.threads",
         "profile.shipping.web.fonts",
         "profile.shipping.web.font_prefetch",
+        "profile.shipping.symbols",
     ],
 ];
 

@@ -374,6 +374,13 @@ pub(super) fn stage_loaded(
             Err(why) => return Err(out.failure(PACKAGE_ARCHIVE, &why, &[])),
         }
     }
+    if let Some(delivery) = &delivery
+        && let Some(symbols) = &delivery.symbols
+    {
+        let args = symbols.splitter.rustc_args(delivery.platform);
+        plan.rustc_args
+            .extend(args.iter().map(|&arg| arg.to_owned()));
+    }
     let packaging = delivery.is_some();
     // What the packages the app links declare for its platform is read, and
     // checked, before anything is compiled.
@@ -443,7 +450,12 @@ pub(super) fn stage_loaded(
             cargo_args: ctx.cargo_args(),
             build_args: ctx.cargo_build_args(),
             profile,
-            profile_args: cargo::profile_args(profile, &config.settings, target),
+            profile_args: cargo::package_profile_args(
+                profile,
+                &config.settings,
+                target,
+                delivery.as_ref().and_then(|plan| plan.symbols.as_ref()),
+            ),
             features,
             no_default_features: plan.no_default_features,
             target: plan.target,

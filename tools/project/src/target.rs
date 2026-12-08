@@ -431,6 +431,12 @@ impl Profile {
         matches!(self, Profile::Shipping)
     }
 
+    /// Whether a package of the profile keeps the program's debug symbols
+    /// beside it by default.
+    pub const fn default_symbols(self) -> bool {
+        !matches!(self, Profile::Dev)
+    }
+
     /// Whether the profile emits source maps by default.
     pub const fn default_source_maps(self) -> bool {
         matches!(self, Profile::Dev)

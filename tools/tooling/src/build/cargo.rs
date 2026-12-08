@@ -13,7 +13,6 @@ use std::io::{BufRead, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::process::ProcessTree;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -24,6 +23,9 @@ use viso_project::{
     Layout, LockError, LockGuard, LockKind, OptLevel, Origin, Profile, ProfileSettings, Sourced,
     Target,
 };
+
+use crate::delivery::symbols::Symbols;
+use crate::process::ProcessTree;
 
 /// How long a build waits on its child between checks that it ended, when
 /// Cargo's output has not closed to say so.
@@ -187,6 +189,18 @@ impl std::fmt::Debug for BuildCommand {
 /// headless build still optimizes the crates that draw its frames in
 /// software ([`RASTER`]), which would otherwise take most of a second each.
 pub fn profile_args(profile: Profile, settings: &ProfileSettings, target: Target) -> Vec<String> {
+    package_profile_args(profile, settings, target, None)
+}
+
+/// [`profile_args`] of a package build that keeps the program's debug
+/// symbols as `symbols` says: its debug information and stripping are
+/// the splitter's ([`Splitter::cargo_config`](crate::delivery::symbols::Splitter::cargo_config)).
+pub fn package_profile_args(
+    profile: Profile,
+    settings: &ProfileSettings,
+    target: Target,
+    symbols: Option<&Symbols>,
+) -> Vec<String> {
     let web = target.is_web();
     let name = profile.as_str();
     let mut args = vec!["--profile".to_owned(), name.to_owned()];
@@ -224,10 +238,16 @@ pub fn profile_args(profile: Profile, settings: &ProfileSettings, target: Target
     } else {
         settings.source_maps
     };
+    let strip = settings.strip;
+    if let Some(symbols) = symbols.filter(|_| !web) {
+        for (key, value) in symbols.splitter.cargo_config(debug.value, strip.value) {
+            config(key, value);
+        }
+        return args;
+    }
     if named(debug) || debug.value == release {
         config("debug", debug.value.to_string());
     }
-    let strip = settings.strip;
     if !web && (named(strip) || strip.value) {
         config("strip", strip.value.to_string());
     }
@@ -910,6 +930,33 @@ mod tests {
                 "--config",
                 "profile.release.debug=false",
             ]
+        );
+    }
+
+    #[test]
+    fn a_package_keeping_symbols_builds_as_its_splitter_says() {
+        use crate::delivery::symbols::Splitter;
+        let plain = "[package]\nname = \"app\"\n";
+        let shipping = settings(Profile::Shipping, plain);
+        let dsym = Symbols {
+            splitter: Splitter::Dsym,
+            strip: true,
+        };
+        assert_eq!(
+            package_profile_args(Profile::Shipping, &shipping, Target::Host, Some(&dsym))[10..],
+            [
+                "--config",
+                "profile.shipping.debug=\"line-tables-only\"",
+                "--config",
+                "profile.shipping.split-debuginfo=\"packed\"",
+                "--config",
+                "profile.shipping.strip=true",
+            ]
+        );
+        // The web keeps its source maps, a setting of their own.
+        assert_eq!(
+            package_profile_args(Profile::Shipping, &shipping, Target::WebGpu, Some(&dsym)),
+            profile_args(Profile::Shipping, &shipping, Target::WebGpu)
         );
     }
 }

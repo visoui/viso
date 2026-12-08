@@ -145,9 +145,17 @@ pub const ENV_OPT_LEVEL: &str = "VISO_OPT_LEVEL";
 pub const ENV_SOURCE_MAPS: &str = "VISO_SOURCE_MAPS";
 /// `VISO_STRIP`.
 pub const ENV_STRIP: &str = "VISO_STRIP";
+/// `VISO_SYMBOLS`.
+pub const ENV_SYMBOLS: &str = "VISO_SYMBOLS";
 
 /// Every variable this crate reads, in resolution order.
-pub const ENV_VARS: &[&str] = &[ENV_PROFILE, ENV_OPT_LEVEL, ENV_SOURCE_MAPS, ENV_STRIP];
+pub const ENV_VARS: &[&str] = &[
+    ENV_PROFILE,
+    ENV_OPT_LEVEL,
+    ENV_SOURCE_MAPS,
+    ENV_STRIP,
+    ENV_SYMBOLS,
+];
 
 impl Env {
     /// An empty environment.
@@ -202,6 +210,10 @@ pub struct ProfileSettings {
     pub source_maps: Sourced<bool>,
     /// Whether symbols are stripped.
     pub strip: Sourced<bool>,
+    /// Whether a package keeps the program's debug symbols beside it: a
+    /// `.dSYM` on Apple systems, a `.pdb` on Windows, the unstripped
+    /// program on Linux and Android.
+    pub symbols: Sourced<bool>,
     /// How a web build is optimized.
     pub web: WebSettings,
 }
@@ -358,6 +370,13 @@ impl ProfileSettings {
             ),
             source_maps,
             strip,
+            symbols: pick(
+                None,
+                env_value(env, ENV_SYMBOLS, parse_bool, errors),
+                from_profile(profile, table.symbols),
+                None,
+                profile.default_symbols(),
+            ),
             web: WebSettings::resolve(manifest, profile, strip, source_maps),
         }
     }
@@ -407,6 +426,7 @@ impl ResolvedConfig {
         hasher.str(self.settings.opt_level.value.as_str());
         hasher.u64(u64::from(self.settings.source_maps.value));
         hasher.u64(u64::from(self.settings.strip.value));
+        hasher.u64(u64::from(self.settings.symbols.value));
         // Only a browser build reads the web settings.
         if self.target.is_web() {
             self.settings.web.hash(&mut hasher);

@@ -354,6 +354,12 @@ codes! {
         fix: "Pass the `update.json` of each platform's package of one release, packaged with the project's signing key.",
         commands: ["viso updater feed --help"],
     }
+    PACKAGE_SYMBOLS = PACKAGE {
+        summary: "The package keeps no debug symbols: no tool splits them off the program.",
+        explanation: "The profile keeps symbols (`symbols`, on for `release` and `shipping`), but on Linux, and for a GNU Windows build, they are split off the program with `objcopy`, and neither `objcopy` nor `llvm-objcopy` is on the path, nor `rust-objcopy` in the Rust toolchain. The package is made as it would be without them, and the frames of a crash report from it go unnamed. The command still succeeds.",
+        fix: "Install binutils or LLVM, or `rustup component add llvm-tools`; or set `symbols = false` in the profile to package without them.",
+        commands: [],
+    }
     EXPORT_HTML_DYNAMIC_REQUIRED = DIAGNOSTICS {
         summary: "`--static` was asked for, but the view changes while it runs.",
         explanation: "A static export has no JavaScript, so nothing in it can change: a binding that reads state or input, a handler, an `if`, `for` or `match`, a control the user moves. The diagnostic points at the first such place in each node.",

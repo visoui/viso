@@ -107,6 +107,8 @@ pub const RUSTC_ARGS: &[&str] = &[
     "-Clink-arg=-Wl,--export-dynamic-symbol=JNI_OnLoad",
     "-Clink-arg=-Wl,-u,JNI_OnLoad",
     "-Clink-arg=-Wl,-z,max-page-size=16384",
+    // What a tombstone names the library by, and its symbols are found by.
+    "-Clink-arg=-Wl,--build-id=sha1",
 ];
 
 /// The variable a release keystore's password is read from.

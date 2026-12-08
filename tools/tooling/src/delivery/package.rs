@@ -58,8 +58,9 @@ fn write(file: &Path, text: &str) -> Result<(), BuildFailure> {
 }
 
 /// Makes `plan`'s package of `built` in `out`, returning each artifact's
-/// kind and path; with the plan's update key, the signed update entry of
-/// the package an installed copy updates from beside it.
+/// kind and path; with the plan's symbols, the program's debug symbols
+/// beside it, and with its update key, the signed update entry of the
+/// package an installed copy updates from.
 pub fn make(
     plan: &Plan,
     built: &Built<'_>,
@@ -67,7 +68,27 @@ pub fn make(
     cancelled: &mpsc::Receiver<()>,
     sink: &Sink,
 ) -> Result<Vec<(&'static str, PathBuf)>, BuildFailure> {
-    let mut artifacts = packaged(plan, built, out, cancelled, sink)?;
+    let mut artifacts = match &plan.symbols {
+        Some(symbols) => {
+            let program = super::symbols::Program {
+                exe: built.exe,
+                abi: plan.abis.first().copied(),
+                more: built.more,
+                bin: built.bin,
+                ndk_bin: built.android.map(|(sdk, _)| sdk.ndk_bin.as_path()),
+            };
+            let kept = super::symbols::keep(symbols, &program, out, &built.dir.join("symbols"))?;
+            let stripped = Built {
+                exe: &kept.exe,
+                more: &kept.more,
+                ..*built
+            };
+            let mut artifacts = packaged(plan, &stripped, out, cancelled, sink)?;
+            artifacts.push(("symbols", out.join(super::symbols::DIR)));
+            artifacts
+        }
+        None => packaged(plan, built, out, cancelled, sink)?,
+    };
     if let (Some(key), Some(name)) = (&plan.update, plan.output("update")) {
         let entry =
             super::update::entry_for(&plan.metadata.version, plan.platform, &artifacts, key)

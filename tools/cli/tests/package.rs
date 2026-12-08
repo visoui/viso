@@ -83,6 +83,36 @@ fn a_dry_run_shows_the_package_and_builds_nothing() {
     assert!(text(&out.stdout).starts_with("Package web-gpu (release)\n"));
 }
 
+/// A package keeps the program's debug symbols beside it unless the
+/// profile says not to; the web's are its source maps.
+#[test]
+fn a_package_keeps_its_symbols_unless_the_profile_says_not_to() {
+    let s = Scratch::new("symbols", APP);
+    let out = viso(&s.0, &["package", "android", "--dry-run", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains(
+            r#""split each library's debug symbols into symbols/native-debug-symbols.zip""#
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(r#"{"kind":"symbols","path":"dist/android/symbols"}"#),
+        "{stdout}"
+    );
+    let web = viso(&s.0, &["package", "web-gpu", "--dry-run", "--json"]);
+    assert!(!text(&web.stdout).contains("symbols"));
+
+    let s = Scratch::new(
+        "no-symbols",
+        &format!("{APP}\n[profile.shipping]\nsymbols = false\n"),
+    );
+    let out = viso(&s.0, &["package", "android", "--dry-run", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains("symbols"));
+}
+
 #[test]
 fn a_package_never_holds_the_dev_runtime() {
     let s = Scratch::new("dev", APP);
