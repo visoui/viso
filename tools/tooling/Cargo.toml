@@ -39,6 +39,10 @@ sha2 = { workspace = true }
 # What an Android SDK archive is checked against: the SHA-1 the Android
 # repository publishes for it.
 sha1 = { workspace = true }
+# The signed update entry beside a desktop package, and the project's
+# update key `viso updater keygen` makes.
+ed25519-dalek = { workspace = true }
+getrandom = { workspace = true }
 brotli = { workspace = true, features = ["std"] }
 flate2 = { workspace = true }
 

@@ -107,6 +107,8 @@ pub struct Package {
     /// `[[package.shortcuts]]`: the actions offered beside the app's icon
     /// before it sets its own.
     pub shortcuts: Vec<Shortcut>,
+    /// `[package.update]`: where the app finds its updates.
+    pub update: UpdateFeed,
     /// `[package.ios]`: delivery configuration, not a build property, so not
     /// under `[target.ios]`.
     pub ios: IosPackage,
@@ -211,6 +213,18 @@ pub struct Links {
     /// iOS universal links and Android app links. A leading `*.` takes every
     /// subdomain.
     pub hosts: Vec<Spanned<String>>,
+}
+
+/// `[package.update]`: the feed a desktop app checks for its updates (the
+/// `viso-updater` plugin) and the key each update in it is signed with.
+/// Both or neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateFeed {
+    /// The feed's URL: `https`, or `http` on the loopback for testing.
+    pub feed: Option<Spanned<String>>,
+    /// The Ed25519 public key the updates verify against, in Base64: what
+    /// `viso updater keygen` prints.
+    pub public_key: Option<Spanned<String>>,
 }
 
 /// `[[package.documents]]`: a kind of file the app opens, from a file
@@ -1620,6 +1634,41 @@ fn url_scheme(scheme: &str) -> Result<(), &'static str> {
     }
 }
 
+/// An update feed's URL: `https://` and a host, or `http://` to the loopback.
+fn update_feed(url: &str) -> Result<(), &'static str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| {
+            url.strip_prefix("http://").filter(|r| {
+                ["localhost", "127.0.0.1", "[::1]"]
+                    .iter()
+                    .any(|h| r.starts_with(h))
+            })
+        })
+        .ok_or("an `https://` URL (`http://` only to localhost)")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() || url.chars().any(char::is_whitespace) {
+        return Err("an `https://` URL with a host");
+    }
+    Ok(())
+}
+
+/// An Ed25519 public key in Base64: 32 bytes, 43 characters and one `=`.
+fn update_key(key: &str) -> Result<(), &'static str> {
+    let body = key.strip_suffix('=').unwrap_or(key);
+    let alphabet = |c: char| c.is_ascii_alphanumeric() || c == '+' || c == '/';
+    // 32 bytes leave 4 bits of the last character, which must be zero.
+    let last_ok = body
+        .chars()
+        .last()
+        .is_some_and(|c| "AEIMQUYcgkosw048".contains(c));
+    if body.len() == 43 && body.chars().all(alphabet) && last_ok {
+        Ok(())
+    } else {
+        Err("a public key from `viso updater keygen`: 32 bytes in Base64")
+    }
+}
+
 /// A host whose `https` links open the app: a lowercase DNS name of two or
 /// more labels, optionally starting with `*.`, with no scheme, port or path.
 fn link_host(host: &str) -> Result<(), &'static str> {
@@ -1883,6 +1932,7 @@ impl<'a> Reader<'a> {
                         "links",
                         "documents",
                         "shortcuts",
+                        "update",
                         "ios",
                         "android",
                         "macos",
@@ -1909,6 +1959,7 @@ impl<'a> Reader<'a> {
                     links: self.links(t),
                     documents: self.documents(t),
                     shortcuts: self.shortcuts(t),
+                    update: self.update(t),
                     ios: match self.table(t, "ios") {
                         Some(ios) => {
                             self.deny_unknown(
@@ -3113,8 +3164,6 @@ impl<'a> Reader<'a> {
         links
     }
 
-    /// Every `[[package.documents]]`, each checked, no extension claimed
-    /// twice; an array of inline tables reads the same.
     /// The tables of `t`'s array `key`, written as `[[…]]` or as an array of
     /// inline tables, each with its span; none, reported, for anything else.
     fn tables<'t>(&mut self, t: &'t dyn TableLike, key: &str, path: &str) -> Vec<Entry<'t>> {
@@ -3141,6 +3190,39 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// `[package.update]`: its feed and key, checked, both or neither.
+    fn update(&mut self, t: &dyn TableLike) -> UpdateFeed {
+        const PATH: &str = "package.update";
+        let Some(table) = self.table(t, "update") else {
+            return UpdateFeed::default();
+        };
+        self.deny_unknown(table, &["feed", "public_key"], PATH);
+        let update = UpdateFeed {
+            feed: self.checked(table, "feed", PATH, update_feed),
+            public_key: self.checked(table, "public_key", PATH, update_key),
+        };
+        let missing = match (&update.feed, &update.public_key) {
+            (Some(feed), None) if table.get("public_key").is_none() => {
+                Some(("public_key", feed.span))
+            }
+            (None, Some(key)) if table.get("feed").is_none() => Some(("feed", key.span)),
+            _ => None,
+        };
+        if let Some((key, span)) = missing {
+            self.diags.push(
+                ConfigDiagnostic::error(
+                    ConfigCode::MissingRequired,
+                    format!("`{PATH}.{key}` is required"),
+                )
+                .at(self.path)
+                .span(span)
+                .note("an update is checked against the feed's key: name both"),
+            );
+        }
+        update
+    }
+
+    /// Every `[[package.shortcuts]]`, each checked, no id named twice.
     fn shortcuts(&mut self, t: &dyn TableLike) -> Vec<Shortcut> {
         const PATH: &str = "package.shortcuts";
         let mut out: Vec<Shortcut> = Vec::new();
@@ -3192,6 +3274,8 @@ impl<'a> Reader<'a> {
         out
     }
 
+    /// Every `[[package.documents]]`, each checked, no extension claimed
+    /// twice; an array of inline tables reads the same.
     fn documents(&mut self, t: &dyn TableLike) -> Vec<DocumentType> {
         const PATH: &str = "package.documents";
         let tables = self.tables(t, "documents", PATH);
@@ -4418,6 +4502,47 @@ publisher = "CN=Example Ltd, O=\"Example, Ltd\", C=US"
         let diags = errors("[package.links]\nscheme = [\"notes\"]\n");
         assert_eq!(diags[0].code, ConfigCode::UnknownKey);
         assert_eq!(diags[0].notes, ["did you mean `schemes`?"]);
+    }
+
+    #[test]
+    fn an_update_feed_names_its_url_and_key() {
+        const KEY: &str = "ZhYD3vE9VTLkf2FR1Iw6jMuY+6NLbT3iSvG6g2T8YuM=";
+        let (m, warnings) = parse(&format!(
+            "[package.update]\nfeed = \"https://example.com/notes/update.json\"\npublic_key = \"{KEY}\"\n"
+        ));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let update = &m.package.update;
+        assert_eq!(
+            update.feed.as_ref().map(|f| f.value.as_str()),
+            Some("https://example.com/notes/update.json")
+        );
+        assert_eq!(
+            update.public_key.as_ref().map(|k| k.value.as_str()),
+            Some(KEY)
+        );
+        assert!(update_feed("http://localhost:8080/update.json").is_ok());
+        for (text, code) in [
+            (
+                format!("feed = \"http://example.com/u.json\"\npublic_key = \"{KEY}\""),
+                ConfigCode::InvalidValue,
+            ),
+            (
+                "feed = \"https://example.com/u.json\"\npublic_key = \"short\"".to_owned(),
+                ConfigCode::InvalidValue,
+            ),
+            (
+                "feed = \"https://example.com/u.json\"".to_owned(),
+                ConfigCode::MissingRequired,
+            ),
+            (
+                format!("public_key = \"{KEY}\""),
+                ConfigCode::MissingRequired,
+            ),
+        ] {
+            let diags = errors(&format!("[package.update]\n{text}\n"));
+            assert_eq!(diags.len(), 1, "{text}: {diags:?}");
+            assert_eq!(diags[0].code, code, "{text}");
+        }
     }
 
     #[test]

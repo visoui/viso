@@ -1337,7 +1337,11 @@ mod tests {
             ),
             "{phone}"
         );
-        assert!(!info_plist(&notes(), false).unwrap().contains("UIApplicationShortcutItems"));
+        assert!(
+            !info_plist(&notes(), false)
+                .unwrap()
+                .contains("UIApplicationShortcutItems")
+        );
         assert!(
             !macos_info_plist(&info, false)
                 .unwrap()

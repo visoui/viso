@@ -18,6 +18,7 @@ pub mod icon;
 pub mod metadata;
 pub mod package;
 pub mod signing;
+pub mod update;
 
 use std::path::Path;
 
@@ -107,6 +108,9 @@ pub struct Plan {
     /// What it writes under `dist/<platform>/`: each artifact's kind and
     /// `/`-separated path.
     pub outputs: Vec<(&'static str, String)>,
+    /// The key a desktop package's update entry is signed with, when the
+    /// project has an update feed: see [`Plan::with_update`].
+    pub update: Option<update::UpdateKey>,
 }
 
 impl Plan {
@@ -176,7 +180,18 @@ impl Plan {
             signing,
             abis,
             outputs,
+            update: None,
         }
+    }
+
+    /// This, writing the package's signed update entry beside it with
+    /// `key`, on a desktop platform. Elsewhere a store updates the app.
+    pub fn with_update(mut self, key: update::UpdateKey) -> Plan {
+        if update::updates(self.platform) {
+            self.outputs.push(("update", update::FILE.to_owned()));
+            self.update = Some(key);
+        }
+        self
     }
 
     /// The path of its output of `kind`, when it makes one.
@@ -302,6 +317,9 @@ impl Plan {
                 steps.push("bundle the module, its glue and page into site/".to_owned());
                 steps.push(format!("archive {}", output("archive")));
             }
+        }
+        if self.update.is_some() {
+            steps.push(format!("sign the update entry {}", output("update")));
         }
         steps
     }

@@ -53,8 +53,8 @@ pub use manifest::{
     ImageQuality, Images, IosPackage, Links, MAX_BUILD, MacosPackage, Manifest, NetModel,
     Orientation, PACK_DIR, Pack, ParseOutcome, Permission, PixelFormat, RASTERIZER_FEATURE,
     Rotation, Shortcut, SimulationDeterminism, Spanned, SurfaceScale, SvgImages, TestSurface,
-    WebProfileConfig, WindowsPackage, World, byte_size, charset_entry, device_target_name,
-    locale_tag, nearest,
+    UpdateFeed, WebProfileConfig, WindowsPackage, World, byte_size, charset_entry,
+    device_target_name, locale_tag, nearest,
 };
 pub use settings::{Entry, KEYS, Value, setting, settings};
 pub use target::{

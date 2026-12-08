@@ -303,7 +303,7 @@ pub fn package(files: &[Entry], manifest: &str) -> std::io::Result<Vec<u8>> {
             LOCAL_HEADER + entry.name.len(),
         ));
         for (n, block) in entry.data.chunks(BLOCK).enumerate() {
-            let hash = base64(&Sha256::digest(block));
+            let hash = crate::base64::encode(&Sha256::digest(block));
             match sizes.get(n) {
                 Some(size) => map.push_str(&format!("<Block Hash=\"{hash}\" Size=\"{size}\"/>\n")),
                 None => map.push_str(&format!("<Block Hash=\"{hash}\"/>\n")),
@@ -390,24 +390,6 @@ fn deflate(
             return Ok(());
         }
     }
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(ALPHABET[(n >> (18 - 6 * i)) as usize & 63]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -557,13 +539,6 @@ mod tests {
     }
 
     #[test]
-    fn base64_pads_its_last_group() {
-        assert_eq!(base64(b"Man"), "TWFu");
-        assert_eq!(base64(b"Ma"), "TWE=");
-        assert_eq!(base64(b"M"), "TQ==");
-    }
-
-    #[test]
     fn every_block_inflates_alone_and_matches_its_hash() {
         // Three blocks of noise and text, the last short.
         let mut exe = Vec::new();
@@ -619,7 +594,7 @@ mod tests {
                 .ok();
             let expected = &exe[n * BLOCK..((n + 1) * BLOCK).min(exe.len())];
             assert_eq!(block, expected, "block {n} inflates alone");
-            let hash = base64(&Sha256::digest(expected));
+            let hash = crate::base64::encode(&Sha256::digest(expected));
             assert!(exe_map.contains(&hash));
             offset += size;
         }

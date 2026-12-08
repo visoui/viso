@@ -19,8 +19,12 @@ use crate::args::{PackageArgs, PackageTarget, SigningPolicy};
 use crate::build as service;
 use crate::context::{Context, failure_code, in_its_file};
 use crate::delivery::signing::{self, Machine};
+use crate::delivery::update::{self, SIGNING_KEY_ENV, UpdateKey};
 use crate::delivery::{Plan, Platform, Policy, metadata};
-use crate::error::{CLI_USAGE, ENV_BUILD_WRITE, PACKAGE_SIGNING, PACKAGE_UNSIGNED, SUCCESS};
+use crate::error::{
+    CLI_USAGE, ENV_BUILD_WRITE, PACKAGE_SIGNING, PACKAGE_UNSIGNED, PACKAGE_UPDATE_KEY,
+    PACKAGE_UPDATE_UNSIGNED, SUCCESS,
+};
 use crate::output::sayln;
 use crate::output::{Artifact, Output, human};
 
@@ -92,7 +96,39 @@ pub fn run(ctx: &Context<'_>, args: &PackageArgs, out: &mut Output) -> u8 {
         }
         _ => Vec::new(),
     };
-    let plan = Plan::new(target, platform, metadata, signing, abis);
+    let feed = metadata
+        .update
+        .clone()
+        .filter(|_| update::updates(platform));
+    let mut plan = Plan::new(target, platform, metadata, signing, abis);
+    if let Some(feed) = feed {
+        match UpdateKey::from_env() {
+            Err(why) => {
+                return out.failure(PACKAGE_UPDATE_KEY, &why, &[note_keygen()]);
+            }
+            Ok(Some(key)) if key.public() != feed.public_key => {
+                return out.failure(
+                    PACKAGE_UPDATE_KEY,
+                    &format!(
+                        "`{SIGNING_KEY_ENV}` is not the key of `[package.update] public_key`"
+                    ),
+                    &[format!(
+                        "its public key is `{}`; an app built with the project's would refuse what it signs",
+                        key.public()
+                    )],
+                );
+            }
+            Ok(Some(key)) => plan = plan.with_update(key),
+            Ok(None) => out.warning(
+                PACKAGE_UPDATE_UNSIGNED,
+                &format!("`{SIGNING_KEY_ENV}` is not set, so the package carries no update entry"),
+                &[format!(
+                    "set it to the secret `viso updater keygen` printed beside `{}`",
+                    feed.public_key
+                )],
+            ),
+        }
+    }
     let platform_name = service::platform(&loaded.layout, target);
     let dist = loaded.layout.dist(target);
     let dist_name = relative_name(&root, &dist, false);
@@ -177,6 +213,11 @@ pub fn run(ctx: &Context<'_>, args: &PackageArgs, out: &mut Output) -> u8 {
         );
     }
     SUCCESS
+}
+
+/// Where the project's update key comes from.
+fn note_keygen() -> String {
+    "`viso updater keygen` makes a key: its secret for the variable, its public key for `[package.update]`".to_owned()
 }
 
 /// `viso package` of `target`, with `profile` when one is named.

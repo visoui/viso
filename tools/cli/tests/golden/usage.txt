@@ -48,6 +48,7 @@ TEST / DEBUG
 
 DELIVERY
   package     Build the app as its platform ships it, signed: an `.app` and `.dmg`, an `.ipa`, an APK and app bundle, an archive and an MSIX
+  updater     Make the key a desktop app's updates are signed with, and the feed it checks for them
   export      Generate source a web project owns from the app's view: plain HTML and CSS, or a SolidJS component
 
 MAINTENANCE

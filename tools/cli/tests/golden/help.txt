@@ -41,6 +41,7 @@ TEST / DEBUG
 
 DELIVERY
   package     Build the app as its platform ships it, signed: an `.app` and `.dmg`, an `.ipa`, an APK and app bundle, an archive and an MSIX
+  updater     Make the key a desktop app's updates are signed with, and the feed it checks for them
   export      Generate source a web project owns from the app's view: plain HTML and CSS, or a SolidJS component
 
 MAINTENANCE
@@ -2020,7 +2021,96 @@ Notes:
   The default profile is `shipping`. `[package]` in `Viso.toml` gives the metadata,
   `[package.<platform>]` the identity; a keystore's passwords come from
   `VISO_ANDROID_KEYSTORE_PASSWORD` and `VISO_ANDROID_KEY_PASSWORD`, never a flag.
-  The output replaces `dist/<platform>/` whole, with its `artifact.json`.
+  The output replaces `dist/<platform>/` whole, with its `artifact.json`. With
+  `[package.update]`, a desktop package carries `update.json`, its entry signed with
+  the key in `VISO_UPDATE_SIGNING_KEY`.
+
+$ viso updater --help
+Make the key a desktop app's updates are signed with, and the feed it checks for them
+
+Usage: viso updater [OPTIONS] <COMMAND>
+
+Examples:
+  viso updater keygen                                         # a signing key: its secret and the public key for `Viso.toml`
+  viso updater feed dist/*/update.json --notes "Faster sync"  # the release's feed, from each platform's package
+
+Commands:
+  keygen  Make an update signing key: its secret for `VISO_UPDATE_SIGNING_KEY`, its public key for `[package.update]`
+  feed    Merge the `update.json` each platform's `viso package` wrote into the feed `[package.update] feed` serves
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+Notes:
+  A desktop app with `[package.update]` checks its feed and installs only what verifies
+  against the public key it was built with, and only a newer version. Each platform's
+  `viso package` signs its entry; `viso updater feed` merges them into the feed served.
+
+$ viso updater keygen --help
+Make an update signing key: its secret for `VISO_UPDATE_SIGNING_KEY`, its public key for `[package.update]`
+
+Usage: viso updater keygen [OPTIONS]
+
+Examples:
+  viso updater keygen         # print a new key's secret and public key
+  viso updater keygen --json  # as a JSON result
+
+Options:
+  -h, --help  Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+$ viso updater feed --help
+Merge the `update.json` each platform's `viso package` wrote into the feed `[package.update] feed` serves
+
+Usage: viso updater feed [OPTIONS] <ENTRY>...
+
+Examples:
+  viso updater feed mac/update.json win/update.json                         # write `update.json`, each package beside it
+  viso updater feed */update.json --base-url https://cdn.example.com/1.2.0  # the packages served from elsewhere
+
+Arguments:
+  <ENTRY>...  The `update.json` beside each platform's package of the release
+
+Options:
+      --notes <TEXT>    The release notes the app shows with the update [default: ""]
+      --base-url <URL>  The URL the packages are served from; by default each is beside the feed
+      --out <FILE>      The file to write the feed to [default: update.json]
+  -h, --help            Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
 
 $ viso export --help
 Generate source a web project owns from the app's view: plain HTML and CSS, or a SolidJS component

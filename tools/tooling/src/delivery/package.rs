@@ -58,8 +58,34 @@ fn write(file: &Path, text: &str) -> Result<(), BuildFailure> {
 }
 
 /// Makes `plan`'s package of `built` in `out`, returning each artifact's
-/// kind and path.
+/// kind and path; with the plan's update key, the signed update entry of
+/// the package an installed copy updates from beside it.
 pub fn make(
+    plan: &Plan,
+    built: &Built<'_>,
+    out: &Path,
+    cancelled: &mpsc::Receiver<()>,
+    sink: &Sink,
+) -> Result<Vec<(&'static str, PathBuf)>, BuildFailure> {
+    let mut artifacts = packaged(plan, built, out, cancelled, sink)?;
+    if let (Some(key), Some(name)) = (&plan.update, plan.output("update")) {
+        let entry =
+            super::update::entry_for(&plan.metadata.version, plan.platform, &artifacts, key)
+                .map_err(BuildFailure::Package)?;
+        let file = out.join(name);
+        let feed = super::update::Feed {
+            version: plan.metadata.version.clone(),
+            notes: String::new(),
+            entries: vec![entry],
+        };
+        write(&file, &feed.json())?;
+        artifacts.push(("update", file));
+    }
+    Ok(artifacts)
+}
+
+/// The platform's package of `built`, without its update entry.
+fn packaged(
     plan: &Plan,
     built: &Built<'_>,
     out: &Path,
@@ -382,8 +408,6 @@ pub fn make(
     }
 }
 
-/// The directory an archive unpacks into: its name without the extension,
-/// ending in `/`.
 /// The `rustc` arguments that link the icon and version `plan`'s Windows
 /// package carries into the executable built for `triple`: a `.res` file
 /// for MSVC's linker, a COFF object for GNU's, written in `dir` under a name
@@ -436,6 +460,8 @@ pub fn link_resources(
     Ok(vec![format!("-Clink-arg={}", out.display())])
 }
 
+/// The directory an archive unpacks into: its name without the extension,
+/// ending in `/`.
 fn archive_root(archive: &Path) -> String {
     let name = archive
         .file_name()

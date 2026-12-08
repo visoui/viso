@@ -30,6 +30,7 @@ mod serve;
 mod snapshot;
 mod test;
 mod update;
+mod updater;
 mod upgrade;
 
 pub(crate) use snapshot::SNAPSHOT_VERSION;
@@ -97,6 +98,7 @@ fn dispatch(ctx: &Context<'_>, command: &Command, out: &mut Output) -> u8 {
         Command::Snapshot(command) => snapshot::run(ctx, command, out),
         Command::Test(args) => test::run(ctx, args, out),
         Command::Update(args) => update::run(ctx, args, out),
+        Command::Updater(command) => updater::run(ctx, command, out),
         Command::Upgrade(args) => upgrade::run(ctx, args, out),
     }
 }

@@ -336,6 +336,24 @@ codes! {
         fix: "Read the step's message; it names the tool or file that failed.",
         commands: [],
     }
+    PACKAGE_UPDATE_KEY = PACKAGE {
+        summary: "The update signing key is not the project's.",
+        explanation: "`VISO_UPDATE_SIGNING_KEY` holds no key `viso updater keygen` made, or one whose public key is not `[package.update] public_key`. An app installs only an update signed with the key it was built with, so a package signed with another would never be installed. Nothing was built.",
+        fix: "Set `VISO_UPDATE_SIGNING_KEY` to the secret printed beside the project's public key; with the secret lost, make a new key and ship its public key in a release before the next update.",
+        commands: ["viso updater keygen"],
+    }
+    PACKAGE_UPDATE_UNSIGNED = PACKAGE {
+        summary: "The package carries no update entry: no update signing key is set.",
+        explanation: "`[package.update]` names an update feed, but `VISO_UPDATE_SIGNING_KEY` is not set, so `viso package` wrote no signed `update.json` beside the package and a feed cannot offer it. The command still succeeds.",
+        fix: "Set `VISO_UPDATE_SIGNING_KEY` to the project's secret key where releases are packaged.",
+        commands: ["viso updater keygen"],
+    }
+    PACKAGE_UPDATE_FEED = PACKAGE {
+        summary: "The update feed could not be made from the entries given.",
+        explanation: "`viso updater feed` merges the `update.json` each `viso package` wrote into one feed. One of them could not be read, is not an update entry, is of another version than the rest, or is not signed with the key `[package.update] public_key` names; or the project has no `[package.update]`, or the feed could not be written.",
+        fix: "Pass the `update.json` of each platform's package of one release, packaged with the project's signing key.",
+        commands: ["viso updater feed --help"],
+    }
     EXPORT_HTML_DYNAMIC_REQUIRED = DIAGNOSTICS {
         summary: "`--static` was asked for, but the view changes while it runs.",
         explanation: "A static export has no JavaScript, so nothing in it can change: a binding that reads state or input, a handler, an `if`, `for` or `match`, a control the user moves. The diagnostic points at the first such place in each node.",

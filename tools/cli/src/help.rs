@@ -24,7 +24,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         "TEST / DEBUG",
         &["test", "snapshot", "preview", "inspect", "profile", "game"],
     ),
-    ("DELIVERY", &["package", "export"]),
+    ("DELIVERY", &["package", "updater", "export"]),
     ("MAINTENANCE", &["update", "clean", "completion"]),
 ];
 
@@ -213,6 +213,42 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
             (
                 "viso package ios --dry-run",
                 "what the `.ipa` would be, building nothing",
+            ),
+        ],
+    ),
+    (
+        "updater",
+        &[
+            (
+                "viso updater keygen",
+                "a signing key: its secret and the public key for `Viso.toml`",
+            ),
+            (
+                "viso updater feed dist/*/update.json --notes \"Faster sync\"",
+                "the release's feed, from each platform's package",
+            ),
+        ],
+    ),
+    (
+        "updater keygen",
+        &[
+            (
+                "viso updater keygen",
+                "print a new key's secret and public key",
+            ),
+            ("viso updater keygen --json", "as a JSON result"),
+        ],
+    ),
+    (
+        "updater feed",
+        &[
+            (
+                "viso updater feed mac/update.json win/update.json",
+                "write `update.json`, each package beside it",
+            ),
+            (
+                "viso updater feed */update.json --base-url https://cdn.example.com/1.2.0",
+                "the packages served from elsewhere",
             ),
         ],
     ),
@@ -916,7 +952,15 @@ const NOTES: &[(&str, &str)] = &[
         "The default profile is `shipping`. `[package]` in `Viso.toml` gives the metadata,\n\
          `[package.<platform>]` the identity; a keystore's passwords come from\n\
          `VISO_ANDROID_KEYSTORE_PASSWORD` and `VISO_ANDROID_KEY_PASSWORD`, never a flag.\n\
-         The output replaces `dist/<platform>/` whole, with its `artifact.json`.",
+         The output replaces `dist/<platform>/` whole, with its `artifact.json`. With\n\
+         `[package.update]`, a desktop package carries `update.json`, its entry signed with\n\
+         the key in `VISO_UPDATE_SIGNING_KEY`.",
+    ),
+    (
+        "updater",
+        "A desktop app with `[package.update]` checks its feed and installs only what verifies\n\
+         against the public key it was built with, and only a newer version. Each platform's\n\
+         `viso package` signs its entry; `viso updater feed` merges them into the feed served.",
     ),
     (
         "export html",

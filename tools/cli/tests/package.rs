@@ -137,3 +137,120 @@ fn signing_is_refused_before_the_build() {
     );
     assert!(!s.0.join("target").exists());
 }
+
+/// `viso package` with the update key set, or with none.
+fn viso_keyed(cwd: &Path, args: &[&str], key: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_viso"));
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env_remove("VISO_PROFILE")
+        .env_remove("VISO_UPDATE_SIGNING_KEY");
+    if let Some(key) = key {
+        command.env("VISO_UPDATE_SIGNING_KEY", key);
+    }
+    command.output().unwrap()
+}
+
+/// With `[package.update]`, a desktop package carries its signed update
+/// entry when the project's key is set, warns without it, and refuses
+/// another key before the build.
+#[test]
+fn an_update_entry_is_signed_with_the_project_s_key_alone() {
+    let keygen = viso_keyed(Path::new("."), &["updater", "keygen", "--json"], None);
+    assert_eq!(keygen.status.code(), Some(0));
+    let stdout = text(&keygen.stdout);
+    let field = |name: &str| {
+        stdout
+            .split(&format!(r#""{name}":""#))
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_owned()
+    };
+    let (public, secret) = (field("public_key"), field("secret"));
+    let s = Scratch::new(
+        "update",
+        &format!(
+            "{APP}\n[package.update]\nfeed = \"https://example.com/update.json\"\npublic_key = \"{public}\"\n"
+        ),
+    );
+    let dry = ["package", "--dry-run"];
+
+    let out = viso_keyed(&s.0, &dry, None);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(text(&out.stderr).contains("warning[PACKAGE_UPDATE_UNSIGNED]"));
+    assert!(!text(&out.stdout).contains("update.json"));
+
+    let out = viso_keyed(&s.0, &dry, Some(&secret));
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("sign the update entry update.json"));
+
+    let other = "L0rer9Da13DgRP32pdIWwzxGNv0OXvcH5r2arTRMg0Y=";
+    let out = viso_keyed(&s.0, &dry, Some(other));
+    assert_eq!(out.status.code(), Some(6));
+    assert!(text(&out.stderr).contains("error[PACKAGE_UPDATE_KEY]"));
+    assert!(!s.0.join("target").exists());
+}
+
+/// `viso updater feed` merges the entries signed with the project's key,
+/// and refuses one signed with another.
+#[test]
+fn a_feed_holds_each_platform_s_signed_entry() {
+    use viso_tooling::delivery::update::{Feed, UpdateKey, signed};
+
+    let key = UpdateKey::parse("L0rer9Da13DgRP32pdIWwzxGNv0OXvcH5r2arTRMg0Y=").unwrap();
+    let s = Scratch::new(
+        "feed",
+        &format!(
+            "{APP}\n[package.update]\nfeed = \"https://example.com/update.json\"\npublic_key = \"{}\"\n",
+            key.public()
+        ),
+    );
+    let entry = |dir: &str, target: &str, key: &UpdateKey| {
+        let dir = s.0.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("notes-2.1.0.{target}"));
+        fs::write(&file, target).unwrap();
+        let feed = Feed {
+            version: "2.1.0".into(),
+            notes: String::new(),
+            entries: vec![signed("2.1.0", target, &file, key).unwrap()],
+        };
+        fs::write(dir.join("update.json"), feed.json()).unwrap();
+    };
+    entry("mac", "macos-aarch64", &key);
+    entry("linux", "linux-x86_64", &key);
+    let out = viso_keyed(
+        &s.0,
+        &[
+            "updater",
+            "feed",
+            "mac/update.json",
+            "linux/update.json",
+            "--notes",
+            "Faster sync",
+            "--base-url",
+            "https://cdn.example.com/2.1.0/",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains(r#""targets":["linux-x86_64","macos-aarch64"]"#));
+    let feed = Feed::parse(&fs::read_to_string(s.0.join("update.json")).unwrap()).unwrap();
+    assert_eq!(feed.notes, "Faster sync");
+    assert_eq!(
+        feed.entries[1].url,
+        "https://cdn.example.com/2.1.0/notes-2.1.0.macos-aarch64"
+    );
+
+    entry("win", "windows-x86_64", &UpdateKey::generate().unwrap());
+    let out = viso_keyed(
+        &s.0,
+        &["updater", "feed", "mac/update.json", "win/update.json"],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(6));
+    assert!(text(&out.stderr).starts_with("error[PACKAGE_UPDATE_FEED]"));
+}

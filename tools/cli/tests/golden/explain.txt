@@ -289,6 +289,9 @@ BUILD_PACKAGE                 The built app could not be packaged for its target
 PACKAGE_SIGNING               The package could not be signed as `--signing` asks.
 PACKAGE_UNSIGNED              The package is signed short of what its platform needs to install it elsewhere.
 PACKAGE_ARCHIVE               The package or its archive could not be made.
+PACKAGE_UPDATE_KEY            The update signing key is not the project's.
+PACKAGE_UPDATE_UNSIGNED       The package carries no update entry: no update signing key is set.
+PACKAGE_UPDATE_FEED           The update feed could not be made from the entries given.
 EXPORT_HTML_DYNAMIC_REQUIRED  `--static` was asked for, but the view changes while it runs.
 EXPORT_HTML_GPU_ONLY_NODE     A node only the Viso renderer can draw has no HTML form.
 EXPORT_SOLID_GPU_ONLY_NODE    A node only the Viso renderer can draw has no SolidJS form.

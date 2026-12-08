@@ -153,6 +153,9 @@ pub enum Command {
     Test(TestArgs),
     /// Update this `viso` and its language server to the newest release, as Cargo installed them.
     Update(SelfUpdateArgs),
+    /// Make the key a desktop app's updates are signed with, and the feed it checks for them.
+    #[command(subcommand)]
+    Updater(UpdaterCommand),
     /// Move the project's framework crates to this CLI's release.
     Upgrade(UpgradeArgs),
 }
@@ -554,6 +557,32 @@ pub enum Shell {
     Zsh,
     Fish,
     Powershell,
+}
+
+/// What `viso updater` makes.
+#[derive(Debug, Subcommand)]
+pub enum UpdaterCommand {
+    /// Make an update signing key: its secret for `VISO_UPDATE_SIGNING_KEY`, its public key for `[package.update]`.
+    Keygen,
+    /// Merge the `update.json` each platform's `viso package` wrote into the feed `[package.update] feed` serves.
+    Feed(UpdaterFeedArgs),
+}
+
+/// What `viso updater feed` merges, and where it writes the feed.
+#[derive(Debug, Args)]
+pub struct UpdaterFeedArgs {
+    /// The `update.json` beside each platform's package of the release.
+    #[arg(required = true, value_name = "ENTRY", value_hint = ValueHint::FilePath)]
+    pub entries: Vec<PathBuf>,
+    /// The release notes the app shows with the update.
+    #[arg(long, value_name = "TEXT", default_value = "")]
+    pub notes: String,
+    /// The URL the packages are served from; by default each is beside the feed.
+    #[arg(long, value_name = "URL")]
+    pub base_url: Option<String>,
+    /// The file to write the feed to.
+    #[arg(long, value_name = "FILE", default_value = "update.json", value_hint = ValueHint::FilePath)]
+    pub out: PathBuf,
 }
 
 /// What `viso config` shows.
@@ -1624,6 +1653,8 @@ impl Command {
             Command::Snapshot(SnapshotCommand::Update(_)) => "snapshot update",
             Command::Test(_) => "test",
             Command::Update(_) => "update",
+            Command::Updater(UpdaterCommand::Keygen) => "updater keygen",
+            Command::Updater(UpdaterCommand::Feed(_)) => "updater feed",
             Command::Upgrade(_) => "upgrade",
         }
     }

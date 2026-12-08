@@ -208,7 +208,7 @@ fn der_value(value: &Value, out: &mut Vec<u8>) {
         Value::String(text) | Value::Real(text) | Value::Date(text) => {
             tlv(0x0c, text.as_bytes(), out)
         }
-        Value::Data(base64) => tlv(0x04, &decode_base64(base64), out),
+        Value::Data(base64) => tlv(0x04, &crate::base64::decode_lenient(base64), out),
         Value::Array(items) => {
             let mut body = Vec::new();
             for item in items {
@@ -233,29 +233,6 @@ fn tlv(tag: u8, body: &[u8], out: &mut Vec<u8>) {
         out.extend_from_slice(&bytes[skip..]);
     }
     out.extend_from_slice(body);
-}
-
-/// The bytes of `text`, Base64; what does not read is left out.
-fn decode_base64(text: &str) -> Vec<u8> {
-    let value = |c: u8| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    };
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0);
-    for v in text.bytes().filter_map(value) {
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    out
 }
 
 /// The dictionary the property list `text` holds, each entry given by
@@ -469,7 +446,6 @@ mod tests {
         let mut long = Vec::new();
         tlv(0x04, &[0; 300], &mut long);
         assert_eq!(long[..4], [0x04, 0x82, 0x01, 0x2c]);
-        assert_eq!(decode_base64("AAEC\nAwQ="), [0, 1, 2, 3, 4]);
     }
 
     #[test]

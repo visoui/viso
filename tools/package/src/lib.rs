@@ -23,6 +23,7 @@
 pub mod android;
 pub mod apple;
 pub mod archive;
+pub mod base64;
 pub mod fragment;
 pub mod linux;
 pub mod plist;

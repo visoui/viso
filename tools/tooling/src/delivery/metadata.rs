@@ -47,6 +47,17 @@ pub struct Metadata {
     pub team_id: Option<String>,
     /// The URLs that open the app.
     pub links: Links,
+    /// Where a desktop app finds its updates, when the project says.
+    pub update: Option<Update>,
+}
+
+/// `[package.update]`: the feed a desktop app checks and the key what it
+/// installs is signed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Update {
+    pub feed: String,
+    /// The Ed25519 public key, in Base64.
+    pub public_key: String,
 }
 
 impl Metadata {
@@ -226,6 +237,18 @@ impl Metadata {
             w.end_object();
         }
         w.end_array();
+        w.name("update");
+        match &self.update {
+            Some(update) => {
+                w.begin_object();
+                w.name("feed");
+                w.string(&update.feed);
+                w.name("public_key");
+                w.string(&update.public_key);
+                w.end_object();
+            }
+            None => w.null(),
+        }
         w.end_object();
     }
 }
@@ -332,12 +355,41 @@ pub const DOCUMENTS_ENV: &str = "VISO_DOCUMENTS";
 /// comma-separated: a start for one carries its id as an argument.
 pub const SHORTCUTS_ENV: &str = "VISO_APP_SHORTCUTS";
 
+/// The variable a build names the app's version in, as `package.version`
+/// has it.
+pub const VERSION_ENV: &str = "VISO_APP_VERSION";
+
+/// The variables a build names `[package.update]` in: the feed's URL and
+/// the public key an update must verify against.
+pub const UPDATE_FEED_ENV: &str = "VISO_UPDATE_FEED";
+pub const UPDATE_KEY_ENV: &str = "VISO_UPDATE_PUBLIC_KEY";
+
+/// The update feed and key `project` declares.
+fn update(project: &Project) -> Option<Update> {
+    let update = &project.manifest.package.update;
+    Some(Update {
+        feed: update.feed.as_ref()?.value.clone(),
+        public_key: update.public_key.as_ref()?.value.clone(),
+    })
+}
+
 /// Names the URL schemes, the document extensions and the shortcuts
 /// `project` declares to its build, in [`SCHEMES_ENV`], [`DOCUMENTS_ENV`]
 /// and [`SHORTCUTS_ENV`]: the app takes such a URL, file or shortcut from
 /// its arguments, and an unpackaged Windows app registers itself for the
-/// first two.
+/// first two. Its version goes in [`VERSION_ENV`], its update feed and key
+/// in [`UPDATE_FEED_ENV`] and [`UPDATE_KEY_ENV`].
 pub fn add_schemes(plan: &mut crate::build::RustPlan, project: &Project) {
+    if let Some(version) = &project.manifest.package.version {
+        plan.env
+            .push((VERSION_ENV.to_owned(), version.value.as_str().into()));
+    }
+    if let Some(update) = update(project) {
+        plan.env
+            .push((UPDATE_FEED_ENV.to_owned(), update.feed.into()));
+        plan.env
+            .push((UPDATE_KEY_ENV.to_owned(), update.public_key.into()));
+    }
     let links = links(project);
     if !links.schemes.is_empty() {
         plan.env
@@ -598,6 +650,7 @@ pub fn read(project: &Project, platform: Platform) -> (Option<Metadata>, Vec<Con
         publisher: package.windows.publisher.as_ref().map(|p| p.value.clone()),
         team_id: package.ios.team_id.as_ref().map(|t| t.value.clone()),
         links: links(project),
+        update: update(project),
     };
     (Some(metadata), diagnostics)
 }
@@ -787,11 +840,16 @@ mod tests {
              [package.links]\nschemes = [\"notes\"]\nhosts = [\"notes.example.com\"]\n\n\
              [[package.documents]]\nname = \"Note\"\nextensions = [\"note\"]\nowned = true\n\n\
              [[package.shortcuts]]\nid = \"compose\"\ntitle = \"New Note\"\n\n\
-             [[package.shortcuts]]\nid = \"today\"\ntitle = \"Today\"\nsubtitle = \"Due now\"\n",
+             [[package.shortcuts]]\nid = \"today\"\ntitle = \"Today\"\nsubtitle = \"Due now\"\n\n\
+             [package.update]\nfeed = \"https://notes.example.com/update.json\"\n\
+             public_key = \"ZhYD3vE9VTLkf2FR1Iw6jMuY+6NLbT3iSvG6g2T8YuM=\"\n",
         );
         let declared = declared(&p);
         assert_eq!(declared.links.shortcuts.len(), 2);
-        assert_eq!(declared.links.shortcuts[1].subtitle.as_deref(), Some("Due now"));
+        assert_eq!(
+            declared.links.shortcuts[1].subtitle.as_deref(),
+            Some("Due now")
+        );
         assert_eq!(declared.links.documents.len(), 1);
         assert!(declared.links.documents[0].editor && declared.links.documents[0].owned);
         assert_eq!(declared.access(), [Access::Camera]);
@@ -824,6 +882,9 @@ mod tests {
         assert!(json.as_str().contains(
             r#""shortcuts":[{"id":"compose","title":"New Note"},{"id":"today","title":"Today","subtitle":"Due now"}]"#
         ));
+        assert!(json.as_str().contains(
+            r#""update":{"feed":"https://notes.example.com/update.json","public_key":"ZhYD3vE9VTLkf2FR1Iw6jMuY+6NLbT3iSvG6g2T8YuM="}"#
+        ));
         let mut plan = crate::build::RustPlan::default();
         add_schemes(&mut plan, &p);
         let env: Vec<_> = plan
@@ -834,6 +895,15 @@ mod tests {
         assert_eq!(
             env,
             [
+                (VERSION_ENV, "1.0.0".to_owned()),
+                (
+                    UPDATE_FEED_ENV,
+                    "https://notes.example.com/update.json".to_owned()
+                ),
+                (
+                    UPDATE_KEY_ENV,
+                    "ZhYD3vE9VTLkf2FR1Iw6jMuY+6NLbT3iSvG6g2T8YuM=".to_owned()
+                ),
                 (SCHEMES_ENV, "notes".to_owned()),
                 (DOCUMENTS_ENV, "note".to_owned()),
                 (SHORTCUTS_ENV, "compose,today".to_owned())

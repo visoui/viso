@@ -335,6 +335,9 @@ libc = "0.2"
 bitflags = "2"
 sha1 = "0.11"
 sha2 = "0.11"
+# The update feed `viso package` signs, and the key it signs with.
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+getrandom = "0.4"
 brotli = { version = "9", default-features = false }
 flate2 = "1"
 encoding_rs = "0.8"
