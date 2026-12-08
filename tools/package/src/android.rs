@@ -430,20 +430,30 @@ impl Sdk {
     }
 
     /// The environment Cargo builds the app for `abi` with: the NDK's
-    /// linker, C compiler and archiver.
+    /// linker, C compiler and archiver, and the SDK, its platform and its
+    /// build tools, for a dependency's build script that compiles Java.
     pub fn cargo_env(&self, abi: Abi) -> Vec<(String, PathBuf)> {
         let clang = self
             .ndk_bin
             .join(format!("{}{MIN_API}-clang", abi.clang_target()));
         let target = abi.triple().replace('-', "_");
-        vec![
+        let mut env = vec![
             (
                 format!("CARGO_TARGET_{}_LINKER", target.to_uppercase()),
                 clang.clone(),
             ),
             (format!("CC_{target}"), clang),
             (format!("AR_{target}"), self.ndk_bin.join("llvm-ar")),
-        ]
+            ("ANDROID_HOME".to_owned(), self.root.clone()),
+        ];
+        let named = |path: &Path| path.file_name().map(PathBuf::from);
+        if let Some(platform) = self.platform_jar.parent().and_then(named) {
+            env.push(("ANDROID_PLATFORM".to_owned(), platform));
+        }
+        if let Some(version) = named(&self.build_tools) {
+            env.push(("ANDROID_BUILD_TOOLS_VERSION".to_owned(), version));
+        }
+        env
     }
 
     /// Packs `packing` into the signed APK `<dir>/<bin>.apk`.
@@ -1293,6 +1303,17 @@ mod tests {
             )
         );
         assert_eq!(env[2].0, "AR_aarch64_linux_android");
+        assert_eq!(
+            env[3..],
+            [
+                ("ANDROID_HOME".to_string(), PathBuf::from("/sdk")),
+                ("ANDROID_PLATFORM".to_string(), PathBuf::from("android-36")),
+                (
+                    "ANDROID_BUILD_TOOLS_VERSION".to_string(),
+                    PathBuf::from("36.0.0")
+                ),
+            ]
+        );
         assert_eq!(
             sdk.cargo_env(Abi::Armv7)[1].1,
             PathBuf::from("/ndk/bin/armv7a-linux-androideabi26-clang")
