@@ -389,6 +389,7 @@ mod tests {
         let linked = [Linked {
             name: "app".into(),
             dir: app,
+            ..Default::default()
         }];
         let cache = dir.join("cache");
         let transfer = Served {
@@ -457,6 +458,7 @@ mod tests {
         let linked = [Linked {
             name: "app".into(),
             dir: dir.clone(),
+            ..Default::default()
         }];
         let none = libraries(&linked, &dir.join("cache"), &transfer, &mut |_| {}).unwrap();
         assert!(none.is_empty());

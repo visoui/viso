@@ -872,6 +872,7 @@ mod tests {
                 .map(|dir| Linked {
                     name: dir.file_name().unwrap().to_string_lossy().into_owned(),
                     dir: (*dir).clone(),
+                    ..Default::default()
                 })
                 .collect()
         };

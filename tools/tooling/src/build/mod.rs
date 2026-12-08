@@ -407,7 +407,13 @@ fn staging_key(job: &Job, exe: &Path) -> String {
         job.android
     );
     // The extensions' plists are in `declared`; their Swift is not.
-    for source in job.declared.fragments.extensions.iter().flat_map(|e| &e.sources) {
+    for source in job
+        .declared
+        .fragments
+        .extensions
+        .iter()
+        .flat_map(|e| &e.sources)
+    {
         let _ = writeln!(key, "{source:?} {:?}", stamp(source));
     }
     if let Some(page) = &job.page {

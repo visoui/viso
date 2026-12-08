@@ -36,12 +36,16 @@ pub struct RustScope {
 }
 
 /// A package the app links.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Linked {
     /// Its name, as its manifest gives it.
     pub name: String,
     /// Its directory.
     pub dir: PathBuf,
+    /// The app extensions it carries that are left out: those its
+    /// `[package.metadata.viso.extensions]` gates behind a feature the app
+    /// builds it without.
+    pub skipped: Vec<String>,
 }
 
 impl RustScope {
@@ -156,6 +160,9 @@ impl RustScope {
                 scope.packages.push(dir.to_owned());
             }
             if let Some(dir) = manifest_of(package).and_then(|m| Path::new(m).parent()) {
+                let features = node(id)
+                    .and_then(|n| n.get("features")?.as_array())
+                    .unwrap_or(&[]);
                 scope.linked.push(Linked {
                     name: package
                         .get("name")
@@ -163,6 +170,7 @@ impl RustScope {
                         .unwrap_or_default()
                         .to_owned(),
                     dir: dir.to_owned(),
+                    skipped: skipped(package, features),
                 });
             }
         }
@@ -303,6 +311,27 @@ fn host_triple() -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The app extensions `package` carries that its build leaves out: each
+/// `[package.metadata.viso.extensions] <Name> = { feature = "…" }` whose
+/// feature is not among `features`, those Cargo resolved for it.
+fn skipped(package: &JsonValue, features: &[JsonValue]) -> Vec<String> {
+    let Some(JsonValue::Object(gated)) = package
+        .get("metadata")
+        .and_then(|m| m.get("viso")?.get("extensions"))
+    else {
+        return Vec::new();
+    };
+    gated
+        .iter()
+        .filter(|(_, gate)| {
+            gate.get("feature")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|feature| !features.iter().any(|f| f.as_str() == Some(feature)))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +373,21 @@ mod tests {
         ]},
         "workspace_root": "/w"
     }"#;
+
+    #[test]
+    fn an_extension_a_feature_gates_is_skipped_without_it() {
+        let package = JsonValue::parse(
+            r#"{"metadata": {"viso": {"extensions": {
+                "VisoNotificationService": {"feature": "images"},
+                "Always": {}
+            }}}}"#,
+        )
+        .unwrap();
+        let on = [JsonValue::String("images".into())];
+        assert_eq!(skipped(&package, &[]), ["VisoNotificationService"]);
+        assert!(skipped(&package, &on).is_empty());
+        assert!(skipped(&JsonValue::parse("{}").unwrap(), &[]).is_empty());
+    }
 
     #[test]
     fn the_scope_is_the_path_packages_the_app_links_and_what_cargo_reads() {

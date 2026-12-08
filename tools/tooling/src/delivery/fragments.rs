@@ -99,6 +99,9 @@ impl Fragments {
                         .at(package.dir.join(appex::DIR))
                 })?;
                 for extension in found {
+                    if package.skipped.contains(&extension.name) {
+                        continue;
+                    }
                     if let Some(other) = fragments
                         .extensions
                         .iter()
@@ -262,6 +265,7 @@ mod tests {
             .map(|name| Linked {
                 name: (*name).into(),
                 dir: dir.join(name),
+                ..Default::default()
             })
             .collect();
         let ios = Fragments::read(&linked, Platform::Ios).unwrap();
@@ -303,6 +307,7 @@ mod tests {
         with_bad.push(Linked {
             name: "bad".into(),
             dir: dir.join("bad"),
+            ..Default::default()
         });
         let ios = Fragments::read(&with_bad, Platform::Ios).unwrap();
         let diagnostic = ios
@@ -340,6 +345,7 @@ mod tests {
                 .map(|name| Linked {
                     name: (*name).into(),
                     dir: dir.join(name),
+                    ..Default::default()
                 })
                 .collect()
         };
