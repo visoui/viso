@@ -281,6 +281,15 @@ fn usage_keys(access: Access, macos: bool) -> &'static [&'static str] {
         Access::Location => &["NSLocationWhenInUseUsageDescription"],
         Access::Photos => &["NSPhotoLibraryUsageDescription"],
         Access::Contacts => &["NSContactsUsageDescription"],
+        // Full access since iOS 17 and macOS 14, the older key before.
+        Access::Calendars => &[
+            "NSCalendarsFullAccessUsageDescription",
+            "NSCalendarsUsageDescription",
+        ],
+        Access::Reminders => &[
+            "NSRemindersFullAccessUsageDescription",
+            "NSRemindersUsageDescription",
+        ],
         Access::Bluetooth => &["NSBluetoothAlwaysUsageDescription"],
         // Touch ID asks with no reason in the plist.
         Access::Biometrics if macos => &[],
@@ -300,6 +309,10 @@ fn entitlement(access: Access) -> Option<&'static str> {
         Access::Location => Some("com.apple.security.personal-information.location"),
         Access::Photos => Some("com.apple.security.personal-information.photos-library"),
         Access::Contacts => Some("com.apple.security.personal-information.addressbook"),
+        // Reminders are kept with the calendars.
+        Access::Calendars | Access::Reminders => {
+            Some("com.apple.security.personal-information.calendars")
+        }
         Access::Bluetooth | Access::Notifications | Access::Biometrics | Access::Network => None,
     }
 }
@@ -1151,6 +1164,7 @@ mod tests {
             usage: vec![
                 (Access::Camera, "Scans receipts".into()),
                 (Access::Notifications, "Reminds you".into()),
+                (Access::Calendars, "Adds due dates".into()),
             ],
             links: Links {
                 schemes: vec!["notes".into(), "x-notes".into()],
@@ -1192,6 +1206,17 @@ mod tests {
                 .contains("<key>NSCameraUsageDescription</key>\n\t<string>Scans receipts</string>")
         );
         assert!(!plist.contains("Reminds you"));
+        for key in [
+            "NSCalendarsFullAccessUsageDescription",
+            "NSCalendarsUsageDescription",
+        ] {
+            assert!(
+                plist.contains(&format!(
+                    "<key>{key}</key>\n\t<string>Adds due dates</string>"
+                )),
+                "{key}"
+            );
+        }
         assert!(!plist.contains("Landscape"));
         assert!(plist.contains("PortraitUpsideDown"));
 

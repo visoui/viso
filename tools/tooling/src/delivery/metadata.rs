@@ -420,6 +420,8 @@ fn access(permission: Permission) -> Access {
         Permission::Location => Access::Location,
         Permission::Photos => Access::Photos,
         Permission::Contacts => Access::Contacts,
+        Permission::Calendars => Access::Calendars,
+        Permission::Reminders => Access::Reminders,
         Permission::Bluetooth => Access::Bluetooth,
         Permission::Notifications => Access::Notifications,
         Permission::Biometrics => Access::Biometrics,

@@ -275,6 +275,12 @@ fn permissions(access: Access) -> &'static [&'static str] {
         Access::Contacts => {
             &[r#"<uses-permission android:name="android.permission.READ_CONTACTS" />"#]
         }
+        Access::Calendars => &[
+            r#"<uses-permission android:name="android.permission.READ_CALENDAR" />"#,
+            r#"<uses-permission android:name="android.permission.WRITE_CALENDAR" />"#,
+        ],
+        // Android keeps no reminders of its own.
+        Access::Reminders => &[],
         Access::Bluetooth => &[
             r#"<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />"#,
             r#"<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />"#,

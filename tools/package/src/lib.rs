@@ -46,6 +46,9 @@ pub enum Access {
     Location,
     Photos,
     Contacts,
+    Calendars,
+    /// Apple's reminders; nothing elsewhere.
+    Reminders,
     Bluetooth,
     Notifications,
     /// Verifying the user by face or fingerprint.

@@ -178,13 +178,16 @@ pub fn manifest(manifest: &Manifest<'_>) -> String {
                 capabilities.push_str("    <uap:Capability Name=\"picturesLibrary\"/>\n")
             }
             Access::Contacts => capabilities.push_str("    <uap:Capability Name=\"contacts\"/>\n"),
+            Access::Calendars => {
+                capabilities.push_str("    <uap:Capability Name=\"appointments\"/>\n")
+            }
             Access::Camera => devices.push_str("    <DeviceCapability Name=\"webcam\"/>\n"),
             Access::Microphone => devices.push_str("    <DeviceCapability Name=\"microphone\"/>\n"),
             Access::Location => devices.push_str("    <DeviceCapability Name=\"location\"/>\n"),
             Access::Bluetooth => devices.push_str("    <DeviceCapability Name=\"bluetooth\"/>\n"),
             // A desktop app shows notifications and asks Windows Hello
             // without a capability.
-            Access::Notifications | Access::Biometrics | Access::Network => {}
+            Access::Notifications | Access::Biometrics | Access::Network | Access::Reminders => {}
         }
     }
     format!(

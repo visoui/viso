@@ -162,6 +162,10 @@ pub enum Permission {
     Photos,
     /// The contacts.
     Contacts,
+    /// The user's calendars and their events.
+    Calendars,
+    /// The user's reminders (Apple's systems).
+    Reminders,
     /// Bluetooth devices nearby.
     Bluetooth,
     /// Showing notifications.
@@ -181,6 +185,8 @@ impl Permission {
             Permission::Location => "location",
             Permission::Photos => "photos",
             Permission::Contacts => "contacts",
+            Permission::Calendars => "calendars",
+            Permission::Reminders => "reminders",
             Permission::Bluetooth => "bluetooth",
             Permission::Notifications => "notifications",
             Permission::Biometrics => "biometrics",
@@ -195,6 +201,8 @@ impl Permission {
         Permission::Location,
         Permission::Photos,
         Permission::Contacts,
+        Permission::Calendars,
+        Permission::Reminders,
         Permission::Bluetooth,
         Permission::Notifications,
         Permission::Biometrics,
