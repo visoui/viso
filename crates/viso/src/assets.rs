@@ -1554,6 +1554,7 @@ mod tests {
         assert_eq!(drawn(&store, nodes[0]).0, AssetDraw::Failed);
     }
 
+    #[cfg(not(viso_converted_svg))]
     #[test]
     fn an_svgs_text_draws_in_the_systems_faces() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40">

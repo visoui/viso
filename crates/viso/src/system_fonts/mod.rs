@@ -146,6 +146,7 @@ pub(crate) fn font_hinting() -> bool {
 /// the platform has (a generic one by its role), else the platform's UI
 /// face, covering `sample`. Each answer is kept for the process, so a
 /// document's runs, and every document after, reuse the face's bytes.
+#[cfg(not(viso_converted_svg))]
 pub(crate) fn svg_face(
     query: &viso_render::svg::FontQuery<'_>,
     sample: &str,
