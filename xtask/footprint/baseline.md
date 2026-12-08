@@ -2,30 +2,30 @@
 
 Written by `cargo xtask footprint --record`.
 
-- Date: 2026-11-04
-- Machine: Apple M4, 16 GiB, macOS 27.2 (26B123)
-- Toolchain: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+- Date: 2026-12-08
+- Machine: Apple M4, 16 GiB, macOS 27.2.1 (26B131)
+- Toolchain: rustc 1.100.1 (20ddd0171 2026-11-25)
 - Makepad: 70c90b7c0bc0 (2026-09-12)
 - Board (the `-board` rows): aarch64, 5 CPUs, 1.9 GiB, Linux 6.16.10-200.fc42.aarch64 (aarch64-unknown-linux-gnu)
 - Build: opt-level=3 lto=thin codegen-units=1 panic=unwind strip=symbols debug=false incremental=false; shipping subjects: opt-level=s lto=fat codegen-units=1 panic=unwind strip=symbols debug=false incremental=false
-- Each value: the median of 3 runs after one warm-up
+- Each value: the median of 5 runs after one warm-up
 
 ## Desktop window: Viso and Makepad
 
 | metric | Viso counter | Makepad counter | Viso list | Makepad list |
 |---|---:|---:|---:|---:|
-| binary | 8.45 MiB | 12.24 MiB | 8.45 MiB | 12.29 MiB |
-| text | 7.83 MiB | 11.38 MiB | 7.83 MiB | 11.41 MiB |
-| data | 331.1 KiB | 425.4 KiB | 331.1 KiB | 426.4 KiB |
-| bss | 6.9 KiB | 13.8 KiB | 6.9 KiB | 13.8 KiB |
-| first frame (ms) | 152.0 | 2178.6 | 139.2 | 2231.6 |
-| peak RSS | 89.80 MiB | 346.28 MiB | 90.03 MiB | 348.02 MiB |
-| idle RSS | 89.50 MiB | 281.55 MiB | 89.72 MiB | 285.31 MiB |
-| peak footprint | 79.33 MiB | 318.89 MiB | 88.50 MiB | 325.52 MiB |
-| idle footprint | 28.47 MiB | 165.59 MiB | 37.94 MiB | 172.19 MiB |
-| GPU (OS) | 5.25 MiB | 18.91 MiB | 14.17 MiB | 21.39 MiB |
-| heap live | 1.44 MiB | 103.22 MiB | 1.67 MiB | 103.61 MiB |
-| heap peak | 1.44 MiB | 137.58 MiB | 1.67 MiB | 137.64 MiB |
+| binary | 10.73 MiB | 12.24 MiB | 10.73 MiB | 12.29 MiB |
+| text | 10.00 MiB | 11.38 MiB | 10.00 MiB | 11.41 MiB |
+| data | 389.7 KiB | 425.4 KiB | 389.7 KiB | 426.4 KiB |
+| bss | 8.8 KiB | 13.8 KiB | 8.8 KiB | 13.8 KiB |
+| first frame (ms) | 144.1 | 2178.6 | 135.3 | 2231.6 |
+| peak RSS | 100.89 MiB | 346.28 MiB | 101.33 MiB | 348.02 MiB |
+| idle RSS | 100.48 MiB | 281.55 MiB | 100.92 MiB | 285.31 MiB |
+| peak footprint | 83.81 MiB | 318.89 MiB | 85.74 MiB | 325.52 MiB |
+| idle footprint | 33.28 MiB | 165.59 MiB | 35.16 MiB | 172.19 MiB |
+| GPU (OS) | 2.73 MiB | 18.91 MiB | 4.42 MiB | 21.39 MiB |
+| heap live | 1.67 MiB | 103.22 MiB | 1.89 MiB | 103.61 MiB |
+| heap peak | 1.77 MiB | 137.58 MiB | 1.92 MiB | 137.64 MiB |
 | idle CPU (ms/s) | 0.0 | 3.3 | 0.0 | 0.0 |
 | idle wakeups (/s) | 0.0 | 0.3 | 0.0 | 0.3 |
 
@@ -33,14 +33,14 @@ Written by `cargo xtask footprint --record`.
 
 | subject | binary | text | data | bss | first frame (ms) | peak RSS | idle RSS | peak footprint | idle footprint | GPU (OS) | GPU (budget) | heap live | heap peak | idle CPU (ms/s) | idle wakeups (/s) | click frame p50 (µs) | click frame p95 (µs) | scroll frame p50 (µs) | scroll frame p95 (µs) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| viso/desktop/counter | 8.45 MiB | 7.83 MiB | 331.1 KiB | 6.9 KiB | 152.0 | 89.80 MiB | 89.50 MiB | 79.33 MiB | 28.47 MiB | 5.25 MiB | — | 1.44 MiB | 1.44 MiB | 0.0 | 0.0 | — | — | — | — |
-| viso/desktop/list | 8.45 MiB | 7.83 MiB | 331.1 KiB | 6.9 KiB | 139.2 | 90.03 MiB | 89.72 MiB | 88.50 MiB | 37.94 MiB | 14.17 MiB | — | 1.67 MiB | 1.67 MiB | 0.0 | 0.0 | — | — | — | — |
-| viso/embedded-cpu/counter | 3.94 MiB | 3.70 MiB | 153.7 KiB | 5.7 KiB | 123.5 | 93.91 MiB | 92.45 MiB | 29.41 MiB | 27.94 MiB | 80.0 KiB | — | 4.96 MiB | 6.37 MiB | 0.0 | 0.0 | — | — | — | — |
-| viso/embedded-cpu/list | 3.94 MiB | 3.70 MiB | 153.7 KiB | 5.7 KiB | 116.6 | 111.81 MiB | 107.81 MiB | 47.28 MiB | 43.28 MiB | 80.0 KiB | — | 10.08 MiB | 13.92 MiB | 0.0 | 0.0 | — | — | — | — |
-| viso/headless/counter | 8.76 MiB | 8.17 MiB | 326.6 KiB | 1.6 KiB | 5.7 | 14.42 MiB | — | 4.34 MiB | — | — | 1.07 MiB | 3.01 MiB | 3.01 MiB | — | — | 19 | 23 | — | — |
-| viso/headless/list | 8.76 MiB | 8.17 MiB | 326.6 KiB | 1.6 KiB | 6.1 | 15.81 MiB | — | 5.64 MiB | — | — | 1.12 MiB | 4.13 MiB | 4.14 MiB | — | — | 25 | 29 | 27 | 263 |
-| viso/embedded-cpu-headless/counter | 7.00 MiB | 6.53 MiB | 232.7 KiB | 1.3 KiB | 5.8 | 14.47 MiB | — | 4.44 MiB | — | — | 327.1 KiB | 2.79 MiB | 2.79 MiB | — | — | 20 | 23 | — | — |
-| viso/embedded-cpu-headless/list | 7.00 MiB | 6.53 MiB | 232.7 KiB | 1.3 KiB | 6.2 | 15.88 MiB | — | 5.77 MiB | — | — | 375.8 KiB | 3.89 MiB | 3.90 MiB | — | — | 24 | 29 | 32 | 265 |
+| viso/desktop/counter | 10.73 MiB | 10.00 MiB | 389.7 KiB | 8.8 KiB | 144.1 | 100.89 MiB | 100.48 MiB | 83.81 MiB | 33.28 MiB | 2.73 MiB | — | 1.67 MiB | 1.77 MiB | 0.0 | 0.0 | — | — | — | — |
+| viso/desktop/list | 10.73 MiB | 10.00 MiB | 389.7 KiB | 8.8 KiB | 135.3 | 101.33 MiB | 100.92 MiB | 85.74 MiB | 35.16 MiB | 4.42 MiB | — | 1.89 MiB | 1.92 MiB | 0.0 | 0.0 | — | — | — | — |
+| viso/embedded-cpu/counter | 4.85 MiB | 4.59 MiB | 176.0 KiB | 7.2 KiB | 133.4 | 89.84 MiB | 89.55 MiB | 23.88 MiB | 23.69 MiB | 96.0 KiB | — | 2.87 MiB | 2.87 MiB | 0.0 | 0.0 | — | — | — | — |
+| viso/embedded-cpu/list | 4.85 MiB | 4.59 MiB | 176.0 KiB | 7.2 KiB | 136.0 | 95.78 MiB | 94.47 MiB | 29.78 MiB | 28.59 MiB | 96.0 KiB | — | 4.34 MiB | 4.34 MiB | 0.0 | 0.0 | — | — | — | — |
+| viso/headless/counter | 10.70 MiB | 10.02 MiB | 377.5 KiB | 2.6 KiB | 6.3 | 16.00 MiB | — | 4.89 MiB | — | — | 1.07 MiB | 3.09 MiB | 3.09 MiB | — | — | 20 | 26 | — | — |
+| viso/headless/list | 10.70 MiB | 10.02 MiB | 377.5 KiB | 2.6 KiB | 5.6 | 17.25 MiB | — | 6.06 MiB | — | — | 1.13 MiB | 4.23 MiB | 4.24 MiB | — | — | 27 | 31 | 26 | 256 |
+| viso/embedded-cpu-headless/counter | 8.89 MiB | 8.33 MiB | 282.6 KiB | 2.3 KiB | 8.0 | 15.91 MiB | — | 4.98 MiB | — | — | 325.2 KiB | 2.87 MiB | 2.87 MiB | — | — | 26 | 35 | — | — |
+| viso/embedded-cpu-headless/list | 8.89 MiB | 8.33 MiB | 282.6 KiB | 2.3 KiB | 6.0 | 17.39 MiB | — | 6.33 MiB | — | — | 385.6 KiB | 3.99 MiB | 4.00 MiB | — | — | 28 | 32 | 24 | 256 |
 | makepad/desktop/counter | 12.24 MiB | 11.38 MiB | 425.4 KiB | 13.8 KiB | 2178.6 | 346.28 MiB | 281.55 MiB | 318.89 MiB | 165.59 MiB | 18.91 MiB | — | 103.22 MiB | 137.58 MiB | 3.3 | 0.3 | — | — | — | — |
 | makepad/desktop/list | 12.29 MiB | 11.41 MiB | 426.4 KiB | 13.8 KiB | 2231.6 | 348.02 MiB | 285.31 MiB | 325.52 MiB | 172.19 MiB | 21.39 MiB | — | 103.61 MiB | 137.64 MiB | 0.0 | 0.3 | — | — | — | — |
 | makepad/desktop-stock/counter | 11.67 MiB | 10.81 MiB | 425.2 KiB | 13.7 KiB | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |
