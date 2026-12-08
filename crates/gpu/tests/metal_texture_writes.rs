@@ -1,7 +1,8 @@
-//! Texture writes on the Metal device are blitted in on the GPU, in the order
-//! made, whether or not a frame is open: a fresh texture reads zero, a write
-//! past the texture's edge is cut at it, and the uploads' staging is reused
-//! with no frame presented.
+//! Texture writes on the Metal device land in the order made, whether or
+//! not a frame is open: in place where nothing can read the texture and the
+//! device's memory is the CPU's, else blitted in on the GPU. A fresh texture
+//! reads zero, a write past the texture's edge is cut at it, and the uploads'
+//! staging is reused with no frame presented.
 
 #![cfg(target_vendor = "apple")]
 
@@ -114,4 +115,25 @@ fn uploads_reuse_their_staging_with_no_frame_presented() {
         "{} staging buffers",
         gpu.staging_buffers()
     );
+}
+
+#[test]
+fn a_write_while_a_pass_is_open_is_staged_and_lands() {
+    let mut gpu = MetalBackend::new();
+    let t = texture(&mut gpu, (4, 4), TextureFormat::Rgba8Unorm, false);
+    gpu.write_texture(t, 0, 0, 4, 4, &[1u8; 64]);
+    // A fresh render target is cleared by a pass the frame keeps open, which
+    // could sample the texture: the next write waits behind it.
+    texture(&mut gpu, (4, 4), TextureFormat::Rgba8Unorm, true);
+    gpu.write_texture(t, 1, 1, 2, 2, &[5u8; 16]);
+    assert!(gpu.staging_buffers() >= 1, "the write was not staged");
+    let px = gpu.read_texture(t);
+    for y in 0..4 {
+        for x in 0..4 {
+            let inner = (1..3).contains(&x) && (1..3).contains(&y);
+            let i = (y * 4 + x) * 4;
+            let want = if inner { [5; 4] } else { [1; 4] };
+            assert_eq!(px[i..i + 4], want, "texel ({x}, {y})");
+        }
+    }
 }

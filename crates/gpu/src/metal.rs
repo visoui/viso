@@ -9,10 +9,16 @@
 //!   Apple-Silicon UMA this avoids explicit-flush bookkeeping. A write into a
 //!   buffer a frame in flight still reads is staged in a shared upload buffer
 //!   and blitted in ahead of the next pass, so the CPU never waits for it.
-//! - **Color textures use `StorageModePrivate`**: every CPU write is staged
-//!   the same way and blitted in ahead of the next pass, in the order made,
-//!   so a frame in flight keeps sampling the texels it was encoded against.
-//!   A fresh texture is cleared to zero; read-back blits into a shared buffer.
+//! - **Sampled textures are shared where the device's memory is the CPU's**
+//!   (Apple silicon), private elsewhere (Intel and discrete GPUs refuse
+//!   shared textures). A shared one no command can read — a fresh one, or
+//!   any while the GPU is idle — is written in place; every other write is
+//!   staged like a buffer's and blitted in ahead of the next pass, in the
+//!   order made, so a frame in flight keeps sampling the texels it was
+//!   encoded against. A blit is not free even once: the first after a
+//!   pause has the driver set up some 40 MiB of its own for about a second.
+//!   A fresh texture is cleared to zero; read-back blits into a shared
+//!   buffer.
 //! - **No `MTLVertexDescriptor`.** The Quad vertex shader generates the four
 //!   corner positions from `vertex_id` and reads per-instance data from a raw
 //!   buffer bound at index 1 (the same convention as the RHI's `DrawCommand`).
@@ -47,7 +53,7 @@ use objc2_metal::{
     MTLCounterSampleBufferDescriptor, MTLCounterSamplingPoint, MTLCounterSet,
     MTLCreateSystemDefaultDevice, MTLCullMode, MTLDepthStencilDescriptor, MTLDepthStencilState,
     MTLDevice, MTLGPUFamily, MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
-    MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLRenderStages, MTLResource,
     MTLResourceID, MTLResourceOptions, MTLResourceUsage, MTLSamplerAddressMode,
     MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
@@ -664,6 +670,9 @@ pub struct MetalBackend {
     clock_reported: u64,
     /// Whether a pass's depth lives in tile memory only, on a GPU that has it.
     memoryless_depth: bool,
+    /// Whether the device's memory is the CPU's: its sampled textures are
+    /// shared, written in place when no command can read them.
+    unified: bool,
     /// The memoryless depth a 2D pass of each size draws against
     /// ([`Caps::depth_2d`]), the last used first.
     depths_2d: Vec<((u32, u32), DepthTexture)>,
@@ -934,6 +943,7 @@ impl MetalBackend {
         } else {
             0
         };
+        let unified = device.hasUnifiedMemory();
         Some(Self {
             device,
             queue,
@@ -988,6 +998,7 @@ impl MetalBackend {
             pass_times,
             lost: Arc::new(AtomicBool::new(false)),
             memoryless_depth: true,
+            unified,
             depths_2d: Vec::new(),
             depth_ignored: None,
         })
@@ -1434,6 +1445,28 @@ impl MetalBackend {
         if self.is_lost() || w == 0 || h == 0 {
             return;
         }
+        if texture.storageMode() == MTLStorageMode::Shared {
+            // Nothing reads a fresh texture: zeroed in place, a strip of
+            // rows at a time.
+            let row = format.row_bytes(w);
+            let (rows, block) = (format.block_rows(h), format.block().height);
+            let strip = (ZEROS / row).clamp(1, rows as usize) as u32;
+            let zeros = vec![0u8; row * strip as usize];
+            let mut at = 0;
+            while at < rows {
+                let n = strip.min(rows - at);
+                let y = at * block;
+                write_in_place(
+                    texture,
+                    level,
+                    (0, y, w, (n * block).min(h - y)),
+                    row,
+                    &zeros,
+                );
+                at += n;
+            }
+            return;
+        }
         let device = &self.device;
         let zeros = self.zeros.get_or_insert_with(|| {
             let zeros = device
@@ -1583,8 +1616,10 @@ impl MetalBackend {
             && self.device.supportsFamily(MTLGPUFamily::Apple1);
         td.setStorageMode(if memoryless {
             objc2_metal::MTLStorageMode::Memoryless
-        } else {
+        } else if desc.render_target {
             objc2_metal::MTLStorageMode::Private
+        } else {
+            self.sampled_storage()
         });
         let mut usage = if memoryless {
             MTLTextureUsage::empty()
@@ -1605,6 +1640,31 @@ impl MetalBackend {
         self.device
             .newTextureWithDescriptor(&td)
             .expect("failed to create a Metal texture")
+    }
+
+    /// Where a texture only sampled lives: in memory the CPU shares where
+    /// the device's is the CPU's, so a write no command can read goes in
+    /// place; in the GPU's alone elsewhere.
+    fn sampled_storage(&self) -> MTLStorageMode {
+        if self.unified {
+            MTLStorageMode::Shared
+        } else {
+            MTLStorageMode::Private
+        }
+    }
+
+    /// Whether no command can read a texture now: no pass is encoded and
+    /// not committed, no staged write waits, and every command buffer
+    /// committed has completed.
+    fn reads_nothing(&self) -> bool {
+        self.open.borrow().is_none()
+            && self.copies.borrow().is_empty()
+            && self.committed.iter().all(|(_, cmd)| {
+                matches!(
+                    cmd.status(),
+                    MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
+                )
+            })
     }
 
     /// Resolve a sampler handle (see [`buffer`](Self::buffer)).
@@ -1803,6 +1863,42 @@ fn headroom(view: *mut c_void) -> f32 {
         #[cfg(not(target_os = "macos"))]
         let value: f64 = msg_send![screen, potentialEDRHeadroom];
         (value as f32).max(1.0)
+    }
+}
+
+/// Write the `w × h` region at `(x, y)` of mip `level` of `texture`, a
+/// shared texture no command reads, from `bytes`, its rows `stride` bytes
+/// apart: on the CPU, before this returns.
+fn write_in_place(
+    texture: &ProtocolObject<dyn MTLTexture>,
+    level: usize,
+    (x, y, w, h): (u32, u32, u32, u32),
+    stride: usize,
+    bytes: &[u8],
+) {
+    let region = MTLRegion {
+        origin: MTLOrigin {
+            x: x as usize,
+            y: y as usize,
+            z: 0,
+        },
+        size: MTLSize {
+            width: w as usize,
+            height: h as usize,
+            depth: 1,
+        },
+    };
+    // SAFETY: the region lies within the level (its callers cut it at the
+    // texture's edge), and `bytes`, live for the call, holds its rows of
+    // texels or blocks `stride` bytes apart, which the copy reads before it
+    // returns; no command reads the shared texture meanwhile.
+    unsafe {
+        texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+            region,
+            level,
+            NonNull::from(bytes).cast(),
+            stride,
+        );
     }
 }
 
@@ -2005,8 +2101,15 @@ impl GpuBackend for MetalBackend {
     }
 
     fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId {
-        // Every texel is written: nothing to clear first.
+        // Every texel is written: nothing to clear first. A shared texture
+        // is fresh, so nothing reads it yet.
         let texture = self.new_texture(desc);
+        if texture.storageMode() == MTLStorageMode::Shared {
+            let row = desc.format.row_bytes(desc.width);
+            let rect = (0, 0, desc.width, desc.height);
+            write_in_place(&texture, 0, rect, row, texels);
+        }
+        let shared = texture.storageMode() == MTLStorageMode::Shared;
         let id: TextureId = self
             .textures
             .insert(MetalTexture {
@@ -2016,7 +2119,9 @@ impl GpuBackend for MetalBackend {
                 layers: Vec::new(),
             })
             .into();
-        self.write_texture(id, 0, 0, desc.width, desc.height, texels);
+        if !shared {
+            self.write_texture(id, 0, 0, desc.width, desc.height, texels);
+        }
         id
     }
 
@@ -2024,8 +2129,9 @@ impl GpuBackend for MetalBackend {
         let td = MTLTextureDescriptor::new();
         td.setTextureType(objc2_metal::MTLTextureType::Type2D);
         td.setPixelFormat(pixel_format(desc.format));
-        // GPU memory alone: each level is blitted in from a staging buffer.
-        td.setStorageMode(objc2_metal::MTLStorageMode::Private);
+        // Written once, fresh: in place where shared, else each level
+        // blitted in from a staging buffer.
+        td.setStorageMode(self.sampled_storage());
         td.setUsage(MTLTextureUsage::ShaderRead);
         let count = levels.len().max(1);
         // SAFETY: positive dimensions and a level count no larger than the
@@ -2050,7 +2156,12 @@ impl GpuBackend for MetalBackend {
             let row = desc.format.row_bytes(w);
             match levels.get(k) {
                 Some(bytes) if whole && bytes.len() >= desc.format.data_size(w, h) => {
-                    self.stage_texture(texture.clone(), desc.format, k, (0, 0, w, h), row, bytes);
+                    if texture.storageMode() == MTLStorageMode::Shared {
+                        write_in_place(&texture, k, (0, 0, w, h), row, bytes);
+                    } else {
+                        let texture = texture.clone();
+                        self.stage_texture(texture, desc.format, k, (0, 0, w, h), row, bytes);
+                    }
                 }
                 _ => {
                     whole = false;
@@ -2448,6 +2559,10 @@ impl GpuBackend for MetalBackend {
         // stride.
         let (cw, ch) = (w.min(tw.saturating_sub(x)), h.min(th.saturating_sub(y)));
         if cw == 0 || ch == 0 {
+            return;
+        }
+        if tex.texture.storageMode() == MTLStorageMode::Shared && self.reads_nothing() {
+            write_in_place(&tex.texture, 0, (x, y, cw, ch), format.row_bytes(w), bytes);
             return;
         }
         // A frame in flight may sample the texture: the bytes go in on the
