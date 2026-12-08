@@ -35,7 +35,15 @@ use std::time::Duration;
 pub(crate) mod android;
 #[cfg(target_vendor = "apple")]
 mod apple;
+// A Linux build without a windowed backend reads no gamepads.
 #[cfg(any(target_os = "linux", test))]
+#[cfg_attr(
+    all(
+        target_os = "linux",
+        not(any(feature = "x11", feature = "wayland", feature = "kms"))
+    ),
+    allow(dead_code)
+)]
 mod evdev;
 #[cfg(any(all(target_arch = "wasm32", target_os = "unknown"), test))]
 mod web;
@@ -525,12 +533,26 @@ impl Pads {
     all(target_family = "wasm", not(target_os = "unknown"))
 )))]
 #[derive(Default)]
+#[cfg_attr(
+    all(
+        target_os = "linux",
+        not(any(feature = "x11", feature = "wayland", feature = "kms"))
+    ),
+    allow(dead_code)
+)]
 pub(crate) struct Gamepads(Option<Option<imp::Source>>);
 
 #[cfg(not(any(
     target_os = "android",
     all(target_family = "wasm", not(target_os = "unknown"))
 )))]
+#[cfg_attr(
+    all(
+        target_os = "linux",
+        not(any(feature = "x11", feature = "wayland", feature = "kms"))
+    ),
+    allow(dead_code)
+)]
 impl Gamepads {
     /// Whether the source was started (or found missing).
     pub(crate) fn started(&self) -> bool {
