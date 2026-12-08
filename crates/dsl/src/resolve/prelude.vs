@@ -186,6 +186,12 @@ export record ColorChanged { value: Color }
 export record TextChanged { value: String }
 export record NumberChanged { value: F64 }
 export record LinkEvent { url: String }
+// A link the app was asked to open: a URL of a scheme or an `https` link of a
+// host `[package.links]` declares.
+export record OpenUrlEvent { url: String }
+// Files of a document type `[[package.documents]]` declares that the app was
+// asked to open, by absolute path.
+export record OpenFilesEvent { paths: List<String> }
 export record SelectionChanged { value: U32 }
 // A system back action about to pop a `RouterView`'s page.
 export record BackRequest {}

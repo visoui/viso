@@ -684,6 +684,7 @@ impl NodeStore :: pub fn resolve_interaction_styles_since( &mut self, states: &S
 impl NodeStore :: pub fn resolved_font_size(&self, id: NodeId) -> Option<f32>
 impl NodeStore :: pub fn restore_handler(&mut self, id: NodeId, handler: PointerHandler)
 impl NodeStore :: pub fn restore_key_handler(&mut self, id: NodeId, handler: KeyHandler)
+impl NodeStore :: pub fn restore_open_hooks(&mut self, mut hooks: OpenHooks)
 impl NodeStore :: pub fn restore_scroll(&mut self, id: NodeId, offset: Vec2)
 impl NodeStore :: pub fn resume(&mut self)
 impl NodeStore :: pub fn resume_transition(&mut self, id: NodeId, mut moving: LookTransition)
@@ -942,6 +943,7 @@ impl NodeStore :: pub fn take_haptic(&mut self) -> Option<Haptic>
 impl NodeStore :: pub fn take_key_handler(&mut self, id: NodeId) -> Option<KeyHandler>
 impl NodeStore :: pub fn take_length_warnings(&mut self) -> Vec<LengthWarning>
 impl NodeStore :: pub fn take_link_opens(&mut self) -> Vec<Arc<str>>
+impl NodeStore :: pub fn take_open_hooks(&mut self) -> OpenHooks
 impl NodeStore :: pub fn take_paste_asks(&mut self, out: &mut Vec<(NodeId, ClipboardKinds)>)
 impl NodeStore :: pub fn take_pointer_lock_ask(&mut self) -> Option<bool>
 impl NodeStore :: pub fn take_refused(&mut self) -> Option<(ArenaFull, u32)>
@@ -1036,6 +1038,8 @@ impl NoticeKinds :: pub const VISIBLE_RANGE: Self = Self(2)
 impl NoticeKinds :: pub const ZOOM: Self = Self(128)
 impl NoticeKinds :: pub fn contains(self, other: Self) -> bool
 impl NoticeKinds :: pub fn is_empty(self) -> bool
+impl OpenHooks :: pub fn is_empty(&self) -> bool
+impl OpenHooks :: pub fn run(&mut self, opened: Opened<'_>, cx: &mut EventCx<'_>)
 impl Pace :: pub fn resolved(self, motion: &crate::theme::MotionScale) -> Pace
 impl PageTransition :: pub fn native() -> PageTransition
 impl PaintRanges :: pub fn dump(&self) -> String
@@ -2038,6 +2042,9 @@ pub enum Notice :: VideoEnded
 pub enum Notice :: VideoPlaying(bool)
 pub enum Notice :: VisibleRange
 pub enum Notice :: Zoom
+pub enum Opened<'a>
+pub enum Opened<'a> :: Files(&'a [PathBuf])
+pub enum Opened<'a> :: Url(&'a str)
 pub enum Orientation
 pub enum Orientation :: Landscape
 pub enum Orientation :: Portrait
@@ -2470,6 +2477,7 @@ pub mod navigation
 pub mod node
 pub mod notice
 pub mod number_format
+pub mod opens
 pub mod package
 pub mod page_dots
 pub mod paint
@@ -3052,6 +3060,7 @@ pub struct NodeMemory :: pub nodes: u32
 pub struct NodeMemory :: pub warm: u64
 pub struct NodeStore
 pub struct NoticeKinds(u16)
+pub struct OpenHooks
 pub struct OutlineRun
 pub struct OutlineRun :: pub atlas: TextureId
 pub struct OutlineRun :: pub color: Rgba

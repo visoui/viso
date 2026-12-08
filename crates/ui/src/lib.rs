@@ -70,6 +70,7 @@ pub mod navigation;
 pub mod node;
 pub mod notice;
 pub mod number_format;
+pub mod opens;
 pub mod page_dots;
 pub mod paint;
 mod paint_program;

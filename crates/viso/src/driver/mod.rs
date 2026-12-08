@@ -8,6 +8,7 @@ use viso_gpu::{Backend, SurfaceId};
 use viso_platform::{LogicalInsets, LogicalRect, SurroundingText, TextEntry, WindowId};
 use viso_render::{Primitive, Rect, Renderer};
 use viso_runtime::{Instant, RuntimeCx};
+use viso_ui::opens::Opened;
 use viso_ui::{
     BindingTable, Commit, ComputedStore, EffectStore, FrameRecompute, KeyRouter, NodeId, NodeStore,
     SemanticProjector, StateId, StateStore, TextEdits, TextRequest, TimerRegistry, TimerRequest,
@@ -588,10 +589,20 @@ impl<A: Application> AppDriver<A> {
             return;
         };
         for open in std::mem::take(&mut self.asked_to_open) {
-            match open {
-                Open::Url(url) => at_root(ws, |ev| app.on_open_url(ev, &url)),
-                Open::Files(paths) => at_root(ws, |ev| app.on_open_files(ev, &paths)),
+            // The views that hear it run after the app, with the same
+            // context; their hooks are out of the store it borrows.
+            let mut views = ws.store.take_open_hooks();
+            match &open {
+                Open::Url(url) => at_root(ws, |ev| {
+                    app.on_open_url(ev, url);
+                    views.run(Opened::Url(url), ev);
+                }),
+                Open::Files(paths) => at_root(ws, |ev| {
+                    app.on_open_files(ev, paths);
+                    views.run(Opened::Files(paths), ev);
+                }),
             }
+            ws.store.restore_open_hooks(views);
         }
         cx.request_redraw(ws.window);
     }

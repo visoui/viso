@@ -508,6 +508,33 @@ fn an_animation_exports_as_a_web_animation_and_its_end_as_an_event() {
     }
 }
 
+const OPENER: &str = r#"
+import viso::url::{host, path, query}
+import viso::text::parse_int
+
+export component Opener {
+    state opened = "nothing";
+    view {
+        Column {
+            on open_url(e) {
+                let id = parse_int(path(e.url)[0]) ?? 0;
+                opened = "{host(e.url)} {id} {query(e.url, "tab") ?? "-"}";
+            }
+            Text("{opened}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_link_the_page_opens_with_is_parsed_by_the_url_natives_in_script() {
+    let page = export(OPENER, false).unwrap();
+    let script = page.script.as_deref().unwrap();
+    for want in ["$.url.host(", "$.url.path(", "$.url.query(", "$.int("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+}
+
 const PULSED: &str = r#"
 export component Pulsed {
     state scaled = false;

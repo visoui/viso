@@ -534,8 +534,8 @@ static ABSOLUTE_CHILD: PropertyGroup = PropertyGroup {
     ],
 };
 
-/// The input events every layout node takes, and the end of an animation it
-/// plays.
+/// The input events every layout node takes, the end of an animation it
+/// plays, and the links and files the app is asked to open.
 const STANDARD_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::routed("click", "ClickEvent"),
     WidgetEvent::routed("tap", "TapEvent"),
@@ -565,6 +565,8 @@ const STANDARD_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::routed("drop_enter", "DropEvent"),
     WidgetEvent::routed("drop_leave", "DropEvent"),
     WidgetEvent::routed("drop_end", "DropEnd"),
+    WidgetEvent::new("open_url", "OpenUrlEvent"),
+    WidgetEvent::new("open_files", "OpenFilesEvent"),
 ];
 
 const TOGGLE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ToggleChanged")];

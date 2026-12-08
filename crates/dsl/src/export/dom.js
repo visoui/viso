@@ -2211,6 +2211,13 @@ const listen = (el, route, capture, control, fire) => {
     el.addEventListener("viso-drop", (e) => {
       if (e.target === el && e.detail.phase === phase) fire(dropEvent(el, e.detail));
     }, capture);
+  } else if (route === 45) {
+    // A page's link is its URL, when it has a fragment: at start, and at
+    // each change of the fragment.
+    if (location.hash) queueMicrotask(() => fire(rec([location.href])));
+    window.addEventListener("hashchange", () => fire(rec([location.href])));
+  } else if (route === 46) {
+    // A page is opened with no file.
   } else if (route === 43) {
     shortcut(el, fire);
   } else if (route === 35) {

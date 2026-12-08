@@ -27,6 +27,7 @@ pub fn attach(
     control: Option<Control>,
     scope: &Scope,
 ) -> Handle {
+    hear_opens(cx, host, node.id(), routes, scope);
     let routes = &sink(host, node.id(), routes, control.as_ref(), scope);
     let control_kind = control.as_ref().map(|c| c.kind);
     let (keys, pointers) = split(routes, control.as_ref());
@@ -136,6 +137,50 @@ pub fn attach_node(
     if reorders(routes) || store.is_reorder_list(id) {
         store.set_reorder_list(id, reorders(routes));
     }
+}
+
+/// Records the `open_url` and `open_files` routes of node `id` with `host`,
+/// which, the first time a node of its view hears one, registers with the
+/// tree to hear each link and file the app is asked to open while it lives.
+fn hear_opens(
+    cx: &mut BuildCx<'_>,
+    host: &Rc<RefCell<ViewHost>>,
+    id: NodeId,
+    routes: &[Route],
+    scope: &Scope,
+) {
+    let opens: Vec<Route> = routes
+        .iter()
+        .copied()
+        .filter(|route| route.event.is_app())
+        .collect();
+    let Ok(mut view) = host.try_borrow_mut() else {
+        return;
+    };
+    if opens.is_empty() && !view.hears_opens() {
+        return;
+    }
+    if !view.set_opens(id, opens, scope) {
+        return;
+    }
+    drop(view);
+    let weak = Rc::downgrade(host);
+    cx.__on_open(move |opened, cx| {
+        let Some(host) = weak.upgrade() else {
+            return false;
+        };
+        let Ok(mut host) = host.try_borrow_mut() else {
+            return true;
+        };
+        let (event, payload) = match opened {
+            viso_ui::opens::Opened::Url(url) => (EventRoute::OpenUrl, crate::route::open_url(url)),
+            viso_ui::opens::Opened::Files(paths) => {
+                (EventRoute::OpenFiles, crate::route::open_files(paths))
+            }
+        };
+        host.fire_opens(event, payload, cx);
+        true
+    });
 }
 
 /// The routes of `routes` node `id` runs itself: those its parts report,
@@ -278,6 +323,7 @@ fn split(routes: &[Route], control: Option<&Control>) -> (Option<Vec<Route>>, Op
             .copied()
             .filter(|route| {
                 !route.event.is_notice()
+                    && !route.event.is_app()
                     && (route.event.is_control()
                         || control.is_some_and(|c| c.kind.reports(route.event))
                         || route.event.by_key_handler() == key

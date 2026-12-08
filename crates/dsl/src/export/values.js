@@ -188,6 +188,76 @@ const $ = {
     sin: Math.sin, cos: Math.cos, tan: Math.tan, atan: Math.atan, atan2: Math.atan2,
     exp: Math.exp, log: Math.log, pow: Math.pow, hypot: Math.hypot,
   },
+  // `viso::text::parse_int`: a whole decimal number within `I64`, else none.
+  int(t) {
+    if (!/^[+-]?[0-9]+$/.test(t)) return null;
+    const v = BigInt(t);
+    return v === BigInt.asIntN(64, v) ? v : null;
+  },
+  // `viso::url`: a URL's parts, split and decoded as the native does.
+  url: {
+    parts(u) {
+      u = u.trim();
+      let at = u.indexOf("#");
+      const fragment = at < 0 ? "" : u.slice(at + 1);
+      if (at >= 0) u = u.slice(0, at);
+      at = u.indexOf("?");
+      const query = at < 0 ? "" : u.slice(at + 1);
+      if (at >= 0) u = u.slice(0, at);
+      let scheme = "";
+      at = u.indexOf(":");
+      if (at >= 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(u.slice(0, at))) {
+        scheme = u.slice(0, at);
+        u = u.slice(at + 1);
+      }
+      let authority = "";
+      if (u.startsWith("//")) {
+        u = u.slice(2);
+        at = u.indexOf("/");
+        authority = at < 0 ? u : u.slice(0, at);
+        u = at < 0 ? "" : u.slice(at);
+      }
+      return { scheme, authority, path: u, query, fragment };
+    },
+    decode(text, query) {
+      const bytes = [];
+      const utf8 = new TextEncoder().encode(text);
+      const hex = (b) => (b >= 48 && b <= 57 ? b - 48 : b >= 65 && b <= 70 ? b - 55 : b >= 97 && b <= 102 ? b - 87 : -1);
+      for (let i = 0; i < utf8.length; i++) {
+        const b = utf8[i];
+        if (b === 37 && i + 2 < utf8.length && hex(utf8[i + 1]) >= 0 && hex(utf8[i + 2]) >= 0) {
+          bytes.push(hex(utf8[i + 1]) * 16 + hex(utf8[i + 2]));
+          i += 2;
+        } else bytes.push(query && b === 43 ? 32 : b);
+      }
+      return new TextDecoder().decode(new Uint8Array(bytes));
+    },
+    scheme: (u) => $.url.parts(u).scheme.toLowerCase(),
+    host(u) {
+      let h = $.url.parts(u).authority;
+      const user = h.lastIndexOf("@");
+      if (user >= 0) h = h.slice(user + 1);
+      if (h.startsWith("[")) {
+        const end = h.indexOf("]");
+        if (end >= 0) h = h.slice(0, end + 1);
+      } else {
+        const colon = h.lastIndexOf(":");
+        if (colon > 0 && /^[0-9]*$/.test(h.slice(colon + 1))) h = h.slice(0, colon);
+      }
+      return $.url.decode(h, false).toLowerCase();
+    },
+    path: (u) => $.url.parts(u).path.split("/").filter((s) => s !== "").map((s) => $.url.decode(s, false)),
+    query(u, name) {
+      for (const pair of $.url.parts(u).query.split("&")) {
+        if (pair === "") continue;
+        const eq = pair.indexOf("=");
+        const key = eq < 0 ? pair : pair.slice(0, eq);
+        if ($.url.decode(key, true) === name) return $.url.decode(eq < 0 ? "" : pair.slice(eq + 1), true);
+      }
+      return null;
+    },
+    fragment: (u) => $.url.decode($.url.parts(u).fragment, false),
+  },
   // `viso::color`: a `Color` packed as the native packs it, an sRGB one as
   // its hex and one past sRGB as binary16 linear channels under bit 62.
   c: {

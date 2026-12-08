@@ -133,11 +133,17 @@ pub enum EventRoute {
     /// An `InteractiveViewer`'s `zoom_changed` (`ZoomChanged`): its content's
     /// scale or pan moved in a frame.
     ZoomChanged = 44,
+    /// Any node's `open_url` (`OpenUrlEvent`): the app was asked to open a
+    /// link of a scheme or host it declares, at launch or while it runs.
+    OpenUrl = 45,
+    /// Any node's `open_files` (`OpenFilesEvent`): the app was asked to open
+    /// files of a document type it declares.
+    OpenFiles = 46,
 }
 
 impl EventRoute {
     /// Every route, by discriminant.
-    pub const ALL: [EventRoute; 45] = [
+    pub const ALL: [EventRoute; 47] = [
         EventRoute::Click,
         EventRoute::Tap,
         EventRoute::PointerDown,
@@ -183,6 +189,8 @@ impl EventRoute {
         EventRoute::BackRequested,
         EventRoute::Triggered,
         EventRoute::ZoomChanged,
+        EventRoute::OpenUrl,
+        EventRoute::OpenFiles,
     ];
 
     /// The route of standard DSL event `event`, `None` for an event the runtime
@@ -242,6 +250,8 @@ impl EventRoute {
             EventRoute::BackRequested => "back_requested",
             EventRoute::Triggered => "triggered",
             EventRoute::ZoomChanged => "zoom_changed",
+            EventRoute::OpenUrl => "open_url",
+            EventRoute::OpenFiles => "open_files",
         }
     }
 
@@ -293,6 +303,8 @@ impl EventRoute {
             EventRoute::BackRequested => "BackRequested",
             EventRoute::Triggered => "Triggered",
             EventRoute::ZoomChanged => "ZoomChanged",
+            EventRoute::OpenUrl => "OpenUrl",
+            EventRoute::OpenFiles => "OpenFiles",
         }
     }
 
@@ -366,6 +378,13 @@ impl EventRoute {
         )
     }
 
+    /// Whether the app delivers it to every node of a view that hears it,
+    /// whatever has the focus or the pointer: a link or files the app was
+    /// asked to open.
+    pub fn is_app(self) -> bool {
+        matches!(self, EventRoute::OpenUrl | EventRoute::OpenFiles)
+    }
+
     /// Whether a control reports it, from whichever sample drives the control.
     pub fn is_control(self) -> bool {
         matches!(
@@ -416,6 +435,8 @@ pub const PAYLOAD_RECORDS: &[(&str, &[&str])] = &[
     ("VisibleRange", &["first", "last", "count"]),
     ("AnimationEnd", &["target", "finished"]),
     ("LinkEvent", &["url"]),
+    ("OpenUrlEvent", &["url"]),
+    ("OpenFilesEvent", &["paths"]),
     ("SelectionChanged", &["value"]),
     ("BackRequest", &[]),
     ("FullSwipeEvent", &["edge"]),

@@ -66,6 +66,7 @@ pub mod persist;
 mod regty;
 pub mod retype;
 pub mod theme;
+pub mod url;
 mod value;
 mod vm;
 mod wire;

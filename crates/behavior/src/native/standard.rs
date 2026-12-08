@@ -1,9 +1,9 @@
 //! The standard native libraries every registry holds: `viso::text`,
 //! `viso::math`, `viso::time`, `viso::clipboard`, `viso::appearance`,
-//! `viso::i18n`, the event methods of
-//! `viso::event`, the navigator of `viso::nav`, and the widgets of
-//! `viso::widgets`. The scheduler traits (`viso::game` and its `quick`
-//! module) are the game runtime's, registered by it.
+//! `viso::i18n`, the event methods of `viso::event`, the navigator of
+//! `viso::nav`, the widgets of `viso::widgets`, and the URL parsers of
+//! `viso::url`. The scheduler traits (`viso::game` and its `quick` module)
+//! are the game runtime's, registered by it.
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
@@ -36,6 +36,7 @@ pub const STANDARD_NAMES: &[(&str, &str)] = &[
     ("viso::event", "EVENT"),
     ("viso::nav", "NAV"),
     ("viso::widgets", "WIDGETS"),
+    ("viso::url", "URL"),
 ];
 
 /// The standard library holding the native at `path`, by its Rust name: the
@@ -64,6 +65,7 @@ pub static STANDARD: &[&NativeLibrary] = &[
     &crate::event::EVENT,
     &crate::nav::NAV,
     &super::widgets::WIDGETS,
+    &crate::url::URL,
 ];
 
 /// Text functions; `len` counts Unicode scalar values.
@@ -81,6 +83,12 @@ pub static TEXT: NativeLibrary = NativeLibrary {
         .pure(),
         crate::native!(fn "contains" |_cx, text: String, part: String| -> bool {
             Ok(text.contains(&part))
+        })
+        .pure(),
+        // A whole decimal number, its sign optional; `None` for anything
+        // else and for one past `I64`.
+        crate::native!(fn "parse_int" |_cx, text: String| -> Option<i64> {
+            Ok(text.parse().ok())
         })
         .pure(),
     ],

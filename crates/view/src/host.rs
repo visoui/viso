@@ -336,6 +336,12 @@ pub struct ViewHost {
     /// The routes each node whose parts the framework builds reports
     /// through, and the scope they run in: its parts fire them.
     sinks: Vec<Sink>,
+    /// The nodes that hear the links and files the app is asked to open,
+    /// each with those routes and the scope they run in.
+    opens: Vec<Sink>,
+    /// Whether the view registered its hook for what the app opens with
+    /// the tree.
+    hears_opens: bool,
     /// The root inputs Rust gave the view, each read through its cell.
     inputs: Vec<InputLink>,
     /// Its `@shared` states, each linked to the key it shares.
@@ -609,6 +615,8 @@ impl ViewHost {
             widgets: Vec::new(),
             nodes: crate::nodes::NodeRefs::default(),
             sinks: Vec::new(),
+            opens: Vec::new(),
+            hears_opens: false,
             inputs: Vec::new(),
             shared: Vec::new(),
             kinds,
@@ -1455,6 +1463,55 @@ impl ViewHost {
     /// Drops the routes of the nodes `live` no longer holds.
     pub(crate) fn prune_sinks(&mut self, live: impl Fn(NodeId) -> bool) {
         self.sinks.retain(|sink| live(sink.node));
+        self.opens.retain(|sink| live(sink.node));
+    }
+
+    /// Records `routes`, the `open_url` and `open_files` routes of node
+    /// `node`, in place of what it heard before, run in `scope`; whether
+    /// the view has yet to register its hook with the tree, which it then
+    /// does.
+    pub(crate) fn set_opens(
+        &mut self,
+        node: NodeId,
+        routes: Vec<crate::attach::Route>,
+        scope: &Scope,
+    ) -> bool {
+        self.opens.retain(|sink| sink.node != node);
+        if routes.is_empty() {
+            return false;
+        }
+        self.opens.push(Sink {
+            node,
+            routes: routes.into(),
+            scope: scope.clone(),
+        });
+        !std::mem::replace(&mut self.hears_opens, true)
+    }
+
+    /// Whether a node of the view hears what the app opens.
+    pub(crate) fn hears_opens(&self) -> bool {
+        !self.opens.is_empty()
+    }
+
+    /// Runs every `event` route of the nodes that hear what the app opens,
+    /// with `payload`, in the order the nodes attached.
+    pub(crate) fn fire_opens(
+        &mut self,
+        event: viso_schema::view::route::EventRoute,
+        payload: Value,
+        cells: &mut dyn StateCells,
+    ) {
+        let heard: Vec<(Box<[crate::attach::Route]>, Scope)> = self
+            .opens
+            .iter()
+            .filter(|sink| sink.routes.iter().any(|route| route.event == event))
+            .map(|sink| (sink.routes.clone(), sink.scope.clone()))
+            .collect();
+        for (routes, scope) in heard {
+            for route in routes.iter().filter(|route| route.event == event) {
+                self.dispatch(route.handler, payload.clone(), &scope, cells);
+            }
+        }
     }
 
     /// Runs each of node `node`'s routes of `event` with `payload`, as its

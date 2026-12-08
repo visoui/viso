@@ -1199,6 +1199,9 @@ pub struct NodeStore {
     /// Cold: what runs when the app goes to the background or the window
     /// closes. Empty in a tree that persists nothing.
     suspend_hooks: crate::suspend::SuspendHooks,
+    /// Cold: the views that hear the links and files the app is asked to
+    /// open. Empty in a tree none of whose views does.
+    open_hooks: crate::opens::OpenHooks,
     /// Cold: the clients the frame loop advances, each owned by a node.
     /// Empty in a window that runs no game.
     frame_clients: crate::frame_client::FrameClients,
@@ -1424,6 +1427,7 @@ impl NodeStore {
         self.pending_effects.clear();
         self.pending_projections.clear();
         self.suspend_hooks.clear();
+        self.open_hooks.clear();
         self.frame_clients.clear();
         self.scopes.clear();
         self.scope_log.clear();
@@ -2727,6 +2731,10 @@ impl NodeStore {
 
     pub(crate) fn suspend_hooks_mut(&mut self) -> &mut crate::suspend::SuspendHooks {
         &mut self.suspend_hooks
+    }
+
+    pub(crate) fn open_hooks_mut(&mut self) -> &mut crate::opens::OpenHooks {
+        &mut self.open_hooks
     }
 
     pub(crate) fn structure_hooks_mut(&mut self) -> &mut crate::structure::StructureHooks {

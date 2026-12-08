@@ -168,6 +168,20 @@ fn drop_payload(route: EventRoute, cx: &EventCx<'_>) -> Option<Value> {
     ]))
 }
 
+/// The `OpenUrlEvent` of a link the app was asked to open.
+pub(crate) fn open_url(url: &str) -> Value {
+    record([Value::str(url)])
+}
+
+/// The `OpenFilesEvent` of files the app was asked to open.
+pub(crate) fn open_files(paths: &[std::path::PathBuf]) -> Value {
+    let paths = paths
+        .iter()
+        .map(|path| Value::str(path.to_string_lossy().into_owned()))
+        .collect();
+    record([Value::List(Rc::new(paths))])
+}
+
 /// The `ClickEvent` a keyboard activation of the dispatching node delivers:
 /// at the node's middle, with the keys' modifiers.
 pub(crate) fn key_click(cx: &EventCx<'_>, held: Modifiers) -> Value {

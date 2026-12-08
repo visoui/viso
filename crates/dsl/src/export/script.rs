@@ -1601,6 +1601,12 @@ fn native(path: &str, a: &[String]) -> Option<String> {
             .contains(&name)
             .then(|| format!("$.m.{name}({})", a.join(", ")));
     }
+    if let Some(name) = path.strip_prefix("viso::url::") {
+        let known = ["scheme", "host", "path", "query", "fragment"];
+        return known
+            .contains(&name)
+            .then(|| format!("$.url.{name}({})", a.join(", ")));
+    }
     if let Some(name) = path.strip_prefix("viso::color::") {
         let known = ["p3", "oklch", "linear", "alpha", "brightness"];
         return known
@@ -1614,6 +1620,7 @@ fn native(path: &str, a: &[String]) -> Option<String> {
         "viso::text::trim" => format!("{}.trim()", arg(0)),
         "viso::text::len" => format!("BigInt([...{}].length)", arg(0)),
         "viso::text::contains" => format!("({}.includes({}) ? 1n : 0n)", arg(0), arg(1)),
+        "viso::text::parse_int" => format!("$.int({})", arg(0)),
         _ => return None,
     })
 }
