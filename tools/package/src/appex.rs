@@ -233,17 +233,6 @@ impl Extension {
         }
     }
 
-    /// Whether the system enters it through `NSExtensionMain`, for a
-    /// principal class or storyboard; else its Swift has a `@main`.
-    fn principal(own: &Dict) -> bool {
-        matches!(
-            own.get("NSExtension"),
-            Some(Value::Dict(extension))
-                if extension.get("NSExtensionPrincipalClass").is_some()
-                    || extension.get("NSExtensionMainStoryboard").is_some()
-        )
-    }
-
     /// Its Info.plist, as one of the app `app`'s extensions, for the
     /// simulator or a device.
     pub fn info_plist(&self, app: &Info, simulator: bool) -> Result<String, Problem> {
@@ -327,13 +316,14 @@ impl Extension {
             "-parse-as-library".into(),
             "-application-extension".into(),
         ];
+        // The system enters every extension through `NSExtensionMain`,
+        // which tells the extension runtime what it runs before it calls a
+        // `@main`: entered at `main`, a WidgetKit bundle traps.
+        args.extend(linker(&["-e", "_NSExtensionMain"]));
         if build.optimized {
             args.extend(["-O".into(), "-whole-module-optimization".into()]);
         } else {
             args.push("-Onone".into());
-        }
-        if Self::principal(&own) {
-            args.extend(linker(&["-e", "_NSExtensionMain"]));
         }
         let sections_dir = scratch.join("entitlements");
         if let Some(entitlements) = entitlements {
@@ -471,7 +461,6 @@ mod tests {
         assert_eq!(string("CFBundleVersion"), "7");
         assert_eq!(string("MinimumOSVersion"), "15.0");
         assert_eq!(string(apple::APP_GROUP_KEY), "group.com.example.notes");
-        assert!(!Extension::principal(&ext.own().unwrap()));
     }
 
     #[test]
@@ -485,7 +474,6 @@ mod tests {
         );
         let own = ext.own().unwrap();
         assert_eq!(ext.minimum_os(&own, &app()), "16.1");
-        assert!(Extension::principal(&own));
         let text = ext.info_plist(&app(), false).unwrap();
         assert!(text.contains("<string>VisoWidget.NotificationService</string>"));
         assert!(text.contains("<string>iPhoneOS</string>"));
