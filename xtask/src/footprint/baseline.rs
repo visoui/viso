@@ -271,6 +271,9 @@ impl Recorded {
     /// subject in place, a new one goes last. Makepad's revision and the
     /// board are kept for their rows when this run measured none of them.
     pub(super) fn merge(self, mut meta: Meta, rows: Vec<Row>) -> (Meta, Vec<Row>) {
+        let makepad = |r: &Row| r.framework == "makepad";
+        let board = |r: &Row| r.profile.ends_with("-board");
+        let (measured_makepad, measured_board) = (rows.iter().any(makepad), rows.iter().any(board));
         let mut merged = self.rows;
         for row in rows {
             match merged.iter_mut().find(|r| r.id() == row.id()) {
@@ -278,11 +281,11 @@ impl Recorded {
                 None => merged.push(row),
             }
         }
-        if meta.makepad.is_none() && merged.iter().any(|r| r.framework == "makepad") {
-            meta.makepad = self.makepad;
+        if !measured_makepad {
+            meta.makepad = self.makepad.filter(|_| merged.iter().any(makepad));
         }
-        if meta.board.is_none() && merged.iter().any(|r| r.profile.ends_with("-board")) {
-            meta.board = self.board;
+        if !measured_board {
+            meta.board = self.board.filter(|_| merged.iter().any(board));
         }
         (meta, merged)
     }
@@ -504,8 +507,10 @@ mod tests {
         let recorded = parse(&json(&meta(), &rows)).unwrap();
         let mut fresh = Row::new("viso", "headless", "list");
         fresh.set("binary_bytes", Some(1.0));
+        // The checkout beside the workspace is another revision now, and
+        // this run measured none of its rows.
         let this_run = Meta {
-            makepad: None,
+            makepad: Some("def (2026-11-17)".into()),
             board: None,
             ..meta()
         };
