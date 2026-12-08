@@ -248,6 +248,7 @@ fn android(o: &Options) -> Result<PathBuf, String> {
         ],
         manifest: root.join("crates/platform/android/AndroidManifest.xml"),
         fragments: Vec::new(),
+        libraries: Vec::new(),
     };
     let flavor = if o.release {
         android::Flavor::Release
