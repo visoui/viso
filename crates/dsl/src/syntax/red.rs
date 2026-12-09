@@ -11,10 +11,12 @@
 //! its absolute start offset, and its index among the parent's children.
 //!
 //! This is the rust-analyzer red/green design. Red nodes are created on demand as
-//! you navigate and cached per parent so repeated `children()`/`parent()` calls
-//! over the same subtree return the same `Rc`-shared handles (pointer-stable
-//! identity, and no re-walk). It is a cold-path editor/compiler structure, so the
-//! `Rc` sharing and the interior-mutable child cache are deliberate and allowed.
+//! you navigate and kept in one arena per tree, so repeated
+//! `children()`/`parent()` calls over the same subtree never re-walk it. Every
+//! handle shares the arena and nodes name each other by index, so any handle
+//! walks up to the root however long it outlives the others, and the tree goes
+//! with its last handle. It is a cold-path editor/compiler structure, so the
+//! `Rc` sharing and the interior-mutable arena are deliberate and allowed.
 //!
 //! Identity: two [`SyntaxNode`]s are the same tree position when they wrap the
 //! same green node pointer at the same absolute offset — see [`SyntaxNode::eq`].
@@ -29,33 +31,45 @@ use super::cst::{GreenChild, GreenNode, GreenToken};
 use super::kind::SyntaxKind;
 use super::span::{TextRange, TextSize};
 
-/// The shared, mutable inside of a [`SyntaxNode`]: everything a red node needs to
-/// know its place in the tree, plus a lazily-filled cache of its red children so
-/// navigation is stable and cheap on repeat.
+/// No node: the root's parent, a token's child slot, a child list not laid out.
+const NONE: u32 = u32::MAX;
+
+/// The red nodes of one tree, each built once on first navigation and kept
+/// while any handle into the tree lives. Nodes name each other by index, so
+/// the tree owns them all and no `Rc` cycle keeps a dropped tree alive.
+struct Arena {
+    nodes: Vec<NodeData>,
+    /// Every laid-out child list, one slot per green child: the child's node
+    /// index, or [`NONE`] for a token.
+    slots: Vec<u32>,
+}
+
+/// One red node: what a red node knows of its place in the tree.
 struct NodeData {
     /// The green node this red node views. The single source of truth for kind,
     /// length, and children.
     green: Rc<GreenNode>,
-    /// The parent red node, or `None` for the root. Held as an `Rc` so walking up
-    /// never rebuilds ancestors.
-    parent: Option<SyntaxNode>,
     /// This node's absolute start offset in the source (the root's is zero).
     offset: TextSize,
+    /// The parent's index, [`NONE`] for the root.
+    parent: u32,
     /// This node's index among its parent's green children (`0` for the root).
-    index_in_parent: usize,
-    /// Lazily-materialized red children, one slot per green child, filled on first
-    /// access so repeated navigation returns the same handles. `None` = not yet
-    /// built; `Some(None)` = a token slot (no red *node* there).
-    children: RefCell<Option<Vec<Option<SyntaxNode>>>>,
+    index_in_parent: u32,
+    /// Where this node's child slots start in [`Arena::slots`], [`NONE`] until
+    /// first navigated.
+    children: u32,
 }
 
 /// A node in the red tree: a positioned, navigable handle onto a [`GreenNode`].
 ///
-/// Cheap to clone (`Rc` bump). Cloning yields another handle to the *same* tree
-/// position, not a copy of the subtree.
+/// Cheap to clone (two `Rc` bumps). Cloning yields another handle to the *same*
+/// tree position, not a copy of the subtree.
 #[derive(Clone)]
 pub struct SyntaxNode {
-    data: Rc<NodeData>,
+    tree: Rc<RefCell<Arena>>,
+    id: u32,
+    green: Rc<GreenNode>,
+    offset: TextSize,
 }
 
 /// A leaf in the red tree: a positioned handle onto a [`GreenToken`].
@@ -83,113 +97,150 @@ pub enum SyntaxElement {
     Token(SyntaxToken),
 }
 
+fn index32(index: usize) -> u32 {
+    u32::try_from(index).expect("a syntax tree holds fewer than 2^32 nodes")
+}
+
 impl SyntaxNode {
     /// Builds the root red node for a green tree. Its offset is zero, it has no
     /// parent, and its index is zero.
     pub fn new_root(green: Rc<GreenNode>) -> SyntaxNode {
+        let root = NodeData {
+            green: Rc::clone(&green),
+            offset: TextSize::ZERO,
+            parent: NONE,
+            index_in_parent: 0,
+            children: NONE,
+        };
         SyntaxNode {
-            data: Rc::new(NodeData {
-                green,
-                parent: None,
-                offset: TextSize::ZERO,
-                index_in_parent: 0,
-                children: RefCell::new(None),
-            }),
+            tree: Rc::new(RefCell::new(Arena {
+                nodes: vec![root],
+                slots: Vec::new(),
+            })),
+            id: 0,
+            green,
+            offset: TextSize::ZERO,
+        }
+    }
+
+    /// The handle of node `id` of this node's tree.
+    fn at(&self, arena: &Arena, id: u32) -> SyntaxNode {
+        let node = &arena.nodes[id as usize];
+        SyntaxNode {
+            tree: Rc::clone(&self.tree),
+            id,
+            green: Rc::clone(&node.green),
+            offset: node.offset,
         }
     }
 
     /// The node's syntax kind.
     #[inline]
     pub fn kind(&self) -> SyntaxKind {
-        self.data.green.kind()
+        self.green.kind()
     }
 
     /// The green node this red node views.
     #[inline]
     pub fn green(&self) -> &Rc<GreenNode> {
-        &self.data.green
+        &self.green
     }
 
     /// The node's absolute byte range in the source.
     #[inline]
     pub fn text_range(&self) -> TextRange {
-        TextRange::new(
-            self.data.offset,
-            self.data.offset + self.data.green.text_len(),
-        )
+        TextRange::new(self.offset, self.offset + self.green.text_len())
     }
 
     /// The node's index among its parent's children (`0` for the root).
     #[inline]
     pub fn index_in_parent(&self) -> usize {
-        self.data.index_in_parent
+        self.tree.borrow().nodes[self.id as usize].index_in_parent as usize
     }
 
     /// This node's parent, or `None` if it is the root.
-    #[inline]
     pub fn parent(&self) -> Option<SyntaxNode> {
-        self.data.parent.clone()
+        let arena = self.tree.borrow();
+        let parent = arena.nodes[self.id as usize].parent;
+        (parent != NONE).then(|| self.at(&arena, parent))
     }
 
     /// Reconstructs the node's source text (equals the original slice for this
     /// span; for the root, the whole source byte-for-byte).
     pub fn text(&self) -> String {
-        self.data.green.text()
+        self.green.text()
     }
 
-    /// Ensures the child cache is materialized, then runs `f` over it. Building
-    /// the cache walks the green children once, accumulating the running offset so
-    /// each red child records its absolute position and index.
-    fn with_children<R>(&self, f: impl FnOnce(&[Option<SyntaxNode>]) -> R) -> R {
-        if self.data.children.borrow().is_none() {
-            let mut built = Vec::with_capacity(self.data.green.children().len());
-            let mut offset = self.data.offset;
-            for (index, child) in self.data.green.children().iter().enumerate() {
-                match child {
+    /// Runs `f` over the child slots, building the child nodes first: one walk
+    /// of the green children accumulates each child's absolute offset.
+    fn with_children<R>(&self, f: impl FnOnce(&Arena, &[u32]) -> R) -> R {
+        let id = self.id as usize;
+        if self.tree.borrow().nodes[id].children == NONE {
+            let mut guard = self.tree.borrow_mut();
+            let arena = &mut *guard;
+            let start = index32(arena.slots.len());
+            let mut offset = self.offset;
+            for (index, child) in self.green.children().iter().enumerate() {
+                let slot = match child {
                     GreenChild::Node(green) => {
-                        built.push(Some(SyntaxNode {
-                            data: Rc::new(NodeData {
-                                green: Rc::clone(green),
-                                parent: Some(self.clone()),
-                                offset,
-                                index_in_parent: index,
-                                children: RefCell::new(None),
-                            }),
-                        }));
+                        let child = index32(arena.nodes.len());
+                        arena.nodes.push(NodeData {
+                            green: Rc::clone(green),
+                            offset,
+                            parent: self.id,
+                            index_in_parent: index32(index),
+                            children: NONE,
+                        });
+                        child
                     }
-                    GreenChild::Token(_) => built.push(None),
-                }
+                    GreenChild::Token(_) => NONE,
+                };
+                arena.slots.push(slot);
                 offset = offset + child.text_len();
             }
-            *self.data.children.borrow_mut() = Some(built);
+            arena.nodes[id].children = start;
         }
-        let borrow = self.data.children.borrow();
-        f(borrow.as_ref().expect("children just built"))
+        let arena = self.tree.borrow();
+        let start = arena.nodes[id].children as usize;
+        f(
+            &arena,
+            &arena.slots[start..start + self.green.children().len()],
+        )
+    }
+
+    /// The first child node among `slots`, in the order `pick` walks them.
+    fn find_child(&self, pick: impl FnOnce(&[u32]) -> Option<&u32>) -> Option<SyntaxNode> {
+        self.with_children(|arena, slots| pick(slots).map(|&id| self.at(arena, id)))
     }
 
     /// This node's interior child *nodes* in source order (tokens skipped). Use
     /// [`SyntaxNode::children_with_tokens`] to include tokens.
     pub fn children(&self) -> Vec<SyntaxNode> {
-        self.with_children(|slots| slots.iter().flatten().cloned().collect())
+        self.with_children(|arena, slots| {
+            slots
+                .iter()
+                .filter(|&&id| id != NONE)
+                .map(|&id| self.at(arena, id))
+                .collect()
+        })
     }
 
     /// This node's children as [`SyntaxElement`]s in source order — nodes *and*
     /// tokens, so the walk is lossless.
     pub fn children_with_tokens(&self) -> Vec<SyntaxElement> {
-        self.with_children(|slots| {
-            let mut offset = self.data.offset;
+        self.with_children(|arena, slots| {
+            let mut offset = self.offset;
             let mut out = Vec::with_capacity(slots.len());
-            for (index, (slot, green_child)) in
-                slots.iter().zip(self.data.green.children()).enumerate()
-            {
-                match slot {
-                    Some(node) => out.push(SyntaxElement::Node(node.clone())),
-                    None => out.push(SyntaxElement::Token(SyntaxToken {
+            for (index, (&id, green_child)) in slots.iter().zip(self.green.children()).enumerate() {
+                out.push(if id == NONE {
+                    SyntaxElement::Token(SyntaxToken {
                         parent: self.clone(),
                         index_in_parent: index,
                         offset,
-                    })),
-                }
+                    })
+                } else {
+                    SyntaxElement::Node(self.at(arena, id))
+                });
                 offset = offset + green_child.text_len();
             }
             out
@@ -198,36 +249,26 @@ impl SyntaxNode {
 
     /// The first interior child node, if any.
     pub fn first_child(&self) -> Option<SyntaxNode> {
-        self.with_children(|slots| slots.iter().flatten().next().cloned())
+        self.find_child(|slots| slots.iter().find(|&&id| id != NONE))
     }
 
     /// The last interior child node, if any.
     pub fn last_child(&self) -> Option<SyntaxNode> {
-        self.with_children(|slots| slots.iter().flatten().next_back().cloned())
+        self.find_child(|slots| slots.iter().rfind(|&&id| id != NONE))
     }
 
     /// The next sibling node after this one (skipping tokens), if any.
     pub fn next_sibling(&self) -> Option<SyntaxNode> {
-        let parent = self.data.parent.as_ref()?;
-        parent.with_children(|slots| {
-            slots[self.data.index_in_parent + 1..]
-                .iter()
-                .flatten()
-                .next()
-                .cloned()
-        })
+        let index = self.index_in_parent();
+        self.parent()?
+            .find_child(|slots| slots[index + 1..].iter().find(|&&id| id != NONE))
     }
 
     /// The previous sibling node before this one (skipping tokens), if any.
     pub fn prev_sibling(&self) -> Option<SyntaxNode> {
-        let parent = self.data.parent.as_ref()?;
-        parent.with_children(|slots| {
-            slots[..self.data.index_in_parent]
-                .iter()
-                .flatten()
-                .next_back()
-                .cloned()
-        })
+        let index = self.index_in_parent();
+        self.parent()?
+            .find_child(|slots| slots[..index].iter().rfind(|&&id| id != NONE))
     }
 
     /// This node and its ancestors, innermost first, ending at the root.
@@ -277,7 +318,7 @@ impl SyntaxNode {
     /// which an identical repeated subtree would also satisfy.
     #[inline]
     pub fn ptr_eq(&self, other: &SyntaxNode) -> bool {
-        self.data.offset == other.data.offset && Rc::ptr_eq(&self.data.green, &other.data.green)
+        self.offset == other.offset && Rc::ptr_eq(&self.green, &other.green)
     }
 }
 
@@ -315,7 +356,7 @@ impl fmt::Debug for SyntaxNode {
 impl SyntaxToken {
     /// The green token this red token views, read back from the parent's children.
     fn green(&self) -> &GreenToken {
-        match &self.parent.data.green.children()[self.index_in_parent] {
+        match &self.parent.green.children()[self.index_in_parent] {
             GreenChild::Token(t) => t,
             GreenChild::Node(_) => {
                 unreachable!("SyntaxToken index must point at a green token")
