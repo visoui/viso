@@ -364,6 +364,14 @@ codegen-units = 1
 [profile.dev.package."*"]
 opt-level = 2
 
+# ttf-parser's debug assertions fire on hostile font bytes (an `sbix` strike
+# count past the table's end) where its release path refuses the font, so a
+# debug build loading an outside font must not panic on what a release build
+# turns away.
+[profile.dev.package.ttf-parser]
+debug-assertions = false
+overflow-checks = false
+
 [profile.dev.package.viso-shader]
 opt-level = 2
 

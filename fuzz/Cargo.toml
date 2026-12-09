@@ -2,8 +2,11 @@
 # process: dev frames both ways, the dev and game snapshots, input tapes, game
 # packets, AOT and view packages, behavior modules, raster, SVG, glTF and font
 # decoders, and text segmentation.
-# `cargo +nightly fuzz run <target>`; outside the workspace, as cargo-fuzz
-# builds it with its own flags.
+# `cargo +nightly fuzz run -O <target>`; outside the workspace, as cargo-fuzz
+# builds it with its own flags. `-O` takes the debug assertions and overflow
+# checks from the release profile below instead of turning them on for every
+# crate, so ttf-parser's, which fire on hostile fonts its release path
+# refuses, stay off.
 [package]
 name = "viso-fuzz"
 version = "0.1.0"
@@ -29,6 +32,14 @@ viso-text = { path = "../crates/text" }
 
 [workspace]
 members = ["."]
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+[profile.release.package.ttf-parser]
+debug-assertions = false
+overflow-checks = false
 
 [[bin]]
 name = "dev_wire"
