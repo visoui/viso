@@ -139,9 +139,10 @@ pub fn attach_node(
     }
 }
 
-/// Records the `open_url` and `open_files` routes of node `id` with `host`,
-/// which, the first time a node of its view hears one, registers with the
-/// tree to hear each link and file the app is asked to open while it lives.
+/// Records the `open_url`, `open_files` and `app_shortcut` routes of node
+/// `id` with `host`, which, the first time a node of its view hears one,
+/// registers with the tree to hear each link and file the app is asked to
+/// open, and each shortcut picked, while it lives.
 fn hear_opens(
     cx: &mut BuildCx<'_>,
     host: &Rc<RefCell<ViewHost>>,
@@ -176,6 +177,9 @@ fn hear_opens(
             viso_ui::opens::Opened::Url(url) => (EventRoute::OpenUrl, crate::route::open_url(url)),
             viso_ui::opens::Opened::Files(paths) => {
                 (EventRoute::OpenFiles, crate::route::open_files(paths))
+            }
+            viso_ui::opens::Opened::Shortcut(id) => {
+                (EventRoute::AppShortcut, crate::route::app_shortcut(id))
             }
         };
         host.fire_opens(event, payload, cx);

@@ -30,6 +30,7 @@ use crate::{
 impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     fn on_launch(&mut self, cx: &mut RuntimeCx<'_>) {
         shell::launch(cx);
+        shell::offer(cx, &self.view_shell);
         crate::paged::launch(cx.loop_waker());
         // Construct the user application now that the pump is live, then take the
         // faces it registered through `AppCx::load_font` so every window opened
@@ -911,6 +912,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     }
 
     fn on_wakeup(&mut self, cx: &mut RuntimeCx<'_>) {
+        shell::hear(&self.view_shell);
         shell::apply(cx, &mut self.shell);
         // The watchdog found the process over its memory budget: a frame
         // checks the budget and trims.
@@ -2260,6 +2262,14 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 }
                 for ws in &mut self.windows {
                     ws.wholes = super::Wholes::default();
+                    // The title the frame's handlers, continuations and
+                    // effects asked the window to show, the last one.
+                    if let Some(title) = ws.states.take_window_title_ask()
+                        && ws.title.as_ref() != Some(&title)
+                    {
+                        cx.set_window_title(ws.window, &title);
+                        ws.title = Some(title);
+                    }
                     // The headroom moves without a frame: it is read
                     // again a while on, while light past SDR white is shown.
                     ws.headroom_due = ws.shows_light().then(|| Instant::now() + HEADROOM_POLL);

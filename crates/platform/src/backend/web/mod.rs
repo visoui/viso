@@ -1481,7 +1481,7 @@ impl Window for WebWindow {
         request_frame();
     }
 
-    fn set_title(&mut self, title: &str) {
+    fn set_title(&self, title: &str) {
         if self.page.probe.is_some() {
             document().set_title(title);
         }

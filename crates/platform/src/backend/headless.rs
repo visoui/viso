@@ -286,6 +286,15 @@ impl HeadlessApp {
             .and_then(|w| w.surrounding.as_ref())
     }
 
+    /// The title `window` shows: the one it opened with, or the one set
+    /// last.
+    pub fn title(&self, window: WindowId) -> Option<String> {
+        self.windows
+            .iter()
+            .find(|w| w.id == window)
+            .map(|w| w.title.borrow().clone())
+    }
+
     /// The edit menu last shown for `window`, while it shows.
     pub fn edit_menu(&self, window: WindowId) -> Option<EditMenu> {
         self.windows
@@ -376,7 +385,7 @@ impl PlatformApp for HeadlessApp {
         let ((w, h), scale) = self.surface.unwrap_or((config.logical_size, 1.0));
         self.windows.push(HeadlessWindow {
             id,
-            title: config.title,
+            title: std::cell::RefCell::new(config.title),
             scale,
             physical_size: ((w * scale).round() as u32, (h * scale).round() as u32),
             cursor: CursorIcon::Default,
@@ -828,7 +837,7 @@ impl HeadlessGamepads {
 /// A headless window: pure state, no OS resource.
 pub struct HeadlessWindow {
     id: WindowId,
-    title: String,
+    title: std::cell::RefCell<String>,
     scale: f64,
     physical_size: (u32, u32),
     cursor: CursorIcon,
@@ -857,8 +866,8 @@ impl Window for HeadlessWindow {
         // interface parity with native windows.
     }
 
-    fn set_title(&mut self, title: &str) {
-        self.title = title.to_string();
+    fn set_title(&self, title: &str) {
+        *self.title.borrow_mut() = title.to_owned();
     }
 
     fn scale_factor(&self) -> f64 {

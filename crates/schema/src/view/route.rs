@@ -139,11 +139,14 @@ pub enum EventRoute {
     /// Any node's `open_files` (`OpenFilesEvent`): the app was asked to open
     /// files of a document type it declares.
     OpenFiles = 46,
+    /// Any node's `app_shortcut` (`AppShortcutEvent`): the user picked one
+    /// of the shortcuts offered beside the app's icon.
+    AppShortcut = 47,
 }
 
 impl EventRoute {
     /// Every route, by discriminant.
-    pub const ALL: [EventRoute; 47] = [
+    pub const ALL: [EventRoute; 48] = [
         EventRoute::Click,
         EventRoute::Tap,
         EventRoute::PointerDown,
@@ -191,6 +194,7 @@ impl EventRoute {
         EventRoute::ZoomChanged,
         EventRoute::OpenUrl,
         EventRoute::OpenFiles,
+        EventRoute::AppShortcut,
     ];
 
     /// The route of standard DSL event `event`, `None` for an event the runtime
@@ -252,6 +256,7 @@ impl EventRoute {
             EventRoute::ZoomChanged => "zoom_changed",
             EventRoute::OpenUrl => "open_url",
             EventRoute::OpenFiles => "open_files",
+            EventRoute::AppShortcut => "app_shortcut",
         }
     }
 
@@ -305,6 +310,7 @@ impl EventRoute {
             EventRoute::ZoomChanged => "ZoomChanged",
             EventRoute::OpenUrl => "OpenUrl",
             EventRoute::OpenFiles => "OpenFiles",
+            EventRoute::AppShortcut => "AppShortcut",
         }
     }
 
@@ -380,9 +386,12 @@ impl EventRoute {
 
     /// Whether the app delivers it to every node of a view that hears it,
     /// whatever has the focus or the pointer: a link or files the app was
-    /// asked to open.
+    /// asked to open, or a shortcut beside its icon picked.
     pub fn is_app(self) -> bool {
-        matches!(self, EventRoute::OpenUrl | EventRoute::OpenFiles)
+        matches!(
+            self,
+            EventRoute::OpenUrl | EventRoute::OpenFiles | EventRoute::AppShortcut
+        )
     }
 
     /// Whether a control reports it, from whichever sample drives the control.
@@ -437,6 +446,7 @@ pub const PAYLOAD_RECORDS: &[(&str, &[&str])] = &[
     ("LinkEvent", &["url"]),
     ("OpenUrlEvent", &["url"]),
     ("OpenFilesEvent", &["paths"]),
+    ("AppShortcutEvent", &["id"]),
     ("SelectionChanged", &["value"]),
     ("BackRequest", &[]),
     ("FullSwipeEvent", &["edge"]),

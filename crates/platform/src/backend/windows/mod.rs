@@ -1172,7 +1172,7 @@ impl Window for WinWindow {
         self.state.shared.borrow_mut().push_redraw(self.state.id);
     }
 
-    fn set_title(&mut self, title: &str) {
+    fn set_title(&self, title: &str) {
         let title = translate::wide(title);
         // SAFETY: `title` is NUL-terminated and outlives the call.
         let _ = unsafe { SetWindowTextW(self.state.hwnd.get(), PCWSTR(title.as_ptr())) };

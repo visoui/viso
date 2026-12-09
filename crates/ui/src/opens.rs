@@ -1,5 +1,6 @@
-//! What a tree hears of the links and files the app is asked to open: a
-//! view whose nodes handle `open_url` or `open_files` registers a hook,
+//! What a tree hears of the links and files the app is asked to open, and
+//! of the shortcuts beside its icon: a view whose nodes handle `open_url`,
+//! `open_files` or `app_shortcut` registers a hook,
 //! which the app's driver runs with the launch window's context after the
 //! app's own handler; a hook that answers `false` (its view is gone) is
 //! dropped.
@@ -16,6 +17,8 @@ pub enum Opened<'a> {
     Url(&'a str),
     /// Files of a document type it declares, by absolute path.
     Files(&'a [PathBuf]),
+    /// A shortcut beside its icon, by its id.
+    Shortcut(&'a str),
 }
 
 /// One registered hook.

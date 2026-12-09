@@ -49,6 +49,7 @@ mod scope;
 mod session;
 mod shaders;
 mod shared_state;
+mod shell;
 pub mod source_edit;
 mod tasks;
 mod text_style;
@@ -98,6 +99,7 @@ pub use session::{
     session_devices_allowed, session_history, session_host, sheet_hosts, take_session_faults,
 };
 pub use shaders::{__embedded_shader, load_shader, load_shaders, shader_params};
+pub use shell::{HostShell, install_shell};
 #[cfg(not(target_family = "wasm"))]
 pub use tick_capture::{
     close_tick_capture, hand_over_ticks, open_tick_capture, take_captured_ticks, tick_capture,
@@ -114,7 +116,7 @@ pub use widget::{RustWidget, WidgetEvents, WidgetImpl, check_widgets};
 /// Forgets what the app installed on this thread and what its views queued,
 /// so a later run on the thread starts as the first did: the persistence
 /// store (dropped here, which makes the writes it still holds durable), the
-/// clipboard, appearance and timers, the persist reports, session faults and
+/// clipboard, appearance, shell and timers, the persist reports, session faults and
 /// view mounts nobody took, the development session's settings, and the
 /// sessions' leave to open devices.
 pub fn end_run() {
@@ -122,6 +124,7 @@ pub fn end_run() {
     drop(take_persist_reports());
     install_clipboard(None);
     install_appearance(None);
+    install_shell(None);
     install_timers(None);
     drop(take_session_faults());
     session::end_run();

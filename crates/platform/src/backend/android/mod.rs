@@ -1588,7 +1588,7 @@ impl Window for AndroidWindow {
         request_frame();
     }
 
-    fn set_title(&mut self, title: &str) {
+    fn set_title(&self, title: &str) {
         jni::set_title(title);
     }
 

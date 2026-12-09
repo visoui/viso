@@ -470,7 +470,7 @@ pub trait Window {
     fn request_redraw(&self);
 
     /// Set the title-bar text.
-    fn set_title(&mut self, title: &str);
+    fn set_title(&self, title: &str);
 
     /// The display scale factor (physical pixels per logical point).
     fn scale_factor(&self) -> f64;

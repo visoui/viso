@@ -567,6 +567,7 @@ const STANDARD_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::routed("drop_end", "DropEnd"),
     WidgetEvent::new("open_url", "OpenUrlEvent"),
     WidgetEvent::new("open_files", "OpenFilesEvent"),
+    WidgetEvent::new("app_shortcut", "AppShortcutEvent"),
 ];
 
 const TOGGLE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ToggleChanged")];

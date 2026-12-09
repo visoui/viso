@@ -76,6 +76,7 @@ pub mod libraries {
     pub use crate::i18n::I18N;
     pub use crate::input::INPUT;
     pub use crate::nav::NAV;
+    pub use crate::shell::SHELL;
     pub use crate::url::URL;
 }
 pub use key_chord::{ChordKey, KeyChord};

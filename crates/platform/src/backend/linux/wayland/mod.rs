@@ -366,7 +366,7 @@ impl Window for WaylandWindow {
         self.wl.borrow_mut().state.request_redraw(self.id);
     }
 
-    fn set_title(&mut self, title: &str) {
+    fn set_title(&self, title: &str) {
         let wl = self.wl.borrow();
         if let Some(i) = wl.state.index(self.id) {
             wl.state.windows[i].toplevel.set_title(title.to_owned());

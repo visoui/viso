@@ -535,6 +535,36 @@ fn a_link_the_page_opens_with_is_parsed_by_the_url_natives_in_script() {
     }
 }
 
+const SHELLED: &str = r#"
+import viso::shell::{AppShortcut, set_window_title, set_badge, clear_badge, set_app_shortcuts}
+
+export component Shelled {
+    state count = 0;
+    view {
+        Column {
+            on app_shortcut(e) { set_window_title("Picked {e.id}"); }
+            Button("More") {
+                on click {
+                    count = count + 1;
+                    set_badge(count);
+                    set_app_shortcuts([AppShortcut::new("compose", "New").subtitle("Draft")]);
+                }
+            }
+            Button("Clear") { on click { clear_badge(); } }
+        }
+    }
+}
+"#;
+
+#[test]
+fn the_shell_natives_title_the_page_and_badge_an_installed_app() {
+    let page = export(SHELLED, false).unwrap();
+    let script = page.script.as_deref().unwrap();
+    for want in ["document.title = ", "$.badge(r", "$.badge(0n)", "rec(["] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+}
+
 const PULSED: &str = r#"
 export component Pulsed {
     state scaled = false;

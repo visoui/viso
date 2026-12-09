@@ -322,6 +322,12 @@ impl<A: Application> DrivenApp<A> {
         &self.driver().shell.shortcuts
     }
 
+    /// The title the app last gave the launch window, after the one it
+    /// opened with.
+    pub fn window_title(&self) -> Option<&str> {
+        self.driver().windows[0].title.as_deref()
+    }
+
     /// The pointer cursor last pushed to the platform for the launch
     /// window.
     pub fn cursor(&self) -> viso_platform::CursorIcon {

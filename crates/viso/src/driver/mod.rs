@@ -86,6 +86,8 @@ pub(crate) struct AppDriver<A: Application> {
     pub(crate) clipboard: Rc<viso_view::HostClipboard>,
     /// The scheme the views' `viso::appearance` natives asked for.
     pub(crate) appearance: Rc<viso_view::HostAppearance>,
+    /// The badge and shortcuts the views' `viso::shell` natives asked for.
+    pub(crate) view_shell: Rc<viso_view::HostShell>,
     /// The scheme the app chose to draw every window in; `None` follows the
     /// system.
     pub(crate) chosen_scheme: Option<viso_ui::adaptive::ColorScheme>,
@@ -258,6 +260,9 @@ pub(crate) struct WindowState {
     /// The compositor shows a system material behind the window: frames clear
     /// to transparent over it instead of the theme's background.
     pub(crate) see_through: bool,
+    /// The title the app last gave the window, after the one it opened
+    /// with.
+    pub(crate) title: Option<String>,
     /// The system appearance last reported, which the window's scheme
     /// follows while the app chose none.
     pub(crate) system_appearance: viso_platform::Appearance,
@@ -603,7 +608,10 @@ impl<A: Application> AppDriver<A> {
                     app.on_open_files(ev, paths);
                     views.run(Opened::Files(paths), ev);
                 }),
-                Open::Shortcut(id) => at_root(ws, |ev| app.on_app_shortcut(ev, id)),
+                Open::Shortcut(id) => at_root(ws, |ev| {
+                    app.on_app_shortcut(ev, id);
+                    views.run(Opened::Shortcut(id), ev);
+                }),
             }
             ws.store.restore_open_hooks(views);
         }
@@ -683,6 +691,8 @@ impl<A: Application> AppDriver<A> {
         viso_view::install_clipboard(Some(Rc::clone(&clipboard)));
         let appearance = Rc::new(viso_view::HostAppearance::default());
         viso_view::install_appearance(Some(Rc::clone(&appearance)));
+        let view_shell = Rc::new(viso_view::HostShell::default());
+        viso_view::install_shell(Some(Rc::clone(&view_shell)));
         let sleeps = Rc::new(sleeps::Sleeps::default());
         viso_view::install_timers(Some(sleeps.maker()));
         Self {
@@ -693,6 +703,7 @@ impl<A: Application> AppDriver<A> {
             pending_closes: Vec::new(),
             clipboard,
             appearance,
+            view_shell,
             chosen_scheme: None,
             sleeps,
             clipboard_reads: Vec::new(),

@@ -1237,7 +1237,7 @@ impl Window for KmsWindow {
         self.display.borrow_mut().request_redraw(self.id);
     }
 
-    fn set_title(&mut self, _title: &str) {}
+    fn set_title(&self, _title: &str) {}
 
     fn scale_factor(&self) -> f64 {
         self.display.borrow().scale

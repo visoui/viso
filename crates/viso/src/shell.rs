@@ -231,6 +231,45 @@ pub(crate) fn launch(cx: &RuntimeCx<'_>) {
     });
 }
 
+/// Tells the views what the session's platform shows, and has each ask of
+/// theirs kick the loop, which hears it.
+pub(crate) fn offer(cx: &RuntimeCx<'_>, views: &viso_view::HostShell) {
+    let waker = cx.loop_waker();
+    let shortcuts = cfg!(feature = "app-shortcuts") && cx.capabilities().app_shortcuts;
+    views.offer(cx.capabilities().badge, shortcuts, move || waker.wake());
+}
+
+/// Takes what the views' `viso::shell` natives asked since the last call,
+/// as if the app had asked it.
+pub(crate) fn hear(views: &viso_view::HostShell) {
+    use viso_behavior::shell::Badge;
+    if let Some(badge) = views.take_badge() {
+        set_badge(badge.map(|badge| match badge {
+            Badge::Count(count) => AppBadge::Count(count),
+            Badge::Label(label) => AppBadge::Label(label),
+        }));
+    }
+    let Some(shortcuts) = views.take_app_shortcuts() else {
+        return;
+    };
+    #[cfg(feature = "app-shortcuts")]
+    set_app_shortcuts(
+        shortcuts
+            .into_iter()
+            .map(|s| {
+                let shortcut = AppShortcut::new(s.id, s.title);
+                match s.subtitle.is_empty() {
+                    true => shortcut,
+                    false => shortcut.subtitle(s.subtitle),
+                }
+            })
+            .collect(),
+    );
+    // Without the feature the platform is offered none.
+    #[cfg(not(feature = "app-shortcuts"))]
+    drop(shortcuts);
+}
+
 /// Hands what the app asked down to the platform, recording it in `shown`.
 pub(crate) fn apply(cx: &mut RuntimeCx<'_>, shown: &mut Shown) {
     let (tray, badge, shortcuts) = ASKED.with(|asked| {

@@ -1,8 +1,8 @@
 //! The standard native libraries every registry holds: `viso::text`,
 //! `viso::math`, `viso::time`, `viso::clipboard`, `viso::appearance`,
 //! `viso::i18n`, the event methods of `viso::event`, the navigator of
-//! `viso::nav`, the widgets of `viso::widgets`, and the URL parsers of
-//! `viso::url`. The scheduler traits (`viso::game` and its `quick` module)
+//! `viso::nav`, the widgets of `viso::widgets`, the URL parsers of
+//! `viso::url`, and the window title, badge and shortcuts of `viso::shell`. The scheduler traits (`viso::game` and its `quick` module)
 //! are the game runtime's, registered by it.
 
 use alloc::borrow::ToOwned;
@@ -37,6 +37,7 @@ pub const STANDARD_NAMES: &[(&str, &str)] = &[
     ("viso::nav", "NAV"),
     ("viso::widgets", "WIDGETS"),
     ("viso::url", "URL"),
+    ("viso::shell", "SHELL"),
 ];
 
 /// The standard library holding the native at `path`, by its Rust name: the
@@ -66,6 +67,7 @@ pub static STANDARD: &[&NativeLibrary] = &[
     &crate::nav::NAV,
     &super::widgets::WIDGETS,
     &crate::url::URL,
+    &crate::shell::SHELL,
 ];
 
 /// Text functions; `len` counts Unicode scalar values.

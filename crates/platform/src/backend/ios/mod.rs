@@ -825,7 +825,7 @@ impl Window for IosWindow {
         request_frame();
     }
 
-    fn set_title(&mut self, title: &str) {
+    fn set_title(&self, title: &str) {
         if let Some(scene) = LOOP.with(|l| l.scene.borrow().clone()) {
             scene.setTitle(Some(&NSString::from_str(title)));
         }

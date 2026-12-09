@@ -1621,6 +1621,20 @@ fn native(path: &str, a: &[String]) -> Option<String> {
         "viso::text::len" => format!("BigInt([...{}].length)", arg(0)),
         "viso::text::contains" => format!("({}.includes({}) ? 1n : 0n)", arg(0), arg(1)),
         "viso::text::parse_int" => format!("$.int({})", arg(0)),
+        // A page's title is the window's; an installed app badges its icon;
+        // a page offers no shortcut.
+        "viso::shell::set_window_title" => format!("void (document.title = {})", arg(0)),
+        "viso::shell::set_badge" | "viso::shell::set_badge_label" => {
+            format!("$.badge({})", arg(0))
+        }
+        "viso::shell::clear_badge" => "$.badge(0n)".to_owned(),
+        "viso::shell::badge_supported" => "(navigator.setAppBadge ? 1n : 0n)".to_owned(),
+        "viso::shell::set_app_shortcuts" => "null".to_owned(),
+        "viso::shell::app_shortcuts_supported" => "0n".to_owned(),
+        "viso::shell::AppShortcut::new" => format!("rec([{}, {}, \"\"])", arg(0), arg(1)),
+        "viso::shell::AppShortcut::subtitle" => {
+            format!("rec([{0}.f[0], {0}.f[1], {1}])", arg(0), arg(1))
+        }
         _ => return None,
     })
 }

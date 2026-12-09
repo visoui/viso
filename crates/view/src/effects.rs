@@ -286,4 +286,8 @@ impl StateCells for Writes<'_, '_> {
     fn cancel_task(&mut self, id: TaskId) {
         self.0.cancel_task(id);
     }
+
+    fn ask_window_title(&mut self, title: String) {
+        self.0.set_window_title(title);
+    }
 }

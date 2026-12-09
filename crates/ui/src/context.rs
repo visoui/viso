@@ -296,6 +296,12 @@ impl<'a> UpdateCx<'a> {
         self.states.env()
     }
 
+    /// Show `title` as the title of the window this runs in, as
+    /// [`EventCx::set_window_title`] does.
+    pub fn set_window_title(&mut self, title: impl Into<String>) {
+        self.states.ask_window_title(title.into());
+    }
+
     /// The state store's [epoch](crate::StateStore::epoch): while it stands,
     /// every cell reads as it did.
     #[inline]
@@ -1431,6 +1437,14 @@ impl<'a> EventCx<'a> {
     /// shows it that frame. An app that set a theme of its own keeps it.
     pub fn set_color_scheme(&mut self, scheme: Option<crate::adaptive::ColorScheme>) {
         self.states.ask_color_scheme(scheme);
+    }
+
+    /// Show `title` as the title of the window this handler runs in, once
+    /// the frame's state settles: in its title bar, the task switcher and
+    /// the window menus, or as the page's title on the web. The last title
+    /// of a frame wins.
+    pub fn set_window_title(&mut self, title: impl Into<String>) {
+        self.states.ask_window_title(title.into());
     }
 
     /// Put `text` on the system clipboard once the handler returns: a

@@ -76,6 +76,7 @@ impl WindowState {
             maximize_cache: None,
             chrome: WindowChrome::Native,
             see_through: false,
+            title: None,
             system_appearance: viso_platform::Appearance::default(),
             chosen_scheme: None,
             hidden: false,

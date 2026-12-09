@@ -491,4 +491,8 @@ impl StateCells for Frame<'_> {
     fn cancel_task(&mut self, id: TaskId) {
         self.store.cancel_task(id);
     }
+
+    fn ask_window_title(&mut self, title: String) {
+        self.states.ask_window_title(title);
+    }
 }

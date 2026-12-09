@@ -182,6 +182,11 @@ pub(crate) fn open_files(paths: &[std::path::PathBuf]) -> Value {
     record([Value::List(Rc::new(paths))])
 }
 
+/// The `AppShortcutEvent` of a shortcut picked beside the app's icon.
+pub(crate) fn app_shortcut(id: &str) -> Value {
+    record([Value::str(id)])
+}
+
 /// The `ClickEvent` a keyboard activation of the dispatching node delivers:
 /// at the node's middle, with the keys' modifiers.
 pub(crate) fn key_click(cx: &EventCx<'_>, held: Modifiers) -> Value {

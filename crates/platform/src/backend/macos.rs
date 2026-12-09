@@ -1515,7 +1515,7 @@ impl Window for MacWindow {
         self.window.setViewsNeedDisplay(true);
     }
 
-    fn set_title(&mut self, title: &str) {
+    fn set_title(&self, title: &str) {
         self.window.setTitle(&NSString::from_str(title));
     }
 

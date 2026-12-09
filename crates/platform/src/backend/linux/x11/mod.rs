@@ -331,7 +331,7 @@ impl Window for X11Window {
         self.x11.borrow_mut().pump.push_redraw(self.id);
     }
 
-    fn set_title(&mut self, title: &str) {
+    fn set_title(&self, title: &str) {
         let x11 = self.x11.borrow();
         x11.set_title(self.xid, title);
         let _ = x11.conn.flush();

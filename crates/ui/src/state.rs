@@ -150,6 +150,9 @@ pub struct StateStore {
     pub(crate) controls: crate::control::ControlTable,
     /// The values of the window's `@shared` states.
     pub(crate) shared: crate::shared_state::SharedStates,
+    /// The title a handler asked the window to show since the driver last
+    /// looked.
+    title_ask: Option<String>,
 }
 
 impl StateStore {
@@ -162,6 +165,18 @@ impl StateStore {
     /// [`BuildCx::handle`](crate::BuildCx::handle).
     pub fn handle<H: crate::ControlHandle>(&mut self) -> H {
         H::from_id(self.controls.reserve())
+    }
+
+    /// Asks the window this store belongs to to show `title`; the driver
+    /// applies it once the frame's state settles. The last ask of a frame
+    /// wins.
+    pub fn ask_window_title(&mut self, title: String) {
+        self.title_ask = Some(title);
+    }
+
+    /// The title asked since the last call, if any.
+    pub fn take_window_title_ask(&mut self) -> Option<String> {
+        self.title_ask.take()
     }
 
     /// Allocate a state cell holding `initial`, reusing a free slot when

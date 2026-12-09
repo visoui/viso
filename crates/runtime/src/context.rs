@@ -228,6 +228,14 @@ impl<'a> RuntimeCx<'a> {
         self.app.set_fullscreen(window, fullscreen);
     }
 
+    /// Show `title` as `window`'s title: in its title bar, the task
+    /// switcher and the window menus, or as the page's title on the web.
+    pub fn set_window_title(&mut self, window: WindowId, title: &str) {
+        if let Some(window) = self.app.window(window) {
+            window.set_title(title);
+        }
+    }
+
     /// Programmatically close `window`, destroying its OS shell.
     ///
     /// The counterpart to [`create_window`](Self::create_window). The platform

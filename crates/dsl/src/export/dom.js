@@ -2216,8 +2216,8 @@ const listen = (el, route, capture, control, fire) => {
     // each change of the fragment.
     if (location.hash) queueMicrotask(() => fire(rec([location.href])));
     window.addEventListener("hashchange", () => fire(rec([location.href])));
-  } else if (route === 46) {
-    // A page is opened with no file.
+  } else if (route === 46 || route === 47) {
+    // A page is opened with no file, and offers no shortcut.
   } else if (route === 43) {
     shortcut(el, fire);
   } else if (route === 35) {

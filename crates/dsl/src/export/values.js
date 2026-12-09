@@ -194,6 +194,18 @@ const $ = {
     const v = BigInt(t);
     return v === BigInt.asIntN(64, v) ? v : null;
   },
+  // `viso::shell`'s badge on an installed app's icon, where the browser
+  // badges: a count, or a label, which shows as its number or a plain mark;
+  // zero and an empty label clear it.
+  badge(v) {
+    const n = navigator;
+    if (!n.setAppBadge) return null;
+    const count = typeof v === "bigint" ? v : /^[0-9]+$/.test(v) ? BigInt(v) : null;
+    const shown = count === null ? (v === "" ? n.clearAppBadge() : n.setAppBadge())
+      : count > 0n ? n.setAppBadge(Number(count)) : n.clearAppBadge();
+    shown.catch(() => {});
+    return null;
+  },
   // `viso::url`: a URL's parts, split and decoded as the native does.
   url: {
     parts(u) {

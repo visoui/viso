@@ -12,6 +12,7 @@ use viso_behavior::aot::{NativeCode, NativeCodeMismatch};
 use viso_behavior::event::{EventAsks, EventControl};
 use viso_behavior::native::{NativeLibrary, Natives, SchemaConflict, Services};
 use viso_behavior::persist::{PERSIST_CAPABILITY, Persist, PersistReport, Persistence};
+use viso_behavior::shell::WindowAsks;
 use viso_behavior::{
     Budget, ChunkKind, ComponentEffect, Event, Fault, FaultKind, Instance, LoadError, Module,
     Start, Text, Value, Vm,
@@ -72,6 +73,11 @@ pub trait StateCells {
     fn shared_mut(&mut self) -> Option<&mut SharedStates> {
         None
     }
+    /// Asks the window the cells belong to to show `title`; cells of no
+    /// window let it go.
+    fn ask_window_title(&mut self, title: String) {
+        let _ = title;
+    }
 }
 
 impl StateCells for StateStore {
@@ -97,6 +103,10 @@ impl StateCells for StateStore {
 
     fn shared_mut(&mut self) -> Option<&mut SharedStates> {
         Some(StateStore::shared_mut(self))
+    }
+
+    fn ask_window_title(&mut self, title: String) {
+        StateStore::ask_window_title(self, title);
     }
 }
 
@@ -132,6 +142,10 @@ impl StateCells for EventCx<'_> {
     fn shared_mut(&mut self) -> Option<&mut SharedStates> {
         Some(EventCx::__shared_states_mut(self))
     }
+
+    fn ask_window_title(&mut self, title: String) {
+        EventCx::set_window_title(self, title);
+    }
 }
 
 impl StateCells for UpdateCx<'_> {
@@ -165,6 +179,10 @@ impl StateCells for UpdateCx<'_> {
 
     fn shared_mut(&mut self) -> Option<&mut SharedStates> {
         Some(UpdateCx::__shared_states_mut(self))
+    }
+
+    fn ask_window_title(&mut self, title: String) {
+        UpdateCx::set_window_title(self, title);
     }
 }
 
@@ -573,6 +591,10 @@ impl ViewHost {
         if let Some(appearance) = crate::appearance::service() {
             vm.services_mut().insert(appearance);
         }
+        if let Some(shell) = crate::shell::service() {
+            vm.services_mut().insert(shell);
+        }
+        vm.services_mut().insert(WindowAsks::default());
         if let Some(timers) = crate::timers::service() {
             vm.services_mut().insert(timers);
         }
@@ -1584,6 +1606,15 @@ impl ViewHost {
     /// it: a mirrored cell takes the value, a tracked one a new revision, and a
     /// slot `scope` keeps its mount's value.
     pub(crate) fn write_back(&mut self, scope: &Scope, cells: &mut dyn StateCells) {
+        // What the call asked of the window lands with its writes.
+        if let Some(title) = self
+            .vm
+            .services_mut()
+            .get_mut::<WindowAsks>()
+            .and_then(|asks| asks.title.take())
+        {
+            cells.ask_window_title(title);
+        }
         self.written.clear();
         self.written.extend(self.instance.dirty());
         self.instance.clear_dirty();

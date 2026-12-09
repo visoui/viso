@@ -212,6 +212,7 @@ impl EffectCx<'_> :: pub fn env(&self) -> &crate::adaptive::AdaptiveEnv
 impl EffectCx<'_> :: pub fn get(&mut self, id: StateId) -> Option<StateValue>
 impl EffectCx<'_> :: pub fn peek(&self, id: StateId) -> Option<StateValue>
 impl EffectCx<'_> :: pub fn set(&mut self, id: StateId, value: StateValue) -> bool
+impl EffectCx<'_> :: pub fn set_window_title(&mut self, title: impl Into<String>)
 impl EffectCx<'_> :: pub fn state_epoch(&self) -> u64
 impl EffectId :: pub fn generation(self) -> u32
 impl EffectId :: pub fn index(self) -> u32
@@ -1238,6 +1239,7 @@ impl StateStore :: pub fn alloc_local(&mut self, initial: StateValue) -> StateId
 impl StateStore :: pub fn anchor_cell(&mut self, anchor: AnchorId, field: EnvField) -> Option<StateId>
 impl StateStore :: pub fn anchor_env(&mut self, node: NodeId, wake: Option<StateId>) -> AnchorId
 impl StateStore :: pub fn ask_color_scheme(&mut self, scheme: Option<ColorScheme>)
+impl StateStore :: pub fn ask_window_title(&mut self, title: String)
 impl StateStore :: pub fn bind_key(&mut self, id: StateId, key: StateKey) -> bool
 impl StateStore :: pub fn env(&self) -> &AdaptiveEnv
 impl StateStore :: pub fn env_cell(&mut self, field: EnvField) -> Option<StateId>
@@ -1265,6 +1267,7 @@ impl StateStore :: pub fn shared_mut(&mut self) -> &mut SharedStates
 impl StateStore :: pub fn slot_count(&self) -> usize
 impl StateStore :: pub fn take_color_scheme_ask(&mut self) -> Option<Option<ColorScheme>>
 impl StateStore :: pub fn take_pending(&mut self, out: &mut Vec<StateId>)
+impl StateStore :: pub fn take_window_title_ask(&mut self) -> Option<String>
 impl StateStore :: pub fn unmark_adaptive_scope(&mut self, node: NodeId) -> bool
 impl StateStore :: pub fn unmark_avoiding(&mut self, node: NodeId) -> bool
 impl StateStore :: pub fn update_env(&mut self, change: impl FnOnce(&mut Environment)) -> bool
@@ -1603,6 +1606,7 @@ impl<'a> EventCx<'a> :: pub fn set_refreshing(&mut self, id: NodeId, on: bool)
 impl<'a> EventCx<'a> :: pub fn set_semantics(&mut self, id: NodeId, semantics: crate::semantics::Semantics)
 impl<'a> EventCx<'a> :: pub fn set_sheet_detent(&mut self, id: NodeId, detent: usize)
 impl<'a> EventCx<'a> :: pub fn set_text(&mut self, id: NodeId, request: crate::content::TextRequest)
+impl<'a> EventCx<'a> :: pub fn set_window_title(&mut self, title: impl Into<String>)
 impl<'a> EventCx<'a> :: pub fn sheet_detent(&self) -> Option<usize>
 impl<'a> EventCx<'a> :: pub fn show_slider(&mut self, id: NodeId, low: f32, high: f32)
 impl<'a> EventCx<'a> :: pub fn size(&self) -> Option<Vec2>
@@ -1630,6 +1634,7 @@ impl<'a> UpdateCx<'a> :: pub fn env(&self) -> &crate::adaptive::AdaptiveEnv
 impl<'a> UpdateCx<'a> :: pub fn get(&self, id: StateId) -> Option<StateValue>
 impl<'a> UpdateCx<'a> :: pub fn set(&mut self, id: StateId, value: StateValue) -> bool
 impl<'a> UpdateCx<'a> :: pub fn set_refreshing(&mut self, id: NodeId, on: bool)
+impl<'a> UpdateCx<'a> :: pub fn set_window_title(&mut self, title: impl Into<String>)
 impl<'a> UpdateCx<'a> :: pub fn state_epoch(&self) -> u64
 impl<'scope> Scope<'scope, '_> :: pub fn spawn(&'scope self, job: impl FnOnce() + Send + 'scope)
 impl<N> MountedView<N> :: pub fn id(&self) -> NodeId
@@ -2045,6 +2050,7 @@ pub enum Notice :: VisibleRange
 pub enum Notice :: Zoom
 pub enum Opened<'a>
 pub enum Opened<'a> :: Files(&'a [PathBuf])
+pub enum Opened<'a> :: Shortcut(&'a str)
 pub enum Opened<'a> :: Url(&'a str)
 pub enum Orientation
 pub enum Orientation :: Landscape

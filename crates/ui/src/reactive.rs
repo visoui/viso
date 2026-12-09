@@ -228,6 +228,12 @@ impl EffectCx<'_> {
         self.states.env()
     }
 
+    /// Show `title` as the title of the window this runs in, as
+    /// [`EventCx::set_window_title`](crate::EventCx::set_window_title) does.
+    pub fn set_window_title(&mut self, title: impl Into<String>) {
+        self.states.ask_window_title(title.into());
+    }
+
     /// The state store's [epoch](crate::StateStore::epoch): while it stands,
     /// every cell reads as it did.
     #[inline]

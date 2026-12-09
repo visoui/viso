@@ -192,6 +192,9 @@ export record OpenUrlEvent { url: String }
 // Files of a document type `[[package.documents]]` declares that the app was
 // asked to open, by absolute path.
 export record OpenFilesEvent { paths: List<String> }
+// A shortcut beside the app's icon the user picked, by the id
+// `viso::shell::set_app_shortcuts` gave it.
+export record AppShortcutEvent { id: String }
 export record SelectionChanged { value: U32 }
 // A system back action about to pop a `RouterView`'s page.
 export record BackRequest {}

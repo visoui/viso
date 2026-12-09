@@ -51,6 +51,7 @@ impl<'a> RuntimeCx<'a> :: pub fn set_tray(&mut self, tray: Option<&viso_platform
 impl<'a> RuntimeCx<'a> :: pub fn set_window_blur(&mut self, window: WindowId, radius: Option<f32>)
 impl<'a> RuntimeCx<'a> :: pub fn set_window_material( &mut self, window: WindowId, material: viso_platform::WindowMaterial, ) -> viso_platform::WindowMaterial
 impl<'a> RuntimeCx<'a> :: pub fn set_window_mode(&mut self, window: WindowId, mode: viso_platform::WindowMode)
+impl<'a> RuntimeCx<'a> :: pub fn set_window_title(&mut self, window: WindowId, title: &str)
 impl<'a> RuntimeCx<'a> :: pub fn show_context_menu(&mut self, window: WindowId, menu: EditMenu, labels: EditLabels)
 impl<'a> RuntimeCx<'a> :: pub fn show_soft_keyboard(&mut self, window: WindowId, show: bool)
 impl<'a> RuntimeCx<'a> :: pub fn start_drag(&mut self, window: WindowId, drag: viso_platform::DragOut) -> bool

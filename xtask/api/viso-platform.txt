@@ -157,6 +157,7 @@ impl HeadlessApp :: pub fn set_locale(&mut self, locale: &str)
 impl HeadlessApp :: pub fn soft_keyboard_shown(&self, window: WindowId) -> bool
 impl HeadlessApp :: pub fn surrounding_text(&self, window: WindowId) -> Option<&SurroundingText>
 impl HeadlessApp :: pub fn text_entry(&self, window: WindowId) -> Option<TextEntry>
+impl HeadlessApp :: pub fn title(&self, window: WindowId) -> Option<String>
 impl HeadlessApp :: pub fn tray(&self) -> Option<&crate::Tray>
 impl HeadlessFeed :: pub fn add_frames(&self, frames: u32)
 impl HeadlessFeed :: pub fn push(&self, event: RawEvent)
@@ -1323,7 +1324,7 @@ pub trait Window :: fn outer_position(&self) -> Option<(f64, f64)>
 pub trait Window :: fn raw_handle(&self) -> RawWindowHandle
 pub trait Window :: fn request_redraw(&self)
 pub trait Window :: fn scale_factor(&self) -> f64
-pub trait Window :: fn set_title(&mut self, title: &str)
+pub trait Window :: fn set_title(&self, title: &str)
 pub trait Window :: fn shows_menu_bar(&self) -> bool
 pub type AudioRender = Box<dyn FnMut(&mut [f32]) + Send>
 pub type Source = i32
