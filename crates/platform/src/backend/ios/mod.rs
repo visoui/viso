@@ -419,11 +419,16 @@ fn pick_shortcut(item: &UIApplicationShortcutItem) {
 
 /// `shortcuts` as the home-screen icon's quick actions, in order, in place
 /// of those there. A quick action's icon comes only from the app's asset
-/// catalog or the system's symbols, so a shortcut's own is not shown.
+/// catalog or the system's symbols, so a shortcut's own is not shown. The
+/// home screen lists the quick actions the `Info.plist` declares first and
+/// does not merge the two lists, so a shortcut with one of their ids is left
+/// to the declared one instead of showing twice.
 #[cfg(feature = "app-shortcuts")]
 fn set_shortcut_items(mtm: MainThreadMarker, shortcuts: &[crate::AppShortcut]) {
+    let declared = declared_shortcut_types();
     let items: Vec<Retained<UIApplicationShortcutItem>> = shortcuts
         .iter()
+        .filter(|shortcut| !declared.contains(&shortcut.id))
         .map(|shortcut| {
             let subtitle = shortcut.subtitle.as_deref().map(NSString::from_str);
             // SAFETY: no user info, so its element type is moot.
@@ -441,6 +446,24 @@ fn set_shortcut_items(mtm: MainThreadMarker, shortcuts: &[crate::AppShortcut]) {
         .collect();
     UIApplication::sharedApplication(mtm)
         .setShortcutItems(Some(&NSArray::from_retained_slice(&items)));
+}
+
+/// The types of the quick actions the app's `Info.plist` declares.
+#[cfg(feature = "app-shortcuts")]
+fn declared_shortcut_types() -> Vec<String> {
+    let Some(items) = objc2_foundation::NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(ns_string!("UIApplicationShortcutItems"))
+        .and_then(|items| items.downcast::<NSArray>().ok())
+    else {
+        return Vec::new();
+    };
+    (0..items.count())
+        .filter_map(|index| {
+            let item = items.objectAtIndex(index).downcast::<NSDictionary>().ok()?;
+            let kind = item.objectForKey(ns_string!("UIApplicationShortcutItemType"))?;
+            Some(kind.downcast::<NSString>().ok()?.to_string())
+        })
+        .collect()
 }
 
 /// Queue the web link `activity` continues, if it browses one: a universal
