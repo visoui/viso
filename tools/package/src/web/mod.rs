@@ -7,6 +7,7 @@ use std::process::Command;
 
 use crate::{io, run};
 
+pub mod app;
 pub mod lazy;
 
 /// The Rust target.
@@ -254,6 +255,7 @@ pub fn mime(path: &Path) -> &'static str {
         Some("qoi") => "image/qoi",
         Some("svg") => "image/svg+xml",
         Some("json") => "application/json",
+        Some("webmanifest") => "application/manifest+json",
         _ => "application/octet-stream",
     }
 }

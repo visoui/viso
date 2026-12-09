@@ -672,6 +672,7 @@ pub fn produce(
                     worker.as_deref(),
                     job.page.as_ref(),
                     &job.whole_fonts,
+                    None,
                     cancelled,
                     sink,
                 )?;

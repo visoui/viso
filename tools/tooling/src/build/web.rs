@@ -153,6 +153,7 @@ fn kind(path: &Path) -> Option<&'static str> {
         "js" => Some("js"),
         "html" => Some("html"),
         "css" => Some("css"),
+        "webmanifest" => Some("manifest"),
         "vsb" => Some("view"),
         "ttf" | "otf" | "ttc" | "otc" => Some("font"),
         "br" => Some("brotli"),
@@ -171,9 +172,9 @@ pub struct WebPage {
 
 /// Writes the bundle of the module `wasm`, the app `bin`, into `dir`, which
 /// is empty, with the service worker `worker` when it has one, the page
-/// `page` of a `web-dom` build in place of the canvas page, and the font
-/// files `fonts` the build embedded as startup subsets; each file it wrote
-/// with its kind, by name.
+/// `page` of a `web-dom` build in place of the canvas page, the font files
+/// `fonts` the build embedded as startup subsets, and the manifest of `app`
+/// when it installs as one; each file it wrote with its kind, by name.
 #[allow(clippy::too_many_arguments)]
 pub fn bundle(
     cargo: Option<&BuildCommand>,
@@ -185,6 +186,7 @@ pub fn bundle(
     worker: Option<&str>,
     page: Option<&WebPage>,
     fonts: &[super::fonts::WholeFont],
+    app: Option<&bundle::app::WebApp<'_>>,
     cancelled: &mpsc::Receiver<()>,
     sink: &Sink,
 ) -> Result<Vec<(&'static str, PathBuf)>, BuildFailure> {
@@ -252,6 +254,9 @@ pub fn bundle(
         })?;
     }
 
+    if let Some(app) = app {
+        bundle::app::write_app(dir, app).map_err(BuildFailure::Package)?;
+    }
     let mut files = listed(dir)?;
     let compress: Vec<(&str, bool)> = vec![("br", web.brotli.value), ("gz", web.gzip.value)];
     if compress.iter().any(|(_, on)| *on) {

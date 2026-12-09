@@ -88,7 +88,8 @@ impl Platform {
             Platform::Linux => &icons.linux,
             Platform::Ios => &icons.ios,
             Platform::Android => &icons.android,
-            Platform::Web => return None,
+            // An installed web app's icon is every platform's.
+            Platform::Web => &None,
         };
         own.as_ref().or(icons.source.as_ref())
     }

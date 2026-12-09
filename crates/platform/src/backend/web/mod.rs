@@ -20,6 +20,7 @@
 
 mod access;
 mod clipboard;
+mod documents;
 mod input;
 
 use std::cell::{Cell, RefCell};
@@ -108,6 +109,9 @@ struct Loop {
     /// What the `paste` event in progress carried, for its `PasteRequested`.
     pasting: RefCell<Option<clipboard::Pasting>>,
     page: RefCell<Option<Rc<Page>>>,
+    /// The file handles the browser handed the app to open, by the path
+    /// each was delivered as.
+    documents: RefCell<Vec<(std::path::PathBuf, JsValue)>>,
 }
 
 thread_local! {
@@ -131,6 +135,7 @@ thread_local! {
         copied: RefCell::new(None),
         pasting: RefCell::new(None),
         page: RefCell::new(None),
+        documents: RefCell::new(Vec::new()),
     };
 }
 
@@ -880,7 +885,6 @@ fn report_fullscreen() {
     }
 }
 
-/// The platform string that decides the primary modifier:
 /// `navigator.setAppBadge` and `navigator.clearAppBadge`, where the browser
 /// badges an app's icon.
 fn app_badging(navigator: &web_sys::Navigator) -> Option<(js_sys::Function, js_sys::Function)> {
@@ -898,6 +902,7 @@ thread_local! {
     static IGNORE_REJECTION: Closure<dyn FnMut(JsValue)> = Closure::new(|_: JsValue| {});
 }
 
+/// The platform string that decides the primary modifier:
 /// `navigator.userAgentData.platform` where the browser has it, else
 /// `navigator.platform`.
 fn platform_name() -> String {
@@ -1124,6 +1129,7 @@ impl PlatformApp for WebApp {
         LOOP.with(|l| l.drive.set(Some(Drive::new(self, handler))));
         push(RawEvent::AppLaunched);
         open_page_link();
+        documents::listen();
         drive();
     }
 
@@ -1141,6 +1147,19 @@ impl PlatformApp for WebApp {
     }
 
     fn set_menu(&mut self, _menu: &Menu) {}
+
+    fn read_document(&mut self, path: std::path::PathBuf, done: crate::DocumentDone<Vec<u8>>) {
+        documents::read(path, done);
+    }
+
+    fn save_document(
+        &mut self,
+        path: std::path::PathBuf,
+        bytes: Vec<u8>,
+        done: crate::DocumentDone<()>,
+    ) {
+        documents::save(path, bytes, done);
+    }
 
     fn set_badge(&mut self, badge: Option<&crate::AppBadge>) {
         let navigator = dom_window().navigator();

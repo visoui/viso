@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use viso_package::android::{self, Abi, ICON_DENSITIES, Key, Packing, Sdk, Shell};
 use viso_package::archive::{self, Entry, Kind};
 use viso_package::windows::{msix, resources};
-use viso_package::{appex, apple, linux, windows};
+use viso_package::{appex, apple, linux, web, windows};
 use viso_project::{Profile, WebSettings};
 
 use super::fragments::Fragments;
@@ -432,6 +432,19 @@ fn packaged(
         Platform::Web => {
             let site = path("site");
             let worker = viso_package::fragment::worker(&built.fragments.worker);
+            // A site with an icon or kinds of file it opens installs as an
+            // app: the browser opens those files with it.
+            let icons: Vec<(u32, Vec<u8>)> = web::app::ICON_SIZES
+                .iter()
+                .filter_map(|&size| Some((size, png(size)?)))
+                .collect();
+            let app = (!icons.is_empty() || !metadata.links.documents.is_empty()).then(|| {
+                web::app::WebApp {
+                    name: &metadata.display_name,
+                    icons,
+                    documents: &metadata.links.documents,
+                }
+            });
             crate::build::web::bundle(
                 built.cargo,
                 built.exe,
@@ -442,6 +455,7 @@ fn packaged(
                 worker.as_deref(),
                 built.page,
                 built.whole_fonts,
+                app.as_ref(),
                 cancelled,
                 sink,
             )?;
