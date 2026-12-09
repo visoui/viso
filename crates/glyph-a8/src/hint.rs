@@ -83,12 +83,13 @@ impl core::fmt::Debug for HintedSize {
 impl HintedSize {
     /// [`crate::rasterize_coverage_smoothed`] of `glyph` fitted to the grid:
     /// the pen `x_offset` device pixels right of it, grown by `radius`. `None`
-    /// when the face has no outline for the glyph or fitting it fails.
+    /// when the face has no outline for the glyph, fitting it fails, or its box
+    /// is too large to rasterize.
     pub fn rasterize(&self, glyph: u16, x_offset: f32, radius: f32) -> Option<CoverageBitmap> {
         let outline = self.scaler.outline(GlyphId::new(u32::from(glyph)))?;
         let mut collected = Outline::new(1.0, x_offset);
         outline.draw(DrawMemory::Scratch, &mut collected).ok()?;
-        Some(collected.rasterize(radius))
+        collected.rasterize(radius)
     }
 }
 

@@ -81,13 +81,27 @@ impl OutlineBuilder for OutlineSink<'_> {
 /// of the rasterizer grid's edges.
 pub(crate) const MARGIN: u32 = 1;
 
+/// The largest bitmap edge, in pixels, a glyph is rasterized at: past any
+/// atlas page, so nothing is lost refusing it. An outline whose points reach
+/// far past its em (a hostile or corrupt font) is turned away here rather than
+/// sizing a grid of terabytes.
+pub(crate) const MAX_EDGE: f32 = 4096.0;
+
+/// The whole-pixel width and height of a box `right - left` by `top - bottom`
+/// pixels: `None` past [`MAX_EDGE`].
+pub(crate) fn box_size(left: f32, right: f32, top: f32, bottom: f32) -> Option<(u32, u32)> {
+    let (width, height) = ((right - left).max(0.0), (top - bottom).max(0.0));
+    (width <= MAX_EDGE && height <= MAX_EDGE).then_some((width as u32, height as u32))
+}
+
 /// Rasterize one glyph of a face to exact A8 coverage at `px_per_em`.
 ///
 /// `sfnt` and `index` are owned face bytes and face index; `glyph` is the glyph
 /// index within the face; `px_per_em` is device pixels per em (logical size
 /// times device scale). Returns `None` when the bytes do not parse as a usable
-/// face. A glyph with no outline (a space, or `.notdef` with no contour)
-/// rasterizes to a zero-area bitmap, which is `Some`, not a failure.
+/// face or the glyph's box is past [`MAX_EDGE`] pixels on a side. A glyph with
+/// no outline (a space, or `.notdef` with no contour) rasterizes to a
+/// zero-area bitmap, which is `Some`, not a failure.
 pub fn rasterize_coverage(
     sfnt: &[u8],
     index: u32,
@@ -142,8 +156,7 @@ pub fn rasterize_coverage_phased(
     let right = (x_max * scale + x_offset).ceil();
     let top = (y_max * scale).ceil();
     let bottom = (y_min * scale).floor();
-    let width = (right - left).max(0.0) as u32;
-    let height = (top - bottom).max(0.0) as u32;
+    let (width, height) = box_size(left, right, top, bottom)?;
     if x_max <= x_min || y_max <= y_min || width == 0 || height == 0 {
         return Some(CoverageBitmap::empty(left, top));
     }
@@ -286,6 +299,19 @@ mod tests {
 
         // The top-left corner of 'A' is outside the diagonal stroke, so empty.
         assert_eq!(bmp.coverage[0], 0);
+    }
+
+    /// A box past `MAX_EDGE` is refused, bare and smoothed alike, instead of
+    /// sizing a grid for it; one just inside still rasterizes.
+    #[test]
+    fn oversized_box_is_refused() {
+        let px = MAX_EDGE * 64.0;
+        assert_eq!(rasterize_coverage(DEJAVU, 0, 34, px), None);
+        assert_eq!(
+            crate::rasterize_coverage_smoothed(DEJAVU, 0, &[], 34, px, 0.0, 0.3),
+            None
+        );
+        assert!(rasterize_coverage(DEJAVU, 0, 34, 1024.0).is_some_and(|b| b.width > 0));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use ab_glyph_rasterizer::{Rasterizer, point};
 use ttf_parser::{GlyphId, OutlineBuilder};
 
 use crate::CoverageBitmap;
-use crate::raster::{MARGIN, open_face};
+use crate::raster::{MARGIN, box_size, open_face};
 
 /// [`crate::rasterize_coverage_phased`] of the outline grown by `radius`
 /// device pixels the way font smoothing grows it. A radius of zero is the
@@ -40,7 +40,7 @@ pub fn rasterize_coverage_smoothed(
     if face.outline_glyph(GlyphId(glyph), &mut outline).is_none() {
         return Some(CoverageBitmap::empty(0.0, 0.0));
     }
-    Some(outline.rasterize(radius))
+    outline.rasterize(radius)
 }
 
 /// A device-pixel point, y up.
@@ -98,20 +98,19 @@ impl Outline {
     }
 
     /// The coverage of the outline grown by `radius` device pixels, on a box
-    /// of whole pixels.
-    pub(crate) fn rasterize(mut self, radius: f32) -> CoverageBitmap {
+    /// of whole pixels: `None` when the box is too large to rasterize.
+    pub(crate) fn rasterize(mut self, radius: f32) -> Option<CoverageBitmap> {
         self.finish();
         let mut bounds = Bounds::default();
         self.walk(radius, &mut bounds);
         let Some([x_min, y_min, x_max, y_max]) = bounds.0 else {
-            return CoverageBitmap::empty(0.0, 0.0);
+            return Some(CoverageBitmap::empty(0.0, 0.0));
         };
         let (left, right) = (x_min.floor(), x_max.ceil());
         let (top, bottom) = (y_max.ceil(), y_min.floor());
-        let width = (right - left).max(0.0) as u32;
-        let height = (top - bottom).max(0.0) as u32;
+        let (width, height) = box_size(left, right, top, bottom)?;
         if width == 0 || height == 0 {
-            return CoverageBitmap::empty(left, top);
+            return Some(CoverageBitmap::empty(left, top));
         }
 
         // Drawn a pixel in from every edge of a grid a pixel bigger all
@@ -136,13 +135,13 @@ impl Outline {
                 coverage[(y * width + x) as usize] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         });
-        CoverageBitmap {
+        Some(CoverageBitmap {
             width,
             height,
             left,
             top,
             coverage,
-        }
+        })
     }
 
     /// Walks the outline grown by `radius` into `sink`, or as it is when the
