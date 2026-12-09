@@ -11,10 +11,11 @@ on:
 jobs:
   build-and-gate:
     runs-on: ubuntu-latest
-    # The workspace's debug build and tests outgrow the runner's disk with
-    # full debug info: line tables keep backtraces readable.
+    # Debug info is nearly all of a test binary (some 100 MB of each, and
+    # the workspace links hundreds), which outgrows the runner's disk; a
+    # panic still names its line without it.
     env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
       # The runner's preinstalled SDKs this job never uses, for disk.
       - name: Free disk space
@@ -57,6 +58,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "false"
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
