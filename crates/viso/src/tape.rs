@@ -189,6 +189,9 @@ impl TapeRecorder {
                 _ => return,
             },
             InputSample::PasteRequest(_) => return,
+            // A fill names its fields by ids a replay's tree does not keep,
+            // and holds what the user's password manager saved.
+            InputSample::Autofill(_) => return,
             InputSample::Copy(c) => TapeInput::Copy { cut: c.cut },
             // A drag the OS ran is the OS's: a replay starts none to end.
             InputSample::DragEnded { .. } => return,

@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use crate::accessibility::AccessRequest;
 use crate::clipboard::{ClipboardData, ClipboardReply, PasteReply};
-use crate::control::{LogicalRect, WindowId};
+use crate::control::{FilledField, LogicalRect, WindowId};
 use crate::menu::MenuCommandId;
 
 pub use crate::cursor::CursorIcon;
@@ -1085,6 +1085,13 @@ pub enum RawEvent {
     ImePreedit(RawImePreedit),
     /// An input method's edit of the text around the caret.
     ImeEdit(RawImeEdit),
+    /// The system's fill service filled fields of `window`'s form, those
+    /// it was shown through
+    /// [`PlatformApp::set_fill_fields`](crate::PlatformApp::set_fill_fields).
+    Autofill {
+        window: WindowId,
+        fills: Vec<FilledField>,
+    },
     /// The user picked a custom application-menu item; carries the app-assigned
     /// [`MenuCommandId`](crate::menu::MenuCommandId). Standard actions (Quit,
     /// Close, …) route through the OS instead and never surface here.

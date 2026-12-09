@@ -722,6 +722,7 @@ pub enum RawEvent :: Accessibility
 pub enum RawEvent :: AppLaunched
 pub enum RawEvent :: AppShortcut
 pub enum RawEvent :: AppearanceChanged(Appearance)
+pub enum RawEvent :: Autofill
 pub enum RawEvent :: CloseRequested
 pub enum RawEvent :: CopyRequested
 pub enum RawEvent :: DisplayFeaturesChanged
@@ -1033,6 +1034,16 @@ pub struct EditMenu :: pub select_all: bool
 pub struct Fault
 pub struct Fault :: pub name: &'static str
 pub struct Fault :: pub text: String
+pub struct FillField
+pub struct FillField :: pub area: LogicalRect
+pub struct FillField :: pub autofill: Autofill
+pub struct FillField :: pub focused: bool
+pub struct FillField :: pub id: u64
+pub struct FillField :: pub secure: bool
+pub struct FillField :: pub text: String
+pub struct FilledField
+pub struct FilledField :: pub id: u64
+pub struct FilledField :: pub text: String
 pub struct FrameTiming
 pub struct FrameTiming :: pub refresh_interval: std::time::Duration
 pub struct FrameTiming :: pub target_present: Instant
@@ -1116,6 +1127,7 @@ pub struct PlatformCaps :: pub badge: bool
 pub struct PlatformCaps :: pub context_menu: bool
 pub struct PlatformCaps :: pub custom_cursors: bool
 pub struct PlatformCaps :: pub edit_menu: bool
+pub struct PlatformCaps :: pub fill_form: bool
 pub struct PlatformCaps :: pub ime: bool
 pub struct PlatformCaps :: pub loupe: bool
 pub struct PlatformCaps :: pub menus: bool
@@ -1298,6 +1310,7 @@ pub trait PlatformApp :: fn set_color_scheme(&mut self, scheme: Option<ColorSche
 pub trait PlatformApp :: fn set_cursor(&mut self, window: WindowId, icon: CursorIcon)
 pub trait PlatformApp :: fn set_draggable_regions(&mut self, window: WindowId, regions: &[LogicalRect])
 pub trait PlatformApp :: fn set_edit_menu(&mut self, window: WindowId, menu: Option<EditMenu>)
+pub trait PlatformApp :: fn set_fill_fields(&mut self, window: WindowId, fields: &[FillField])
 pub trait PlatformApp :: fn set_fullscreen(&mut self, window: WindowId, fullscreen: bool)
 pub trait PlatformApp :: fn set_loupe(&mut self, window: WindowId, loupe: Option<Loupe>)
 pub trait PlatformApp :: fn set_maximize_region(&mut self, window: WindowId, region: Option<LogicalRect>)

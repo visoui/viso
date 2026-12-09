@@ -1331,6 +1331,7 @@ impl PlatformApp for WebApp {
             tray: false,
             badge: app_badging(&dom_window().navigator()).is_some(),
             app_shortcuts: false,
+            fill_form: false,
         }
     }
 

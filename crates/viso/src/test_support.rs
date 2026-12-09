@@ -328,6 +328,12 @@ impl<A: Application> DrivenApp<A> {
         self.driver().windows[0].title.as_deref()
     }
 
+    /// The fields the launch window last showed the system's fill service,
+    /// on a host that sees a whole form.
+    pub fn fill_form(&self) -> &[viso_platform::FillField] {
+        &self.driver().windows[0].fill_form
+    }
+
     /// The pointer cursor last pushed to the platform for the launch
     /// window.
     pub fn cursor(&self) -> viso_platform::CursorIcon {

@@ -104,9 +104,9 @@ pub use accessibility::{
 };
 pub use clipboard::{ClipboardData, ClipboardImage, ClipboardKinds, ClipboardReply, PasteReply};
 pub use control::{
-    Autofill, ControlFlow, DEFAULT_FRAME_BUDGET, EditLabels, EditMenu, EditMenuAction, InputKind,
-    LogicalRect, Loupe, PlatformCaps, PlatformError, SurroundingText, TextEntry, WindowChrome,
-    WindowConfig, WindowId, WindowMaterial, WindowMode,
+    Autofill, ControlFlow, DEFAULT_FRAME_BUDGET, EditLabels, EditMenu, EditMenuAction, FillField,
+    FilledField, InputKind, LogicalRect, Loupe, PlatformCaps, PlatformError, SurroundingText,
+    TextEntry, WindowChrome, WindowConfig, WindowId, WindowMaterial, WindowMode,
 };
 pub use cursor::{CursorError, CursorImage, CustomCursor, MAX_CURSOR_SIDE, ScaledCursor};
 pub use drop::{
@@ -342,6 +342,15 @@ pub trait PlatformApp {
     /// method then makes of it arrives as [`RawEvent::ImeEdit`].
     fn set_surrounding_text(&mut self, window: WindowId, text: Option<&SurroundingText>) {
         let _ = (window, text);
+    }
+
+    /// Show the system's fill service the fields of `window` that ask to be
+    /// filled, the focused one among them, whenever one of them changes:
+    /// what it fills them with arrives as [`RawEvent::Autofill`]. Only where
+    /// [`PlatformCaps::fill_form`] holds; elsewhere the service sees the
+    /// focused field's [`TextEntry::autofill`] alone.
+    fn set_fill_fields(&mut self, window: WindowId, fields: &[FillField]) {
+        let _ = (window, fields);
     }
 
     /// Show or hide the on-screen keyboard. A no-op where there is none.

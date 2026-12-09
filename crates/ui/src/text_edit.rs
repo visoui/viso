@@ -2055,6 +2055,9 @@ pub struct TextEdits {
     /// buffer whose owner was freed is never lent to the node that reuses its
     /// index.
     buffers: Vec<Option<(NodeId, Box<Buffer>)>>,
+    /// The nodes `buffers` holds one for, in no order: what a walk over
+    /// every field reads in place of the dense index.
+    nodes: Vec<NodeId>,
     /// Nodes whose text [`reconcile`] changed since the driver last drained them
     /// with [`TextEdits::take_changed`], in edit order, each at most once.
     changed: Vec<NodeId>,
@@ -2070,6 +2073,7 @@ impl TextEdits {
     /// when the tree is rebuilt wholesale.
     pub fn clear(&mut self) {
         self.buffers.clear();
+        self.nodes.clear();
         self.changed.clear();
     }
 
@@ -2087,7 +2091,24 @@ impl TextEdits {
         if i >= self.buffers.len() {
             self.buffers.resize_with(i + 1, || None);
         }
-        self.buffers[i] = Some((node, buffer));
+        if let Some((held, _)) = self.buffers[i].replace((node, buffer)) {
+            self.forget(held);
+        }
+        self.nodes.push(node);
+    }
+
+    /// Drops `node` from [`Self::nodes`].
+    fn forget(&mut self, node: NodeId) {
+        if let Some(at) = self.nodes.iter().position(|&n| n == node) {
+            self.nodes.swap_remove(at);
+        }
+    }
+
+    /// Every field's node and buffer, in no order.
+    pub fn fields(&self) -> impl Iterator<Item = (NodeId, &Buffer)> {
+        self.nodes
+            .iter()
+            .filter_map(|&node| self.get(node).map(|buffer| (node, buffer)))
     }
 
     /// The buffer registered for `node`, if any.
@@ -2112,10 +2133,12 @@ impl TextEdits {
     /// it to the node that rebuilds `node`.
     pub fn take(&mut self, node: NodeId) -> Option<Box<Buffer>> {
         let slot = self.buffers.get_mut(node.index() as usize)?;
-        match slot {
+        let buffer = match slot {
             Some((owner, _)) if *owner == node => slot.take().map(|(_, buffer)| buffer),
             _ => None,
-        }
+        }?;
+        self.forget(node);
+        Some(buffer)
     }
 
     /// `node`'s buffer, starting it an empty one if it has none. The router
@@ -2131,7 +2154,7 @@ impl TextEdits {
     /// Whether any buffer is registered (lets a frame skip reconcile entirely).
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.buffers.iter().all(|b| b.is_none())
+        self.nodes.is_empty()
     }
 }
 
@@ -2217,6 +2240,7 @@ pub fn reconcile(
             // The node was freed (whole-tree rebuild raced the registry clear);
             // drop the stale buffer defensively.
             edits.buffers[i] = None;
+            edits.forget(node);
             continue;
         }
         let placed = geometry.and_then(|g| g.layout(node)).map(|layout| {

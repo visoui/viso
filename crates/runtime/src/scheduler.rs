@@ -27,9 +27,9 @@ use crate::context::RuntimeCx;
 use crate::driver::{FrameDriver, Lifecycle};
 use crate::frame::run_frame;
 use crate::input::{
-    CopySample, DropSample, EditMenuSample, GestureSample, ImeEditSample, ImePreeditSample,
-    InputSample, KeySample, Modifiers, PasteRequestSample, PasteSample, PointerPhase,
-    PointerSample, ScrollSample, TextSample,
+    AutofillSample, CopySample, DropSample, EditMenuSample, GestureSample, ImeEditSample,
+    ImePreeditSample, InputSample, KeySample, Modifiers, PasteRequestSample, PasteSample,
+    PointerPhase, PointerSample, ScrollSample, TextSample,
 };
 use crate::schedule::{RedrawReason, RedrawReasons};
 
@@ -401,6 +401,7 @@ fn input_window(event: &RawEvent) -> Option<WindowId> {
         RawEvent::Text(t) => t.window,
         RawEvent::ImePreedit(p) => p.window,
         RawEvent::ImeEdit(e) => e.window,
+        RawEvent::Autofill { window, .. } => *window,
         RawEvent::Scroll(s) => s.window,
         RawEvent::Gesture(g) => g.window,
         RawEvent::Paste { window, .. }
@@ -579,6 +580,14 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
                         window: e.window,
                         edit: e.edit,
                     }),
+                    self.clock.peek(),
+                );
+                self.reasons.add(RedrawReason::InputDirty);
+            }
+            RawEvent::Autofill { window, fills } => {
+                // A fill service's fill of fields of the form.
+                self.driver.on_input(
+                    InputSample::Autofill(AutofillSample { window, fills }),
                     self.clock.peek(),
                 );
                 self.reasons.add(RedrawReason::InputDirty);

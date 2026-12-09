@@ -16,8 +16,8 @@
 
 pub use viso_platform::{
     ClipboardData, ClipboardImage, ClipboardKinds, ClipboardReply, DropAction, DropOffer,
-    DropPhase, DropReply, GesturePhase, ImeEdit, KeyCode as Key, PasteReply, PointerId,
-    PointerKind, PreeditClauses, ScrollPhase, primary_is_logo,
+    DropPhase, DropReply, FilledField, GesturePhase, ImeEdit, KeyCode as Key, PasteReply,
+    PointerId, PointerKind, PreeditClauses, ScrollPhase, primary_is_logo,
 };
 use viso_platform::{EditMenuAction, WindowId};
 
@@ -155,6 +155,13 @@ pub struct ImeEditSample {
     pub edit: ImeEdit,
 }
 
+/// What the system's fill service put in fields of a window's form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutofillSample {
+    pub window: WindowId,
+    pub fills: Vec<FilledField>,
+}
+
 /// A step of a drag from outside the app, at (`x`, `y`) in physical pixels.
 /// The driver answers through `reply` with what a drop there would do.
 #[derive(Debug, Clone, PartialEq)]
@@ -230,6 +237,8 @@ pub enum InputSample {
     ImePreedit(ImePreeditSample),
     /// An input method's edit of the text around the caret.
     ImeEdit(ImeEditSample),
+    /// The system's fill service filled fields of the form.
+    Autofill(AutofillSample),
     /// A paste gesture asking which kinds the focused content takes.
     PasteRequest(PasteRequestSample),
     /// What the clipboard holds for a paste.
@@ -265,6 +274,7 @@ impl InputSample {
             InputSample::Text(t) => t.window,
             InputSample::ImePreedit(p) => p.window,
             InputSample::ImeEdit(e) => e.window,
+            InputSample::Autofill(a) => a.window,
             InputSample::PasteRequest(p) => p.window,
             InputSample::Paste(p) => p.window,
             InputSample::Copy(c) => c.window,

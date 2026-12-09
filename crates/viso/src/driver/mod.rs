@@ -40,6 +40,19 @@ pub(crate) const PANEL_ONLY: bool = cfg!(all(
     not(test),
 ));
 
+/// What a field shown the system's fill service is, and what changes it:
+/// its node, hint and flags, its box in whole points and its text's
+/// revision.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FillKey {
+    pub(crate) node: NodeId,
+    pub(crate) autofill: viso_platform::Autofill,
+    pub(crate) secure: bool,
+    pub(crate) focused: bool,
+    pub(crate) area: [i32; 4],
+    pub(crate) revision: viso_text::ime::Revision,
+}
+
 /// What a field's surrounding text was made from: the field, its text's
 /// revision, the selection's anchor and focus and the composition's range.
 pub(crate) type SurroundingKey = (
@@ -345,6 +358,12 @@ pub(crate) struct WindowState {
     /// platform, with the field, its text's revision, selection and
     /// composition it was made from; `None` while none is shown.
     pub(crate) surrounding: Option<(SurroundingKey, Option<SurroundingText>)>,
+    /// The fields last shown the system's fill service, where it sees a
+    /// whole form, top to bottom, and what each was made from.
+    pub(crate) fill_form: Vec<viso_platform::FillField>,
+    pub(crate) fill_keys: Vec<FillKey>,
+    /// The keys being gathered, kept for their room.
+    pub(crate) fill_scratch: Vec<FillKey>,
     /// The edit menu last pushed to the platform, while it shows.
     pub(crate) edit_menu: Option<viso_platform::EditMenu>,
     /// The context menu last asked for, while the field asks for it.

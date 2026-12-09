@@ -528,10 +528,14 @@ public class VisoActivity extends Activity
         runOnUiThread(() -> view.setSoftKeyboard(show));
     }
 
-    void setTextInput(boolean enabled, boolean secure, int kind, int fill, boolean multiline,
+    void setTextInput(boolean enabled, boolean secure, int kind, boolean multiline,
             float x, float y, float width, float height) {
         runOnUiThread(() -> view.setTextInput(
-                enabled, secure, kind, fill, multiline, x, y, width, height));
+                enabled, secure, kind, multiline, x, y, width, height));
+    }
+
+    void setFillFields(int[] ids, int[] hints, int[] flags, int[] bounds, String[] texts) {
+        runOnUiThread(() -> view.setFillFields(ids, hints, flags, bounds, texts));
     }
 
     void setSurrounding(boolean shown, String text, long offset, int anchor, int focus,
@@ -999,6 +1003,9 @@ public class VisoActivity extends Activity
      * in, or select (2) from {@code start} to {@code end}.
      */
     static native void nativeImeEdit(int kind, long start, long end, String text, int caret);
+
+    /** A fill service filled the fields of virtual ids {@code ids} with {@code texts}. */
+    static native void nativeFill(int[] ids, String[] texts);
 
     static native void nativeOpenUrl(String url);
     static native void nativeOpenFiles(String[] paths);

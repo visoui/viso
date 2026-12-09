@@ -772,6 +772,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     &mut ws.route_chain,
                 );
             }
+            viso_runtime::InputSample::Autofill(a) => ws.fill(a.fills),
             viso_runtime::InputSample::Scroll(s) => {
                 if ws.drawn_menu.shown() == Some(edit_menu::MenuLook::List) {
                     ws.close_drawn_menu();
@@ -2033,6 +2034,11 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // reconvert, correct and predict.
                     if let Some(text) = ws.surrounding_changed() {
                         cx.set_surrounding_text(ws.window, text.as_ref());
+                    }
+                    // The fields a fill service sees, where it fills a whole
+                    // form at once.
+                    if cx.capabilities().fill_form && ws.fill_form_changed() {
+                        cx.set_fill_fields(ws.window, &ws.fill_form);
                     }
                     // A drag carried past the window's edge goes on as the
                     // OS's, where the OS takes one.

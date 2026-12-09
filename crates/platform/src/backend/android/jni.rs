@@ -50,6 +50,7 @@ unsafe impl<T> Sync for Global<T> {}
 struct Methods {
     set_soft_keyboard: Global<jmethodID>,
     set_text_input: Global<jmethodID>,
+    set_fill_fields: Global<jmethodID>,
     set_surrounding: Global<jmethodID>,
     set_edit_menu: Global<jmethodID>,
     set_loupe: Global<jmethodID>,
@@ -311,7 +312,6 @@ pub(super) fn set_text_input(
     caret: Option<[f32; 4]>,
     secure: bool,
     kind: InputKind,
-    autofill: Option<crate::Autofill>,
     multiline: bool,
 ) {
     let [x, y, w, h] = caret.unwrap_or_default();
@@ -326,20 +326,12 @@ pub(super) fn set_text_input(
         InputKind::Url => 6,
         InputKind::Search => 7,
     };
-    // An index into `VisoView.FILL_HINTS`, `-1` for none.
-    let fill = autofill.map_or(-1, |hint| {
-        crate::Autofill::ALL
-            .iter()
-            .position(|&h| h == hint)
-            .map_or(-1, |at| at as jint)
-    });
     call_void(
         |m| m.set_text_input,
         &[
             jvalue { z: caret.is_some() },
             jvalue { z: secure },
             jvalue { i: kind },
-            jvalue { i: fill },
             jvalue { z: multiline },
             jvalue { f: x },
             jvalue { f: y },
@@ -347,6 +339,67 @@ pub(super) fn set_text_input(
             jvalue { f: h },
         ],
     );
+}
+
+/// Show the view the fields a fill service sees, by their virtual `ids`,
+/// in its pixels at `density`.
+pub(super) fn set_fill_fields(fields: &[crate::FillField], ids: &[i32], density: f64) {
+    let Some(env) = env() else {
+        return;
+    };
+    // An index into `VisoView.FILL_HINTS` each.
+    let hints: Vec<jint> = fields
+        .iter()
+        .map(|f| {
+            crate::Autofill::ALL
+                .iter()
+                .position(|&h| h == f.autofill)
+                .map_or(-1, |at| at as jint)
+        })
+        .collect();
+    // `VisoView.FILL_SECURE` and `FILL_FOCUSED`.
+    let flags: Vec<jint> = fields
+        .iter()
+        .map(|f| jint::from(f.secure) | jint::from(f.focused) << 1)
+        .collect();
+    let px = |v: f64| (v * density).round() as jint;
+    let bounds: Vec<jint> = fields
+        .iter()
+        .flat_map(|f| {
+            let r = f.area;
+            [px(r.x), px(r.y), px(r.width), px(r.height)]
+        })
+        .collect();
+    // SAFETY: `env` is this thread's environment. Each local reference is
+    // made here and deleted after the call; each array is sized for what is
+    // copied into it.
+    unsafe {
+        let ids = new_ints(env, ids);
+        let (hints, flags, bounds) = (
+            new_ints(env, &hints),
+            new_ints(env, &flags),
+            new_ints(env, &bounds),
+        );
+        let texts = new_strings(env, fields.iter().map(|f| f.text.as_str()));
+        let locals = [ids, hints, flags, bounds, texts];
+        if check(env) && locals.iter().all(|l| !l.is_null()) {
+            call_void(
+                |m| m.set_fill_fields,
+                &[
+                    jvalue { l: ids },
+                    jvalue { l: hints },
+                    jvalue { l: flags },
+                    jvalue { l: bounds },
+                    jvalue { l: texts },
+                ],
+            );
+        }
+        for local in locals {
+            if !local.is_null() {
+                env_call!(env, DeleteLocalRef, local);
+            }
+        }
+    }
 }
 
 /// Show the input method the text around the focused field's caret, its
@@ -515,7 +568,6 @@ pub(super) fn set_shortcuts(shortcuts: &[crate::AppShortcut]) {
 ///
 /// # Safety
 /// `env` must be the calling thread's attached environment.
-#[cfg(feature = "app-shortcuts")]
 unsafe fn new_strings<'a>(
     env: *mut JNIEnv,
     texts: impl ExactSizeIterator<Item = &'a str>,
@@ -550,7 +602,6 @@ unsafe fn new_strings<'a>(
 ///
 /// # Safety
 /// `env` must be the calling thread's attached environment.
-#[cfg(feature = "app-shortcuts")]
 unsafe fn new_ints(env: *mut JNIEnv, values: &[jint]) -> jintArray {
     let Ok(len) = jint::try_from(values.len()) else {
         return ptr::null_mut();
@@ -866,7 +917,8 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
         };
         let methods = Methods {
             set_soft_keyboard: method(c"setSoftKeyboard", c"(Z)V"),
-            set_text_input: method(c"setTextInput", c"(ZZIIZFFFF)V"),
+            set_text_input: method(c"setTextInput", c"(ZZIZFFFF)V"),
+            set_fill_fields: method(c"setFillFields", c"([I[I[I[I[Ljava/lang/String;)V"),
             set_surrounding: method(c"setSurrounding", c"(ZLjava/lang/String;JIIII)V"),
             set_edit_menu: method(c"setEditMenu", c"(ZFFFFI)V"),
             set_loupe: method(c"setLoupe", c"(ZFF)V"),
@@ -912,7 +964,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
 /// `env` must be the calling thread's environment and `class` the
 /// `VisoActivity` class.
 unsafe fn register_natives(env: *mut JNIEnv, class: jclass) -> bool {
-    let natives: [(&CStr, &CStr, *mut c_void); 31] = [
+    let natives: [(&CStr, &CStr, *mut c_void); 32] = [
         (
             c"nativeStart",
             c"(Ldev/viso/VisoActivity;FIFLjava/lang/String;[Ljava/lang/String;)V",
@@ -977,6 +1029,11 @@ unsafe fn register_natives(env: *mut JNIEnv, class: jclass) -> bool {
             c"nativeImeEdit",
             c"(IJJLjava/lang/String;I)V",
             native_ime_edit as *mut c_void,
+        ),
+        (
+            c"nativeFill",
+            c"([I[Ljava/lang/String;)V",
+            native_fill as *mut c_void,
         ),
         (
             c"nativeOpenUrl",
@@ -1554,6 +1611,26 @@ extern "system" fn native_ime_edit(
         },
     };
     send(Msg::ImeEdit(edit));
+}
+
+extern "system" fn native_fill(
+    env: *mut JNIEnv,
+    _class: jclass,
+    ids: jintArray,
+    texts: jobjectArray,
+) {
+    // SAFETY: `ids` is a live `int[]`, `texts` a live `String[]`; the region
+    // read stays within the length the VM reports.
+    let (ids, texts) = unsafe {
+        let len = env_call!(env, GetArrayLength, ids).max(0);
+        let mut values = vec![0; len as usize];
+        env_call!(env, GetIntArrayRegion, ids, 0, len, values.as_mut_ptr());
+        if !check(env) {
+            return;
+        }
+        (values, read_strings(env, texts))
+    };
+    send(Msg::Fill(ids.into_iter().zip(texts).collect()));
 }
 
 extern "system" fn native_edit(_env: *mut JNIEnv, _class: jclass, action: jint) {

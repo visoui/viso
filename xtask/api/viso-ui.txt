@@ -1281,6 +1281,7 @@ impl TaskOps :: pub fn is_empty(&self) -> bool
 impl Template :: pub const fn new() -> Template
 impl TextEdits :: pub fn clear(&mut self)
 impl TextEdits :: pub fn editing(&mut self, node: NodeId) -> &mut Buffer
+impl TextEdits :: pub fn fields(&self) -> impl Iterator<Item = (NodeId, &Buffer)>
 impl TextEdits :: pub fn get(&self, node: NodeId) -> Option<&Buffer>
 impl TextEdits :: pub fn get_mut(&mut self, node: NodeId) -> Option<&mut Buffer>
 impl TextEdits :: pub fn is_empty(&self) -> bool

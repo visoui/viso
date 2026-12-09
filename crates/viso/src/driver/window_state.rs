@@ -22,7 +22,8 @@ use viso_widgets::caption_bar;
 use super::access_keys::AccessKey;
 use super::surrounding;
 use super::{
-    CARET_BLINK, CARET_IDLE, FieldKey, GpuState, LostGpu, PasteTo, SessionFonts, WindowState,
+    CARET_BLINK, CARET_IDLE, FieldKey, FillKey, GpuState, LostGpu, PasteTo, SessionFonts,
+    WindowState,
 };
 use crate::text_content::{self, ParagraphSlot, TextShaper};
 use crate::{
@@ -104,6 +105,9 @@ impl WindowState {
             root: None,
             text_entry: None,
             surrounding: None,
+            fill_form: Vec::new(),
+            fill_keys: Vec::new(),
+            fill_scratch: Vec::new(),
             edit_menu: None,
             context_menu: None,
             drawn_menu: edit_menu::DrawnMenu::new(),
@@ -1584,6 +1588,84 @@ impl WindowState {
         }
         self.text_entry = Some(entry);
         true
+    }
+
+    /// Gather the fields the system's fill service sees: each that asks to
+    /// be filled, takes edits and shows, top to bottom. Whether they differ
+    /// from those [`Self::fill_form`] last held, which then holds them.
+    pub(crate) fn fill_form_changed(&mut self) -> bool {
+        let focused = self.focused_text_node();
+        let mut keys = std::mem::take(&mut self.fill_scratch);
+        keys.clear();
+        for (node, buffer) in self.text_edits.fields() {
+            let look = &buffer.look;
+            let Some(autofill) = Autofill::or_secure(look.autofill, look.secure) else {
+                continue;
+            };
+            if look.read_only || !self.store.shows(node) {
+                continue;
+            }
+            let r = self.store.world(node);
+            keys.push(FillKey {
+                node,
+                autofill,
+                secure: look.secure,
+                focused: focused == Some(node),
+                area: [r.x, r.y, r.w, r.h].map(|v| v.round() as i32),
+                revision: buffer.revision(),
+            });
+        }
+        keys.sort_unstable_by_key(|k| (k.area[1], k.area[0], k.node.index()));
+        if keys == self.fill_keys {
+            self.fill_scratch = keys;
+            return false;
+        }
+        self.fill_scratch = std::mem::replace(&mut self.fill_keys, keys);
+        let edits = &self.text_edits;
+        self.fill_form = self
+            .fill_keys
+            .iter()
+            .map(|k| {
+                let [x, y, w, h] = k.area.map(f64::from);
+                viso_platform::FillField {
+                    id: crate::accessibility::semantics_id(k.node).0,
+                    autofill: k.autofill,
+                    area: LogicalRect::new(x, y, w, h),
+                    secure: k.secure,
+                    focused: k.focused,
+                    text: edits
+                        .get(k.node)
+                        .map(|b| b.text.clone())
+                        .unwrap_or_default(),
+                }
+            })
+            .collect();
+        true
+    }
+
+    /// Put what the system's fill service filled in the fields it names,
+    /// each in place of all its text, as an edit of the user's.
+    pub(crate) fn fill(&mut self, fills: Vec<viso_platform::FilledField>) {
+        for fill in fills {
+            let Some(key) = self
+                .fill_keys
+                .iter()
+                .find(|k| crate::accessibility::semantics_id(k.node).0 == fill.id)
+            else {
+                continue;
+            };
+            let Some(buffer) = self.text_edits.get(key.node) else {
+                continue;
+            };
+            let range = 0..buffer.text.len();
+            self.store.queue_edit(
+                key.node,
+                text_edit::EditIntent::Ime(viso_runtime::ImeEdit::Replace {
+                    range,
+                    text: fill.text,
+                }),
+            );
+        }
     }
 
     /// Recompute the text around the focused field's selection that the

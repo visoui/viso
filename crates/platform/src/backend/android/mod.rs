@@ -171,6 +171,8 @@ pub(super) enum Msg {
     Commit(String),
     /// An input method's edit of the text around the caret.
     ImeEdit(crate::ImeEdit),
+    /// A fill service filled the fields of these virtual ids.
+    Fill(Vec<(i32, String)>),
     /// A context-menu edit: copy 0, cut 1, paste 2.
     Edit(i32),
     /// A drag from another app moved over the view at `at`, in pixels,
@@ -518,6 +520,53 @@ struct Loop {
     pads_started: Cell<bool>,
     /// The run has drawn its first frame.
     drawn: Cell<bool>,
+    /// The fields the fill service sees.
+    form: RefCell<Form>,
+}
+
+/// The app's fields as the fill service sees them, each a virtual child of
+/// the host view by an id of its own: an `int`, and never one a field had
+/// before, so the service tells a new field from one gone.
+#[derive(Default)]
+struct Form {
+    fields: Vec<crate::FillField>,
+    /// The virtual id of each of `fields`.
+    ids: Vec<i32>,
+    last: i32,
+}
+
+impl Form {
+    /// Takes `fields` in place of those it held.
+    fn take(&mut self, fields: &[crate::FillField]) {
+        let ids = fields
+            .iter()
+            .map(|field| {
+                self.fields
+                    .iter()
+                    .position(|held| held.id == field.id)
+                    .map_or_else(
+                        || {
+                            self.last = self.last.checked_add(1).unwrap_or(1);
+                            self.last
+                        },
+                        |at| self.ids[at],
+                    )
+            })
+            .collect();
+        self.ids = ids;
+        self.fields = fields.to_vec();
+    }
+
+    /// Shows the activity's view the fields, in its pixels at `density`.
+    fn show(&self, density: f64) {
+        jni::set_fill_fields(&self.fields, &self.ids, density);
+    }
+
+    /// The app's id for the field of virtual id `id`.
+    fn field(&self, id: i32) -> Option<u64> {
+        let at = self.ids.iter().position(|&held| held == id)?;
+        Some(self.fields[at].id)
+    }
 }
 
 /// The app's last answer to a drag from another app, for the UI thread: 0
@@ -577,6 +626,7 @@ thread_local! {
         pads: RefCell::new(crate::gamepad::android::Feed::default()),
         pads_started: Cell::new(false),
         drawn: Cell::new(false),
+        form: RefCell::new(Form::default()),
     };
 }
 
@@ -959,6 +1009,26 @@ fn apply(msg: Msg) {
             window: WINDOW,
             edit,
         })),
+        Msg::Fill(fills) => {
+            let fills: Vec<crate::FilledField> = LOOP.with(|l| {
+                let form = l.form.borrow();
+                fills
+                    .into_iter()
+                    .filter_map(|(id, text)| {
+                        Some(crate::FilledField {
+                            id: form.field(id)?,
+                            text,
+                        })
+                    })
+                    .collect()
+            });
+            if !fills.is_empty() {
+                push_to_window(RawEvent::Autofill {
+                    window: WINDOW,
+                    fills,
+                });
+            }
+        }
         Msg::Edit(0) => copy(false),
         Msg::Edit(1) => copy(true),
         Msg::Edit(2) => paste(),
@@ -1048,6 +1118,8 @@ fn apply(msg: Msg) {
             if LOOP.with(|l| l.window_open.get()) {
                 attach_access();
             }
+            // The new view knows none of the fields.
+            LOOP.with(|l| l.form.borrow().show(l.density.get()));
         }
         Msg::Destroy => {
             LOOP.with(|l| l.finishing.set(true));
@@ -1464,9 +1536,19 @@ impl PlatformApp for AndroidApp {
             caret.map(|r| [r.x, r.y, r.width, r.height].map(|v| (v * d) as f32)),
             entry.is_some_and(|e| e.secure),
             entry.map_or(InputKind::Text, |e| e.kind),
-            entry.and_then(|e| e.autofill),
             entry.is_some_and(|e| e.multiline),
         );
+    }
+
+    fn set_fill_fields(&mut self, window: WindowId, fields: &[crate::FillField]) {
+        if window != WINDOW {
+            return;
+        }
+        LOOP.with(|l| {
+            let mut form = l.form.borrow_mut();
+            form.take(fields);
+            form.show(l.density.get());
+        });
     }
 
     fn set_surrounding_text(&mut self, window: WindowId, text: Option<&crate::SurroundingText>) {
@@ -1549,6 +1631,9 @@ impl PlatformApp for AndroidApp {
         crate::PlatformCaps {
             custom_cursors: true,
             pointer_lock: true,
+            // A fill service sees the form as the view's virtual children
+            // (API 26).
+            fill_form: true,
             ..crate::PlatformCaps::MOBILE
         }
     }

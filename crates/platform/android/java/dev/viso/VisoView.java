@@ -24,16 +24,19 @@ import android.view.MotionEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewStructure;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.util.SparseArray;
 import android.widget.Magnifier;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 /**
  * The surface a Viso app draws into, and the receiver of its touch, mouse,
@@ -52,10 +55,22 @@ final class VisoView extends SurfaceView {
     /** The focused field holds lines. */
     private boolean multiline;
     /**
-     * What the system may fill the focused field with: an index into
-     * {@link #FILL_HINTS}, -1 for nothing.
+     * The fields of the app's form, each a virtual child of the view to a
+     * fill service, in arrays alike: virtual ids, hints (indexes into
+     * {@link #FILL_HINTS}), {@code FILL_} flags, bounds (left, top, width
+     * and height in view pixels, four each) and texts.
      */
-    private int fill = -1;
+    private int[] fillIds = new int[0];
+    private int[] fillHints = new int[0];
+    private int[] fillFlags = new int[0];
+    private int[] fillBounds = new int[0];
+    private String[] fillTexts = new String[0];
+    /** The virtual id of the field with the focus, or {@code View.NO_ID}. */
+    private int fillFocus = View.NO_ID;
+    /** A {@code fillFlags} bit: the field takes a secret. */
+    static final int FILL_SECURE = 1;
+    /** A {@code fillFlags} bit: the field has the focus. */
+    static final int FILL_FOCUSED = 2;
     /**
      * The text around the focused field's caret the app shows the input
      * method: whether it shows any, the stretch, where it starts in the
@@ -514,62 +529,140 @@ final class VisoView extends SurfaceView {
         return connection;
     }
 
-    // Autofill: the view stands for the focused field, so a fill service
-    // offers what the field's hint asks for while the field has the focus.
+    // Autofill: the view stands for the app's form, each field a virtual
+    // child, so one fill completes a login's name and password together,
+    // and the fill service saves what was typed into them.
 
-    /** The hint of the focused field, or null when it asks for nothing. */
-    private String fillHint() {
-        return fill >= 0 && fill < FILL_HINTS.length ? FILL_HINTS[fill] : null;
+    /** The hint of the field with {@code FILL_HINTS} index {@code hint}, or null. */
+    private static String fillHint(int hint) {
+        return hint >= 0 && hint < FILL_HINTS.length ? FILL_HINTS[hint] : null;
     }
 
-    /** Take the focused field's hint, and tell the fill service the field changed. */
-    private void setFill(int hint) {
-        fill = hint;
+    private static int indexOf(int[] ids, int id) {
+        for (int i = 0; i < ids.length; i++) {
+            if (ids[i] == id) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Take the app's fields, and tell the fill service what changed: the
+     * fields that went, the texts typed and where the focus moved.
+     */
+    void setFillFields(int[] ids, int[] hints, int[] flags, int[] bounds, String[] texts) {
+        int[] wereIds = fillIds;
+        String[] wereTexts = fillTexts;
+        int wasFocus = fillFocus;
+        int focus = View.NO_ID;
+        for (int i = 0; i < ids.length; i++) {
+            if ((flags[i] & FILL_FOCUSED) != 0) {
+                focus = ids[i];
+            }
+        }
+        fillIds = ids;
+        fillHints = hints;
+        fillFlags = flags;
+        fillBounds = bounds;
+        fillTexts = texts;
+        fillFocus = focus;
         if (Build.VERSION.SDK_INT < 26) {
             return;
         }
-        boolean asks = fillHint() != null;
-        setImportantForAutofill(asks ? View.IMPORTANT_FOR_AUTOFILL_YES
+        setImportantForAutofill(ids.length > 0 ? View.IMPORTANT_FOR_AUTOFILL_YES
                 : View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         android.view.autofill.AutofillManager fills =
                 getContext().getSystemService(android.view.autofill.AutofillManager.class);
         if (fills == null) {
             return;
         }
-        // Leaving one field for another asks again, for the new field's hint.
-        fills.notifyViewExited(this);
-        if (asks) {
-            fills.notifyViewEntered(this);
+        // A field gone is one the user no longer sees: once none shows, the
+        // service may offer to save what they held.
+        if (Build.VERSION.SDK_INT >= 27) {
+            for (int id : wereIds) {
+                if (indexOf(ids, id) < 0) {
+                    fills.notifyViewVisibilityChanged(this, id, false);
+                }
+            }
         }
-    }
-
-    @Override
-    public int getAutofillType() {
-        return fillHint() != null ? View.AUTOFILL_TYPE_TEXT : View.AUTOFILL_TYPE_NONE;
-    }
-
-    @Override
-    public String[] getAutofillHints() {
-        String hint = fillHint();
-        return hint != null ? new String[] {hint} : null;
-    }
-
-    @Override
-    public android.view.autofill.AutofillValue getAutofillValue() {
-        // The text the app shows the input method, so a login can be saved.
-        if (fillHint() == null) {
-            return null;
+        for (int i = 0; i < ids.length; i++) {
+            int was = indexOf(wereIds, ids[i]);
+            if (was >= 0 && !wereTexts[was].equals(texts[i])) {
+                fills.notifyValueChanged(this, ids[i],
+                        android.view.autofill.AutofillValue.forText(texts[i]));
+            }
         }
-        return android.view.autofill.AutofillValue.forText(shows ? around : "");
-    }
-
-    @Override
-    public void autofill(android.view.autofill.AutofillValue value) {
-        if (fillHint() == null || value == null || !value.isText()) {
+        if (focus == wasFocus) {
             return;
         }
-        // The fill takes the place of the whole field's text.
-        VisoActivity.nativeImeEdit(0, 0, Long.MAX_VALUE, value.getTextValue().toString(), 0);
+        if (wasFocus != View.NO_ID) {
+            fills.notifyViewExited(this, wasFocus);
+        }
+        // Entering a field asks for what its hint names, offered beside
+        // where it is now.
+        int at = indexOf(ids, focus);
+        if (at >= 0) {
+            int[] origin = new int[2];
+            getLocationOnScreen(origin);
+            int left = origin[0] + bounds[at * 4];
+            int top = origin[1] + bounds[at * 4 + 1];
+            fills.notifyViewEntered(this, focus, new Rect(left, top,
+                    left + bounds[at * 4 + 2], top + bounds[at * 4 + 3]));
+        }
+    }
+
+    @Override
+    public void onProvideAutofillVirtualStructure(ViewStructure structure, int flags) {
+        super.onProvideAutofillVirtualStructure(structure, flags);
+        if (Build.VERSION.SDK_INT < 26) {
+            return;
+        }
+        int first = structure.addChildCount(fillIds.length);
+        for (int i = 0; i < fillIds.length; i++) {
+            ViewStructure child = structure.newChild(first + i);
+            child.setAutofillId(structure.getAutofillId(), fillIds[i]);
+            String hint = fillHint(fillHints[i]);
+            if (hint != null) {
+                child.setAutofillHints(new String[] {hint});
+            }
+            child.setAutofillType(View.AUTOFILL_TYPE_TEXT);
+            child.setAutofillValue(android.view.autofill.AutofillValue.forText(fillTexts[i]));
+            // What the user typed, not text the app ships.
+            child.setDataIsSensitive(true);
+            child.setClassName("android.widget.EditText");
+            boolean secret = (fillFlags[i] & FILL_SECURE) != 0;
+            if (Build.VERSION.SDK_INT >= 28) {
+                child.setInputType(secret
+                        ? EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD
+                        : EditorInfo.TYPE_CLASS_TEXT);
+            }
+            child.setDimens(fillBounds[i * 4], fillBounds[i * 4 + 1], 0, 0,
+                    fillBounds[i * 4 + 2], fillBounds[i * 4 + 3]);
+            child.setVisibility(View.VISIBLE);
+            child.setEnabled(true);
+            child.setFocusable(true);
+            child.setFocused(fillIds[i] == fillFocus);
+        }
+    }
+
+    @Override
+    public void autofill(SparseArray<android.view.autofill.AutofillValue> values) {
+        int[] ids = new int[values.size()];
+        String[] texts = new String[values.size()];
+        int filled = 0;
+        for (int i = 0; i < values.size(); i++) {
+            android.view.autofill.AutofillValue value = values.valueAt(i);
+            if (value != null && value.isText() && indexOf(fillIds, values.keyAt(i)) >= 0) {
+                ids[filled] = values.keyAt(i);
+                texts[filled] = value.getTextValue().toString();
+                filled++;
+            }
+        }
+        // Each fill takes the place of its whole field's text.
+        if (filled > 0) {
+            VisoActivity.nativeFill(Arrays.copyOf(ids, filled), Arrays.copyOf(texts, filled));
+        }
     }
 
     /** The keyboard the focused field asks for. */
@@ -603,16 +696,12 @@ final class VisoView extends SurfaceView {
         }
     }
 
-    void setTextInput(boolean enabled, boolean secret, int kindOf, int fillOf, boolean lines,
+    void setTextInput(boolean enabled, boolean secret, int kindOf, boolean lines,
             float x, float y, float width, float height) {
         caretX = x;
         caretY = y;
         caretWidth = width;
         caretHeight = height;
-        int hint = enabled ? fillOf : -1;
-        if (hint != fill) {
-            setFill(hint);
-        }
         if (enabled != textInput || secret != secure || kindOf != kind || lines != multiline) {
             textInput = enabled;
             secure = secret;

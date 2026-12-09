@@ -61,6 +61,34 @@ pub struct TextEntry {
     pub multiline: bool,
 }
 
+/// A field of a window's form as the system's fill service sees it, where
+/// it sees them all at once ([`PlatformCaps::fill_form`]): one fill then
+/// completes the form, a login's name and password together, and the
+/// service saves what the user typed into them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillField {
+    /// Its identity while it lives: what a fill names it by.
+    pub id: u64,
+    /// What it asks to be filled with.
+    pub autofill: Autofill,
+    /// Its box, logical points (top-left origin).
+    pub area: LogicalRect,
+    /// Whether it takes a secret.
+    pub secure: bool,
+    /// Whether it has the focus.
+    pub focused: bool,
+    /// Its text, what the service saves.
+    pub text: String,
+}
+
+/// What a fill service put in field [`id`](FillField::id): `text`, in
+/// place of all it held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilledField {
+    pub id: u64,
+    pub text: String,
+}
+
 /// The text around the focused field's selection, which the input method
 /// reads to reconvert committed text, correct a typed word and predict the
 /// next. A stretch of the field's text, not all of it, so a long document
@@ -599,6 +627,11 @@ pub struct PlatformCaps {
     /// ([`PlatformApp::set_app_shortcuts`](crate::PlatformApp::set_app_shortcuts)),
     /// in a build with the `app-shortcuts` feature.
     pub app_shortcuts: bool,
+    /// A fill service that sees every field of a window at once
+    /// ([`PlatformApp::set_fill_fields`](crate::PlatformApp::set_fill_fields)),
+    /// where one fill completes a form; elsewhere it serves the focused
+    /// field alone, through [`TextEntry::autofill`].
+    pub fill_form: bool,
 }
 
 impl PlatformCaps {
@@ -618,6 +651,7 @@ impl PlatformCaps {
         tray: true,
         badge: true,
         app_shortcuts: cfg!(feature = "app-shortcuts"),
+        fill_form: false,
     };
     /// A phone or tablet backend: one window, the system's clipboard and IME.
     pub const MOBILE: PlatformCaps = PlatformCaps {
@@ -635,6 +669,7 @@ impl PlatformCaps {
         tray: false,
         badge: false,
         app_shortcuts: cfg!(feature = "app-shortcuts"),
+        fill_form: false,
     };
     /// A display driven with no display server (KMS): one window, nothing
     /// from a desktop and no accessibility bridge.
@@ -653,5 +688,6 @@ impl PlatformCaps {
         tray: false,
         badge: false,
         app_shortcuts: false,
+        fill_form: false,
     };
 }

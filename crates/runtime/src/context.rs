@@ -381,6 +381,13 @@ impl<'a> RuntimeCx<'a> {
         self.app.set_surrounding_text(window, text);
     }
 
+    /// Show the system's fill service the fields of `window` that ask to
+    /// be filled, where it sees a whole form
+    /// ([`PlatformCaps::fill_form`](viso_platform::PlatformCaps::fill_form)).
+    pub fn set_fill_fields(&mut self, window: WindowId, fields: &[viso_platform::FillField]) {
+        self.app.set_fill_fields(window, fields);
+    }
+
     /// Show or hide the on-screen keyboard for `window`.
     pub fn show_soft_keyboard(&mut self, window: WindowId, show: bool) {
         self.app.show_soft_keyboard(window, show);
