@@ -28,10 +28,12 @@ impl<'a> RuntimeCx<'a> :: pub fn locale(&self) -> String
 impl<'a> RuntimeCx<'a> :: pub fn loop_waker(&self) -> LoopWaker
 impl<'a> RuntimeCx<'a> :: pub fn post_event(&mut self, event: RawEvent)
 impl<'a> RuntimeCx<'a> :: pub fn raw_handle(&self, window: WindowId) -> Option<RawWindowHandle>
+impl<'a> RuntimeCx<'a> :: pub fn read_document( &mut self, path: std::path::PathBuf, done: viso_platform::DocumentDone<Vec<u8>>, )
 impl<'a> RuntimeCx<'a> :: pub fn request_paste( &mut self, window: WindowId, kinds: viso_platform::ClipboardKinds, token: u32, )
 impl<'a> RuntimeCx<'a> :: pub fn request_redraw(&mut self, window: WindowId)
 impl<'a> RuntimeCx<'a> :: pub fn request_state_flush(&mut self, window: WindowId)
 impl<'a> RuntimeCx<'a> :: pub fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rumble) -> bool
+impl<'a> RuntimeCx<'a> :: pub fn save_document( &mut self, path: std::path::PathBuf, bytes: Vec<u8>, done: viso_platform::DocumentDone<()>, )
 impl<'a> RuntimeCx<'a> :: pub fn scale_factor(&self, window: WindowId) -> Option<f64>
 impl<'a> RuntimeCx<'a> :: pub fn set_app_shortcuts(&mut self, shortcuts: &[viso_platform::AppShortcut])
 impl<'a> RuntimeCx<'a> :: pub fn set_badge(&mut self, badge: Option<&viso_platform::AppBadge>)

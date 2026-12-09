@@ -42,6 +42,7 @@ import android.view.WindowManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -215,9 +216,47 @@ public class VisoActivity extends Activity
             folder.mkdirs();
             java.io.File copy = VisoView.copyOut(resolver, uri, folder, 0);
             if (copy != null) {
+                LENT.put(copy.getPath(), uri);
                 nativeOpenFiles(new String[] {copy.getPath()});
             }
         }, "viso-open").start();
+    }
+
+    /**
+     * The documents the app was handed, by the path of the copy it opened:
+     * where each came from, for as long as the process lives.
+     */
+    private static final java.util.Map<String, Uri> LENT =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Write the copy at {@code path} back over the document it was made
+     * from, through the app that lent it, on the calling thread (never the
+     * main one): null once written, or why not. A path that is no copy is
+     * the app's own file, with nothing to write back.
+     */
+    String writeBack(String path) {
+        Uri uri = LENT.get(path);
+        if (uri == null) {
+            return null;
+        }
+        // "wt" truncates: some providers leave a longer old tail after "w".
+        try (InputStream in = new java.io.FileInputStream(path);
+                OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+            if (out == null) {
+                return "the app that lent it gave nothing to write to";
+            }
+            byte[] chunk = new byte[1 << 16];
+            for (int n; (n = in.read(chunk)) > 0; ) {
+                out.write(chunk, 0, n);
+            }
+            return null;
+        } catch (SecurityException e) {
+            return "the app that lent it let this app only read it";
+        } catch (IOException | RuntimeException e) {
+            String why = e.getMessage();
+            return why != null ? why : e.toString();
+        }
     }
 
     /**

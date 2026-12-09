@@ -250,8 +250,11 @@ impl Info {
         if !imported.is_empty() {
             out.push(("UTImportedTypeDeclarations", Value::Array(imported)));
         }
+        // An editor works on the document where it lies, the system lending
+        // it for the while; a viewer gets a copy in `Documents/Inbox`.
         if ios {
-            out.push(("LSSupportsOpeningDocumentsInPlace", Value::Bool(false)));
+            let in_place = self.links.documents.iter().any(|doc| doc.editor);
+            out.push(("LSSupportsOpeningDocumentsInPlace", Value::Bool(in_place)));
         }
         out
     }
@@ -1439,9 +1442,19 @@ mod tests {
             );
             assert_eq!(
                 dict.get("LSSupportsOpeningDocumentsInPlace"),
-                ios.then_some(&Value::Bool(false))
+                ios.then_some(&Value::Bool(true)),
+                "an editor opens documents in place"
             );
         }
+        for doc in &mut info.links.documents {
+            doc.editor = false;
+        }
+        let viewer = plist::read(&info_plist(&info, false).unwrap(), 0).unwrap();
+        assert_eq!(
+            viewer.get("LSSupportsOpeningDocumentsInPlace"),
+            Some(&Value::Bool(false)),
+            "a viewer gets a copy"
+        );
         let plain = info_plist(&notes(), false).unwrap();
         assert!(!plain.contains("CFBundleDocumentTypes"));
         assert!(!plain.contains("LSSupportsOpeningDocumentsInPlace"));

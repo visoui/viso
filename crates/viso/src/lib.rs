@@ -42,6 +42,7 @@ mod app_menu;
 mod assets;
 pub use assets::ImageLoader;
 pub mod cursor;
+pub mod documents;
 mod edit_menu;
 mod environment;
 mod font_files;

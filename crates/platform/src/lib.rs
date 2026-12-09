@@ -50,6 +50,7 @@ pub mod cursor;
     )
 ))]
 pub mod dbus;
+pub mod document;
 pub mod drop;
 pub mod event;
 pub mod gamepad;
@@ -109,6 +110,7 @@ pub use control::{
     TextEntry, WindowChrome, WindowConfig, WindowId, WindowMaterial, WindowMode,
 };
 pub use cursor::{CursorError, CursorImage, CustomCursor, MAX_CURSOR_SIDE, ScaledCursor};
+pub use document::DocumentDone;
 pub use drop::{
     DragOut, DropAction, DropActions, DropKinds, DropOffer, DropPhase, DropReply, RawDrop,
     file_path, file_uri, uri_list,
@@ -351,6 +353,24 @@ pub trait PlatformApp {
     /// focused field's [`TextEntry::autofill`] alone.
     fn set_fill_fields(&mut self, window: WindowId, fields: &[FillField]) {
         let _ = (window, fields);
+    }
+
+    /// Read the document at `path`, one the app was handed to open
+    /// ([`RawEvent::OpenFiles`]), off the app's thread: `done` hears its
+    /// bytes. On the web it is the file the browser lent the page;
+    /// elsewhere the file at `path`.
+    fn read_document(&mut self, path: std::path::PathBuf, done: DocumentDone<Vec<u8>>) {
+        document::read_file(path, done);
+    }
+
+    /// Save `bytes` as the document at `path`, one the app was handed to
+    /// open, in place and off the app's thread: `done` hears how it went.
+    /// On Android the copy the app opened is written back over the document
+    /// the app that lent it holds, on the web the file the browser lent;
+    /// elsewhere `path` is the document. Where the lender let the app only
+    /// read it, `done` hears why not.
+    fn save_document(&mut self, path: std::path::PathBuf, bytes: Vec<u8>, done: DocumentDone<()>) {
+        document::write_file(path, bytes, |_| Ok(()), done);
     }
 
     /// Show or hide the on-screen keyboard. A no-op where there is none.

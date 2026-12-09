@@ -66,6 +66,7 @@ struct Methods {
     start_gamepads: Global<jmethodID>,
     rumble_gamepad: Global<jmethodID>,
     report_drawn: Global<jmethodID>,
+    write_back: Global<jmethodID>,
     #[cfg(feature = "app-shortcuts")]
     set_shortcuts: Global<jmethodID>,
 }
@@ -755,6 +756,44 @@ pub(super) fn rumble_gamepad(id: i32, strong: f32, weak: f32, ms: i32) -> bool {
     .unwrap_or(false)
 }
 
+/// Write the copy at `path` of a document the app was handed back over the
+/// document, through the app that lent it, on the calling (attached, not
+/// main) thread. A path that is no such copy is the app's own file: there
+/// is nothing to write back.
+pub(super) fn write_back(path: &std::path::Path) -> Result<(), String> {
+    let java = JAVA.get().ok_or("no Java VM")?;
+    let path = path.to_string_lossy();
+    with_activity(|env, activity| {
+        // SAFETY: as in `call_void`; `writeBack(String)` returns a string or
+        // null. Each local reference is deleted once read.
+        unsafe {
+            let text = new_string(env, &path);
+            if !check(env) || text.is_null() {
+                return Err("cannot make the path a Java string".to_owned());
+            }
+            let args = [jvalue { l: text }];
+            let why = env_call!(
+                env,
+                CallObjectMethodA,
+                activity,
+                java.methods.write_back.0,
+                args.as_ptr()
+            );
+            let thrown = !check(env);
+            env_call!(env, DeleteLocalRef, text);
+            if thrown {
+                return Err("writing it back threw".to_owned());
+            }
+            let said = read_string(env, why);
+            if !why.is_null() {
+                env_call!(env, DeleteLocalRef, why);
+            }
+            said.map_or(Ok(()), Err)
+        }
+    })
+    .unwrap_or_else(|| Err("no activity to write it back through".to_owned()))
+}
+
 /// Run `f` with `text` as a Java string local reference.
 fn with_string(text: &str, f: impl FnOnce(jobject)) {
     let Some(env) = env() else { return };
@@ -937,6 +976,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
             start_gamepads: method(c"startGamepads", c"()V"),
             rumble_gamepad: method(c"rumbleGamepad", c"(IFFI)Z"),
             report_drawn: method(c"reportDrawn", c"()V"),
+            write_back: method(c"writeBack", c"(Ljava/lang/String;)Ljava/lang/String;"),
             #[cfg(feature = "app-shortcuts")]
             set_shortcuts: method(
                 c"setShortcuts",

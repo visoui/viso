@@ -1540,6 +1540,25 @@ impl PlatformApp for AndroidApp {
         );
     }
 
+    fn save_document(
+        &mut self,
+        path: std::path::PathBuf,
+        bytes: Vec<u8>,
+        done: crate::DocumentDone<()>,
+    ) {
+        // The app opened a copy: it goes back over the document it was made
+        // from, through the app that lent it.
+        let back = |path: std::path::PathBuf| {
+            if !jni::attach_current_thread(c"viso-document") {
+                return Err("cannot reach the Java VM".to_owned());
+            }
+            let written = jni::write_back(&path);
+            jni::detach_current_thread();
+            written
+        };
+        crate::document::write_file(path, bytes, back, done);
+    }
+
     fn set_fill_fields(&mut self, window: WindowId, fields: &[crate::FillField]) {
         if window != WINDOW {
             return;

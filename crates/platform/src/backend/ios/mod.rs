@@ -113,6 +113,9 @@ struct Loop {
     /// The scene's pointer is locked, as the system last said.
     pointer_locked: Cell<bool>,
     controller: RefCell<Option<Retained<VisoViewController>>>,
+    /// The documents the system lent the app where they lie, each held for
+    /// the rest of the run: the app reads and saves them in place.
+    lent: RefCell<Vec<Retained<NSURL>>>,
 }
 
 thread_local! {
@@ -138,6 +141,7 @@ thread_local! {
         lock_wanted: Cell::new(false),
         pointer_locked: Cell::new(false),
         controller: RefCell::new(None),
+        lent: RefCell::new(Vec::new()),
     };
 }
 
@@ -355,10 +359,26 @@ fn launch() {
     }
 }
 
+/// Hold the file `url` open to the app, when the system lent it in place
+/// (an editor's document in Files or iCloud Drive) rather than copied it
+/// into `Documents/Inbox`, which needs no holding.
+fn hold(url: &NSURL) {
+    let path = url.path();
+    if LOOP.with(|l| l.lent.borrow().iter().any(|held| held.path() == path)) {
+        return;
+    }
+    // SAFETY: a message to a live file URL; it answers false for one that
+    // is not security-scoped.
+    if unsafe { url.startAccessingSecurityScopedResource() } {
+        LOOP.with(|l| l.lent.borrow_mut().push(url.retain()));
+    }
+}
+
 /// Queue the opening of `url`: a link, or a file of a document type the
-/// app declares, which the system copied into its `Documents/Inbox`.
+/// app declares, lent in place or copied into its `Documents/Inbox`.
 fn open_url(url: &NSURL) {
     if url.isFileURL() {
+        hold(url);
         if let Some(path) = url.path() {
             push(RawEvent::OpenFiles {
                 paths: vec![std::path::PathBuf::from(path.to_string())],
@@ -377,7 +397,10 @@ fn open_contexts(contexts: &NSSet<UIOpenURLContext>) {
     for context in contexts.iter() {
         let url = context.URL();
         match url.path().filter(|_| url.isFileURL()) {
-            Some(path) => paths.push(std::path::PathBuf::from(path.to_string())),
+            Some(path) => {
+                hold(&url);
+                paths.push(std::path::PathBuf::from(path.to_string()));
+            }
             None => open_url(&url),
         }
     }

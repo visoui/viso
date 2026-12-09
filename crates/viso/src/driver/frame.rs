@@ -32,6 +32,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         shell::launch(cx);
         shell::offer(cx, &self.view_shell);
         crate::paged::launch(cx.loop_waker());
+        crate::documents::launch(cx.loop_waker());
         // Construct the user application now that the pump is live, then take the
         // faces it registered through `AppCx::load_font` so every window opened
         // this session loads them ahead of the system fallbacks.
@@ -915,6 +916,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     fn on_wakeup(&mut self, cx: &mut RuntimeCx<'_>) {
         shell::hear(&self.view_shell);
         shell::apply(cx, &mut self.shell);
+        crate::documents::apply(cx);
         // The watchdog found the process over its memory budget: a frame
         // checks the budget and trims.
         if viso_platform::watchdog::over_resident_limit() {

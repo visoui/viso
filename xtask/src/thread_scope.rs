@@ -77,6 +77,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/view/src/source_edit.rs", "OPEN"),
     ("crates/view/src/tick_capture.rs", "CAPTURE"),
     ("crates/view/src/timers.rs", "INSTALLED"),
+    ("crates/viso/src/documents.rs", "ASKED"),
     ("crates/viso/src/dom.rs", "OFFERED"),
     ("crates/viso/src/paged.rs", "ASKED"),
     ("crates/viso/src/paged.rs", "MARKS"),

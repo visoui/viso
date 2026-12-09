@@ -80,9 +80,13 @@ pub trait Application: Sized + 'static {
 
     /// Open `paths`, files of a kind `[[package.documents]]` declares in
     /// `Viso.toml` that the app was asked to open: from a file manager, an
-    /// "Open With" menu or a drop on its Dock icon. Each is an absolute
-    /// path the app can read; on iOS and Android it is a copy the system
-    /// made in the app's own storage. Called as
+    /// "Open With" menu or a drop on its Dock icon. Each is a path the app
+    /// reads and saves through [`documents`](crate::documents), which works
+    /// on the document where it came from: on Android the path is a copy in
+    /// the app's cache, written back over the document by a save; on iOS an
+    /// editor's document is lent where it lies, a viewer's copied into the
+    /// app's `Documents/Inbox`; on the web it names the file the browser
+    /// lent the installed app; elsewhere it is the file. Called as
     /// [`on_open_url`](Self::on_open_url) is: for the files that started the
     /// app and for those that arrive while it runs, in order with the links,
     /// once the app has built its window. On Windows and Linux a second
@@ -264,6 +268,7 @@ pub(crate) fn end_run() {
     crate::places::install(None);
     crate::shell::end();
     crate::paged::end_run();
+    crate::documents::end_run();
     crate::profile::end_run();
     viso_widgets::end_run();
     viso_ui::end_run();

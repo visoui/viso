@@ -915,6 +915,7 @@ pub mod clipboard
 pub mod control
 pub mod cursor
 pub mod dbus
+pub mod document
 pub mod drop
 pub mod event
 pub mod gamepad
@@ -1299,10 +1300,12 @@ pub trait PlatformApp :: fn haptic_gamepad(&mut self, id: GamepadId, haptic: Hap
 pub trait PlatformApp :: fn locale(&self) -> String
 pub trait PlatformApp :: fn loop_waker(&self) -> LoopWaker
 pub trait PlatformApp :: fn poll_gamepads(&mut self, events: &mut Vec<GamepadEvent>)
+pub trait PlatformApp :: fn read_document(&mut self, path: std::path::PathBuf, done: DocumentDone<Vec<u8>>)
 pub trait PlatformApp :: fn request_paste(&mut self, window: WindowId, kinds: ClipboardKinds, token: u32)
 pub trait PlatformApp :: fn request_redraw(&mut self, window: WindowId)
 pub trait PlatformApp :: fn rumble_gamepad(&mut self, id: GamepadId, rumble: Rumble) -> bool
 pub trait PlatformApp :: fn run(&mut self, handler: &mut dyn AppHandler)
+pub trait PlatformApp :: fn save_document(&mut self, path: std::path::PathBuf, bytes: Vec<u8>, done: DocumentDone<()>)
 pub trait PlatformApp :: fn set_app_shortcuts(&mut self, shortcuts: &[AppShortcut])
 pub trait PlatformApp :: fn set_badge(&mut self, badge: Option<&AppBadge>)
 pub trait PlatformApp :: fn set_clipboard(&mut self, data: ClipboardData)
@@ -1340,6 +1343,7 @@ pub trait Window :: fn scale_factor(&self) -> f64
 pub trait Window :: fn set_title(&self, title: &str)
 pub trait Window :: fn shows_menu_bar(&self) -> bool
 pub type AudioRender = Box<dyn FnMut(&mut [f32]) + Send>
+pub type DocumentDone<T> = Box<dyn FnOnce(Result<T, String>) + Send>
 pub type Source = i32
 pub type Source = std::os::fd::RawFd
 pub type Source = std::os::windows::io::RawHandle
@@ -1351,6 +1355,7 @@ pub use connection::
 pub use control::
 pub use crate::cursor::CursorIcon
 pub use cursor::
+pub use document::DocumentDone
 pub use drop::
 pub use event::
 pub use gamepad::

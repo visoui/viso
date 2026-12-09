@@ -108,8 +108,10 @@ pub fn icon(asset: &Asset) -> Result<IconImage, AssetError>
 pub fn keep_together(node: Handle)
 pub fn open(names: &[&CStr]) -> Option<*mut c_void>
 pub fn page_break(cx: &mut BuildCx<'_>)
+pub fn read(path: impl AsRef<Path>) -> Reply<Vec<u8>>
 pub fn render(picture: Picture) -> Reply<Image>
 pub fn run<A: Application>()
+pub fn save(path: impl AsRef<Path>, bytes: impl Into<Vec<u8>>) -> Reply<()>
 pub fn set_app_shortcuts(shortcuts: Vec<AppShortcut>)
 pub fn set_badge(badge: Option<AppBadge>)
 pub fn set_tray(tray: Option<Tray>)
@@ -118,6 +120,7 @@ pub fn tray_supported() -> bool
 pub fn window(config: WindowConfig) -> WindowBuilder
 pub mod alloc
 pub mod cursor
+pub mod documents
 pub mod fonts
 pub mod gpu
 pub mod math

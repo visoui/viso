@@ -388,6 +388,27 @@ impl<'a> RuntimeCx<'a> {
         self.app.set_fill_fields(window, fields);
     }
 
+    /// Read the document at `path`, one the app was handed to open, off the
+    /// app's thread; `done` hears its bytes.
+    pub fn read_document(
+        &mut self,
+        path: std::path::PathBuf,
+        done: viso_platform::DocumentDone<Vec<u8>>,
+    ) {
+        self.app.read_document(path, done);
+    }
+
+    /// Save `bytes` as the document at `path` where it came from, off the
+    /// app's thread; `done` hears how it went.
+    pub fn save_document(
+        &mut self,
+        path: std::path::PathBuf,
+        bytes: Vec<u8>,
+        done: viso_platform::DocumentDone<()>,
+    ) {
+        self.app.save_document(path, bytes, done);
+    }
+
     /// Show or hide the on-screen keyboard for `window`.
     pub fn show_soft_keyboard(&mut self, window: WindowId, show: bool) {
         self.app.show_soft_keyboard(window, show);
