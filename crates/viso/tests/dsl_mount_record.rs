@@ -45,7 +45,8 @@ fn a_view_records_its_mount() {
         panic!("one mount is recorded, found {}", mounts.len());
     };
     assert_eq!(record.root, root);
-    assert!(record.file.ends_with("fixtures/counter.vs"));
+    // Compared by components: Windows canonicalizes to `\\?\` and backslashes.
+    assert!(std::path::Path::new(record.file).ends_with("fixtures/counter.vs"));
     assert_eq!(
         record.source_hash,
         viso_view::dev::wire::source_hash(include_str!("fixtures/counter.vs"))
