@@ -560,8 +560,15 @@ fn run(options: &Options) -> Result<(), String> {
     let measured = match &options.against {
         Some(rev) => against(rev, &subjects, options, &root, &target, &scratch)
             .map(|(rows, base)| (rows, Some(base))),
-        None => measure(&subjects, options, &root, &target, &scratch.join("tree"))
-            .map(|rows| (rows, None)),
+        None => measure(
+            &subjects,
+            options,
+            &root,
+            &target,
+            &scratch.join("tree"),
+            false,
+        )
+        .map(|rows| (rows, None)),
     };
     let _ = std::fs::remove_dir_all(&scratch);
     let (rows, base) = measured?;
@@ -617,21 +624,32 @@ fn against(
         tree.path(),
         &dir.join("target"),
         &scratch.join("base"),
+        true,
     )?;
     drop(tree);
     eprintln!("footprint: measuring the work tree");
-    let rows = measure(subjects, options, root, target, &scratch.join("tree"))?;
+    let rows = measure(
+        subjects,
+        options,
+        root,
+        target,
+        &scratch.join("tree"),
+        false,
+    )?;
     Ok((rows, base))
 }
 
 /// Builds the wanted `subjects` of the workspace at `root` under `target`
-/// and measures each of their scenes.
+/// and measures each of their scenes. A `base` is the commit a change is
+/// measured against: a scenario that plays without doing what it measures
+/// leaves its values out there rather than failing the change.
 fn measure(
     subjects: &[Subject],
     options: &Options,
     root: &Path,
     target: &Path,
     scratch: &Path,
+    base: bool,
 ) -> Result<Vec<Row>, String> {
     std::fs::create_dir_all(scratch)
         .map_err(|e| format!("cannot create {}: {e}", scratch.display()))?;
@@ -677,7 +695,7 @@ fn measure(
                 Mode::Size => {}
                 Mode::Window => window::measure(binary, &built, scene, options.runs, &mut row)?,
                 Mode::Headless => {
-                    headless::measure(binary, scene, options.runs, scratch, &mut row)?
+                    headless::measure(binary, scene, options.runs, scratch, base, &mut row)?
                 }
                 Mode::Board => {
                     let board = options.board.as_ref().expect("board subjects need a board");

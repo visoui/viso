@@ -56,12 +56,15 @@ fn scroll_tape() -> String {
     tape
 }
 
-/// Measures `binary` showing `scene` `runs` times, after a warm-up run.
+/// Measures `binary` showing `scene` `runs` times, after a warm-up run. The
+/// `base` of a comparison whose scroll moved nothing leaves its scroll
+/// frames out instead of failing.
 pub(super) fn measure(
     binary: &Path,
     scene: Scene,
     runs: u32,
     scratch: &Path,
+    base: bool,
     row: &mut Row,
 ) -> Result<(), String> {
     let mut taken = Vec::new();
@@ -79,15 +82,21 @@ pub(super) fn measure(
                 .iter()
                 .filter_map(|f| f.count(Count::DamagePx))
                 .sum();
-            if moved == 0 {
-                return Err(format!(
+            let still = (moved == 0).then(|| {
+                format!(
                     "the scroll scenario redrew nothing: the list did not scroll\n{}",
                     still(&scroll)
-                ));
+                )
+            });
+            match still {
+                Some(why) if !base => return Err(why),
+                Some(why) => eprintln!("footprint: the base's scroll frames are left out: {why}"),
+                None => {
+                    let (p50, p95) = frame_times(&scroll.frames);
+                    values.set("scroll_frame_us_p50", p50);
+                    values.set("scroll_frame_us_p95", p95);
+                }
             }
-            let (p50, p95) = frame_times(&scroll.frames);
-            values.set("scroll_frame_us_p50", p50);
-            values.set("scroll_frame_us_p95", p95);
             scroll
         } else {
             click
