@@ -80,7 +80,10 @@ pub(super) fn measure(
                 .filter_map(|f| f.count(Count::DamagePx))
                 .sum();
             if moved == 0 {
-                return Err("the scroll scenario redrew nothing: the list did not scroll".into());
+                return Err(format!(
+                    "the scroll scenario redrew nothing: the list did not scroll\n{}",
+                    still(&scroll)
+                ));
             }
             let (p50, p95) = frame_times(&scroll.frames);
             values.set("scroll_frame_us_p50", p50);
@@ -115,9 +118,33 @@ pub(super) fn measure(
 struct Played {
     startup_ms: Option<f64>,
     frames: Vec<FrameSample>,
+    /// Every frame the build traced, the ones before the first input too.
+    traced: usize,
     detail: WindowDetail,
     peak_rss: Option<f64>,
     peak_footprint: Option<f64>,
+    /// The build's own last lines of output.
+    tail: Vec<String>,
+}
+
+/// What a scenario that moved nothing did instead: its frames and their
+/// damage, and the build's last lines.
+fn still(played: &Played) -> String {
+    let sum = |count: Count| -> u64 { played.frames.iter().filter_map(|f| f.count(count)).sum() };
+    let counted = played
+        .frames
+        .iter()
+        .filter(|f| f.count(Count::DamagePx).is_some())
+        .count();
+    format!(
+        "{} frame(s) traced, {} from the first input, {counted} counting damage: \
+         {} rect(s), {} full-frame fallback(s)\n{}",
+        played.traced,
+        played.frames.len(),
+        sum(Count::DamageRects),
+        sum(Count::FullFrameFallbacks),
+        played.tail.join("\n")
+    )
 }
 
 fn play(
@@ -180,13 +207,29 @@ fn play(
         .map_err(|e| format!("the detail does not decode: {e}"))?;
     let (peak_rss, peak_footprint) = rusage(&lines);
     let peak_rss = peak_rss.or_else(|| gnu_peak_rss(&lines));
+    let traced = samples.frames.len();
     Ok(Played {
         startup_ms: startup.map(|d| d.as_secs_f64() * 1e3),
         frames: from_first_input(samples.frames),
+        traced,
         detail: window,
         peak_rss,
         peak_footprint,
+        tail: app_lines(&lines),
     })
+}
+
+/// The build's own last lines, without the resource usage `time` adds
+/// after them, its lines all indented.
+fn app_lines(lines: &[String]) -> Vec<String> {
+    let own: Vec<&String> = lines
+        .iter()
+        .filter(|line| !line.starts_with(char::is_whitespace))
+        .collect();
+    own[own.len().saturating_sub(12)..]
+        .iter()
+        .map(|line| (*line).clone())
+        .collect()
 }
 
 /// The frames from the first that dispatched input on: the scenario's.
