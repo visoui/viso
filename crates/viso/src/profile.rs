@@ -476,8 +476,9 @@ mod live {
                 let (sample, _) = capture.held.pop_front().expect("a held sample");
                 capture.keep(sample);
             }
-            let due = capture.stream && capture.ready.len() >= BATCH_FRAMES
-                || (!capture.ready.is_empty() && capture.batched.elapsed() >= BATCH_WAIT);
+            let due = capture.stream
+                && (capture.ready.len() >= BATCH_FRAMES
+                    || (!capture.ready.is_empty() && capture.batched.elapsed() >= BATCH_WAIT));
             if !due {
                 return None;
             }
@@ -747,6 +748,21 @@ mod live {
             assert_eq!(samples[1].frame, 1);
             assert!(profiler.end().is_some_and(|rest| rest.frames.is_empty()));
             assert!(time(Span::Input).started.is_none());
+        }
+
+        /// A capture kept for its end (a headless run's trace) hands nothing
+        /// over however long it runs: a batch handed over there would be lost.
+        #[test]
+        fn a_capture_kept_for_its_end_keeps_every_frame() {
+            let mut profiler = Profiler::default();
+            profiler.start(0, false, false, Baseline::default());
+            assert!(frame(&mut profiler, 0, &[]).is_none());
+            std::thread::sleep(BATCH_WAIT);
+            for _ in 0..BATCH_FRAMES {
+                assert!(frame(&mut profiler, 0, &[]).is_none());
+            }
+            let kept = profiler.end().expect("the capture").frames;
+            assert_eq!(kept.len(), BATCH_FRAMES + 1);
         }
 
         #[test]
