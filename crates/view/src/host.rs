@@ -1647,7 +1647,27 @@ impl ViewHost {
             _ => None,
         };
         if !self.written.is_empty() {
-            self.store_persisted();
+            self.store_written();
+        }
+    }
+
+    /// Stores each `@persist` state the last dispatch wrote, or a cell it is
+    /// linked to may have changed, if its value changed: a write to another
+    /// state compares and encodes none.
+    fn store_written(&mut self) {
+        let (Persisting::Active(persistence), Some(index)) =
+            (&mut self.persist, self.instance.component())
+        else {
+            return;
+        };
+        let module = Rc::clone(self.vm.module());
+        for slot in module.layout(index).persist.iter() {
+            let at = slot.slot as usize;
+            if (self.written.contains(&at) || self.mirror.get(at).is_some_and(Option::is_some))
+                && let Some(value) = self.instance.states().get(at)
+            {
+                persistence.store_changed(slot, value);
+            }
         }
     }
 
