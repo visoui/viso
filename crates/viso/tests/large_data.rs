@@ -325,42 +325,45 @@ fn varied(i: usize) -> f32 {
 #[test]
 #[ignore = "a probe: run in release with --nocapture"]
 fn list_rows_hold_still_while_scrolling_up_through_unseen_rows() {
-    let mut seam = Seam::build(100_000, 30.0, varied);
-    seam.frame();
-    seam.seek(50_000);
-    let settle_from = seam.tops().first().copied();
-    for _ in 0..4 {
+    for at in [500usize, 50_000] {
+        let mut seam = Seam::build(100_000, 30.0, varied);
         seam.frame();
-    }
-    let settled = seam.tops();
-    let drift = settle_from
-        .and_then(|(i, y)| settled.iter().find(|r| r.0 == i).map(|r| r.1 - y))
-        .unwrap_or(f64::NAN);
-    // Scroll up ten points a frame: each row on screen should move down by ten.
-    let mut worst: f64 = 0.0;
-    let mut jumps = 0;
-    for _ in 0..200 {
-        let before = seam.tops();
-        seam.store
-            .scroll_by(seam.viewport, Vec2 { x: 0.0, y: -10.0 });
-        seam.frame();
-        let after = seam.tops();
-        for (i, y) in &before {
-            if let Some((_, y2)) = after.iter().find(|r| r.0 == *i)
-                && (0.0..300.0).contains(y)
-            {
-                let err = (y2 - y - 10.0).abs();
-                if err > 0.5 {
-                    jumps += 1;
+        seam.seek(at);
+        let settle_from = seam.tops().first().copied();
+        for _ in 0..4 {
+            seam.frame();
+        }
+        let settled = seam.tops();
+        let drift = settle_from
+            .and_then(|(i, y)| settled.iter().find(|r| r.0 == i).map(|r| r.1 - y))
+            .unwrap_or(f64::NAN);
+        // Scroll up ten points a frame: each row on screen should move down by
+        // ten, give or take the pixel the scroll is drawn snapped to.
+        let mut worst: f64 = 0.0;
+        let mut jumps = 0;
+        for _ in 0..200 {
+            let before = seam.tops();
+            seam.store
+                .scroll_by(seam.viewport, Vec2 { x: 0.0, y: -10.0 });
+            seam.frame();
+            let after = seam.tops();
+            for (i, y) in &before {
+                if let Some((_, y2)) = after.iter().find(|r| r.0 == *i)
+                    && (0.0..300.0).contains(y)
+                {
+                    let err = (y2 - y - 10.0).abs();
+                    if err > 1.0 {
+                        jumps += 1;
+                    }
+                    worst = worst.max(err);
                 }
-                worst = worst.max(err);
             }
         }
+        println!(
+            "variable rows, seek to {at}: first row moved {drift:.1} px as rows were measured; \
+             scrolling up 2000 px in 10 px steps: worst row jump {worst:.2} px, {jumps} row moves off by > 1 px"
+        );
     }
-    println!(
-        "variable rows, seek to 50k: first row moved {drift:.1} px as rows were measured; \
-         scrolling up 2000 px in 10 px steps: worst row jump {worst:.1} px, {jumps} row moves off by > 0.5 px"
-    );
 }
 
 thread_local! {
@@ -476,6 +479,10 @@ fn drag_frames<A: Application>(app: &mut DrivenApp<A>) -> f64 {
             redraw(),
         ]
     });
+    assert!(
+        app.store().reorder_lift().is_some(),
+        "the drag holds a row lifted"
+    );
     app.step(
         [
             mouse(285.0, y.get(), PointerButtons::PRIMARY, PointerPhase::Up),

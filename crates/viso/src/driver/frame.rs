@@ -1466,6 +1466,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     }
                     // The rows whose gestures settled hear what they did.
                     if ws.store.row_gestures_due() {
+                        virtual_list::follow_reorders(&ws.store, &mut ws.virtual_lists);
                         KeyRouter::route_row_gestures(
                             &mut ws.store,
                             &mut ws.states,

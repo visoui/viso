@@ -121,6 +121,8 @@ pub(crate) struct Reorders {
     handles: Vec<NodeId>,
     lift: Option<Lift>,
     shifts: Vec<Shift>,
+    /// Reused: the rows and their places as a lay walks them.
+    placed: Vec<(NodeId, usize)>,
 }
 
 impl Reorders {
@@ -293,6 +295,23 @@ impl NodeStore {
         (place, count)
     }
 
+    /// Each row among the children of `rows`, in order, with its place: its
+    /// semantic position, or how many rows come before it. One walk, where
+    /// asking each row's place alone walks the rows again.
+    fn placed_rows(&self, rows: NodeId) -> impl Iterator<Item = (NodeId, usize)> + '_ {
+        self.arena()
+            .children(rows)
+            .filter(|&c| !self.is_chrome(c))
+            .enumerate()
+            .map(|(k, c)| {
+                let place = self
+                    .semantic_state(c)
+                    .and_then(|s| s.position)
+                    .map_or(k, |(index, _)| (index as usize).saturating_sub(1));
+                (c, place)
+            })
+    }
+
     /// Where node `id` lays out along `axis`, as `(start, end)`.
     fn reorder_span(&self, id: NodeId, axis: Axis) -> (f32, f32) {
         let b = self.bounds(id);
@@ -339,11 +358,10 @@ impl NodeStore {
         // Which way the places grow, and the gap to a neighbour.
         let mut flow = 1.0;
         let mut neighbour = None;
-        for child in self.arena().children(rows) {
-            if child == row || self.is_chrome(child) {
+        for (child, place) in self.placed_rows(rows) {
+            if child == row {
                 continue;
             }
-            let (place, _) = self.reorder_place(rows, child);
             if place.abs_diff(from) == 1 {
                 let (s, e) = self.reorder_span(child, axis);
                 let ahead = place > from;
@@ -450,9 +468,10 @@ impl NodeStore {
             return 0.0;
         }
         let (lo, hi) = self.reorder_flow_span(lift.row, lift.axis, lift.flow);
-        let there = self.arena().children(lift.rows).find(|&c| {
-            c != lift.row && !self.is_chrome(c) && self.reorder_place(lift.rows, c).0 == lift.to
-        });
+        let there = self
+            .placed_rows(lift.rows)
+            .find(|&(c, place)| c != lift.row && place == lift.to)
+            .map(|(c, _)| c);
         let slide = match there {
             Some(c) => {
                 let (clo, chi) = self.reorder_flow_span(c, lift.axis, lift.flow);
@@ -475,11 +494,10 @@ impl NodeStore {
         let mid = (lo + hi) / 2.0 + offset * lift.flow;
         let mut before: Option<usize> = None;
         let mut last: Option<usize> = None;
-        for c in self.arena().children(lift.rows) {
-            if c == lift.row || self.is_chrome(c) {
+        for (c, place) in self.placed_rows(lift.rows) {
+            if c == lift.row {
                 continue;
             }
-            let (place, _) = self.reorder_place(lift.rows, c);
             let (clo, chi) = self.reorder_flow_span(c, lift.axis, lift.flow);
             let landed = place - usize::from(place > lift.from);
             if (clo + chi) / 2.0 >= mid {
@@ -533,11 +551,13 @@ impl NodeStore {
             }
             keep
         });
-        for c in self.arena().children(lift.rows) {
-            if self.is_chrome(c) {
-                continue;
-            }
-            let (place, _) = self.reorder_place(lift.rows, c);
+        // The rows keep their order frame to frame, so each one's slide is
+        // the one after the last found.
+        let mut next = 0;
+        let mut placed = std::mem::take(&mut self.row_gestures.reorders.placed);
+        placed.clear();
+        placed.extend(self.placed_rows(lift.rows));
+        for &(c, place) in &placed {
             let to = if c == lift.row {
                 match (lift.phase, lifted) {
                     (Phase::Cancel, _) => 0.0,
@@ -553,7 +573,14 @@ impl NodeStore {
             } else {
                 0.0
             };
-            match shifts.iter_mut().find(|s| s.node == c) {
+            let found = match shifts.get(next) {
+                Some(s) if s.node == c => Some(next),
+                _ => shifts.iter().position(|s| s.node == c),
+            };
+            match found.map(|k| {
+                next = k + 1;
+                &mut shifts[k]
+            }) {
                 Some(s) => {
                     s.to = to;
                     // A rebound host, the followed row and every row under
@@ -575,6 +602,7 @@ impl NodeStore {
                 }),
             }
         }
+        self.row_gestures.reorders.placed = placed;
         self.row_gestures.reorders.shifts = shifts;
         self.row_gestures.reorders.lift = Some(lift);
         self.show_reorder();

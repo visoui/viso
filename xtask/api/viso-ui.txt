@@ -2363,6 +2363,7 @@ pub fn first_weekday(locale: &str) -> Weekday
 pub fn focus_next(store: &mut NodeStore, root: NodeId, forward: bool) -> Option<NodeId>
 pub fn focus_node(store: &mut NodeStore, node: NodeId) -> bool
 pub fn focus_quietly(store: &mut NodeStore, node: NodeId) -> bool
+pub fn follow_reorders(store: &NodeStore, lists: &mut VirtualLists)
 pub fn format_bits(ecc: QrEcc, mask: u8) -> u32
 pub fn format_hex(color: Rgba, alpha: bool) -> String
 pub fn glyph_slot(cx: &mut BuildCx<'_>, inner: impl FnOnce(&mut BuildCx<'_>)) -> Handle

@@ -11,6 +11,13 @@
 //! (a Fenwick tree over per-item heights, giving O(log n) prefix-sum and inverse
 //! position queries), a [`HeightCache`] (a running mean of measured heights that
 //! seeds unmeasured rows), and the per-list side state that drives reconcile.
+//!
+//! Rows measured above the viewport's start move the rows under it; the next
+//! reconcile scrolls by as much, so what the viewport shows holds still.
+//!
+//! The height model sums in `f64`, but a scroll offset and a row's place are
+//! `f32` like all geometry: past 2^24 px (16.7M, some 560k rows of 30 px) they
+//! land on whole multiples of 2 px, and a scroll step finer than that is lost.
 
 /// A Fenwick (binary-indexed) tree over per-item heights.
 ///
@@ -19,24 +26,24 @@
 /// inverse — the item whose row spans a given offset (`find_position`, a BIT
 /// binary search). That pair is what a virtual list needs: scroll offset →
 /// which item is at the top, and item index → where to place it. Both are
-/// allocation-free after construction; only `resize` touches the heap.
+/// allocation-free after construction; only `resize` and `splice` touch the
+/// heap.
 ///
-/// Heights are `f32` to match the framework's geometry (offsets are pixel
-/// positions that feed straight into layout, no wider accumulator needed at the
-/// scale a viewport addresses). Unmeasured rows carry a shared `default_height`
-/// estimate; `measured[i]` records whether row `i` has a real measurement so the
-/// estimate can be re-applied to only the unmeasured rows when it drifts.
+/// The sums are kept in `f64`: summed in `f32`, millions of rows that are not
+/// whole pixels drift apart by pixels. Heights go in and offsets come out as
+/// `f32`, the framework's geometry. The tree is the only copy of the heights
+/// (a point query reads one back in O(log n)); a bulk edit turns it back into
+/// the heights in place, edits them, and builds it again, each O(n). Eight
+/// bytes and a bit a row.
 #[derive(Debug, Clone)]
 pub struct HeightTree {
     /// 1-indexed partial sums; `tree[0]` is unused. Length is `count + 1`.
-    tree: Vec<f32>,
+    tree: Vec<f64>,
     /// Number of logical items.
     count: usize,
-    /// Per-item current height (index 0..count). Kept alongside the BIT so a
-    /// point update knows the old value to compute its delta without a query.
-    heights: Vec<f32>,
-    /// Whether row `i` carries a real measurement (vs the default estimate).
-    measured: Vec<bool>,
+    /// Which rows carry a real measurement (vs the default estimate), a bit
+    /// a row.
+    measured: Vec<u64>,
     /// The estimate applied to every unmeasured row.
     default_height: f32,
 }
@@ -44,45 +51,69 @@ pub struct HeightTree {
 impl HeightTree {
     /// A tree of `count` items, every row seeded with `default_height`.
     pub fn new(count: usize, default_height: f32) -> Self {
+        let mut tree = Vec::with_capacity(count + 1);
+        tree.push(0.0);
+        tree.resize(count + 1, f64::from(default_height));
         let mut t = HeightTree {
-            tree: vec![0.0; count + 1],
+            tree,
             count,
-            heights: vec![default_height; count],
-            measured: vec![false; count],
+            measured: vec![0; count.div_ceil(64)],
             default_height,
         };
-        t.rebuild();
+        t.build();
         t
     }
 
     /// A tree over `heights`, each measured.
     pub(crate) fn from_heights(heights: Vec<f32>) -> Self {
         let count = heights.len();
+        let mut tree = Vec::with_capacity(count + 1);
+        tree.push(0.0);
+        tree.extend(heights.iter().map(|&h| f64::from(h)));
+        let mut measured = vec![u64::MAX; count.div_ceil(64)];
+        if !count.is_multiple_of(64)
+            && let Some(last) = measured.last_mut()
+        {
+            *last = (1u64 << (count % 64)) - 1;
+        }
         let mut t = HeightTree {
-            tree: Vec::new(),
+            tree,
             count,
-            measured: vec![true; count],
-            heights,
+            measured,
             default_height: 0.0,
         };
-        t.rebuild();
+        t.build();
         t
     }
 
-    /// Rebuild the BIT from `heights` in O(n) (the linear construction: add each
-    /// value to its slot, then propagate to the parent). Used on construction and
-    /// resize; steady updates go through the O(log n) `update`.
-    fn rebuild(&mut self) {
-        self.tree.clear();
-        self.tree.resize(self.count + 1, 0.0);
-        for i in 0..self.count {
-            self.tree[i + 1] += self.heights[i];
-            let parent = (i + 1) + (i + 1).isolate_lowest_one();
-            if parent <= self.count {
-                let v = self.tree[i + 1];
+    /// Turn `tree[1..]`, holding each row's height, into the partial sums in
+    /// place, O(n): each slot adds itself into its parent.
+    fn build(&mut self) {
+        let n = self.count;
+        for i in 1..=n {
+            let parent = i + i.isolate_lowest_one();
+            if parent <= n {
+                let v = self.tree[i];
                 self.tree[parent] += v;
             }
         }
+    }
+
+    /// The inverse of [`build`](Self::build): turn the partial sums back into
+    /// each row's height in place, O(n).
+    fn unbuild(&mut self) {
+        let n = self.count;
+        for i in (1..=n).rev() {
+            let parent = i + i.isolate_lowest_one();
+            if parent <= n {
+                let v = self.tree[i];
+                self.tree[parent] -= v;
+            }
+        }
+    }
+
+    fn set_measured(&mut self, i: usize) {
+        self.measured[i / 64] |= 1 << (i % 64);
     }
 
     /// Number of logical items.
@@ -100,12 +131,10 @@ impl HeightTree {
     /// Whether row `i` carries a real measurement.
     #[inline]
     pub fn is_measured(&self, i: usize) -> bool {
-        self.measured.get(i).copied().unwrap_or(false)
+        i < self.count && self.measured[i / 64] & (1 << (i % 64)) != 0
     }
 
-    /// The sum of the first `i` item heights — item `i`'s top offset. `i` may be
-    /// `count` (the total extent). O(log n).
-    pub fn prefix_sum(&self, i: usize) -> f32 {
+    fn prefix(&self, i: usize) -> f64 {
         let mut i = i.min(self.count);
         let mut sum = 0.0;
         while i > 0 {
@@ -115,10 +144,33 @@ impl HeightTree {
         sum
     }
 
-    /// Height of item `i`. O(1) (kept alongside the BIT).
-    #[inline]
+    /// The sum of the first `i` item heights — item `i`'s top offset. `i` may be
+    /// `count` (the total extent). O(log n).
+    pub fn prefix_sum(&self, i: usize) -> f32 {
+        self.prefix(i) as f32
+    }
+
+    fn height(&self, i: usize) -> f64 {
+        // Slot `i + 1` covers the rows after `stop`; the slots below it under
+        // the same parent cover all of them but row `i`.
+        let at = i + 1;
+        let mut value = self.tree[at];
+        let stop = at - at.isolate_lowest_one();
+        let mut k = at - 1;
+        while k > stop {
+            value -= self.tree[k];
+            k -= k.isolate_lowest_one();
+        }
+        value
+    }
+
+    /// Height of item `i`. O(log n).
     pub fn point_query(&self, i: usize) -> f32 {
-        self.heights.get(i).copied().unwrap_or(0.0)
+        if i < self.count {
+            self.height(i) as f32
+        } else {
+            0.0
+        }
     }
 
     /// The total extent (sum of all heights). O(log n).
@@ -134,12 +186,12 @@ impl HeightTree {
         if i >= self.count {
             return false;
         }
-        self.measured[i] = true;
-        let delta = h - self.heights[i];
-        if delta == 0.0 {
+        self.set_measured(i);
+        let old = self.height(i);
+        let delta = f64::from(h) - old;
+        if old as f32 == h || delta == 0.0 {
             return false;
         }
-        self.heights[i] = h;
         let mut idx = i + 1;
         while idx <= self.count {
             self.tree[idx] += delta;
@@ -150,8 +202,8 @@ impl HeightTree {
 
     /// The item whose row spans `target` (an on-axis offset), and the offset of
     /// `target` *within* that row. Returns `(item_index, offset_into_row)` where
-    /// `offset_into_row >= 0`. This is the inverse of `prefix_sum`: a BIT binary
-    /// search in O(log n).
+    /// `offset_into_row >= 0`. This is the inverse of `prefix_sum`: a BIT
+    /// binary search in O(log n).
     ///
     /// A `target` at or past the total extent clamps to the last item (or
     /// `(0, 0.0)` when the list is empty). A negative `target` clamps to the
@@ -170,7 +222,7 @@ impl HeightTree {
         // `pos` (offset = leftover). `<=` (not `<`) is what makes an exact
         // boundary hit resolve to the row starting there, at offset 0.
         let mut pos: usize = 0;
-        let mut remaining = target;
+        let mut remaining = f64::from(target);
         let mut step = (self.count + 1).next_power_of_two() >> 1;
         while step > 0 {
             let next = pos + step;
@@ -186,57 +238,117 @@ impl HeightTree {
             let last = self.count - 1;
             return (last, self.point_query(last).max(0.0));
         }
-        (pos, remaining)
+        (pos, remaining as f32)
     }
 
     /// Grow or shrink to `n` items. New rows are seeded with the current
-    /// `default_height` and marked unmeasured; dropped rows are forgotten. Rebuilds
-    /// the BIT (O(n)); a data change, not a per-frame path.
+    /// `default_height` and marked unmeasured; dropped rows are forgotten.
+    /// O(n); a data change, not a per-frame path.
     pub fn resize(&mut self, n: usize) {
         if n == self.count {
             return;
         }
-        self.heights.resize(n, self.default_height);
-        self.measured.resize(n, false);
+        self.unbuild();
+        self.tree.resize(n + 1, f64::from(self.default_height));
+        self.resize_measured(n);
         self.count = n;
-        self.rebuild();
+        self.build();
+    }
+
+    /// Size the measured bits to `n` rows, the rows past `n` cleared.
+    fn resize_measured(&mut self, n: usize) {
+        self.measured.resize(n.div_ceil(64), 0);
+        if !n.is_multiple_of(64)
+            && let Some(last) = self.measured.last_mut()
+        {
+            *last &= (1u64 << (n % 64)) - 1;
+        }
+    }
+
+    /// Move the row at `from` to `to`, its height and measurement with it,
+    /// shifting the rows between: a reordered item. O(n); a data change.
+    pub(crate) fn move_row(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.count || to >= self.count {
+            return;
+        }
+        let measured = self.is_measured(from);
+        self.unbuild();
+        let rows = &mut self.tree[1..];
+        if from < to {
+            rows[from..=to].rotate_left(1);
+        } else {
+            rows[to..=from].rotate_right(1);
+        }
+        self.build();
+        let (lo, hi) = (from.min(to), from.max(to));
+        let bits: Vec<bool> = (lo..=hi).map(|i| self.is_measured(i)).collect();
+        for (k, i) in (lo..=hi).enumerate() {
+            let src = if i == to {
+                measured
+            } else if from < to {
+                bits[k + 1]
+            } else {
+                bits[k - 1]
+            };
+            self.put_measured(i, src);
+        }
+    }
+
+    fn put_measured(&mut self, i: usize, on: bool) {
+        let bit = 1u64 << (i % 64);
+        if on {
+            self.measured[i / 64] |= bit;
+        } else {
+            self.measured[i / 64] &= !bit;
+        }
     }
 
     /// Replace the `removed` items at `at` with items of `extents`, each taken
     /// as measured, shifting the items after them: a text's lines splitting
-    /// and joining. Rebuilds the BIT (O(n)); a data change, not a per-frame
-    /// path. `at` and `removed` are clamped to the items there are.
+    /// and joining. O(n); a data change, not a per-frame path. `at` and
+    /// `removed` are clamped to the items there are.
     pub fn splice(&mut self, at: usize, removed: usize, extents: &[f32]) {
         let at = at.min(self.count);
         let end = (at + removed).min(self.count);
-        self.heights.splice(at..end, extents.iter().copied());
-        self.measured
-            .splice(at..end, std::iter::repeat_n(true, extents.len()));
-        self.count = self.heights.len();
-        self.rebuild();
+        let old: Vec<bool> = (end..self.count).map(|i| self.is_measured(i)).collect();
+        self.unbuild();
+        self.tree
+            .splice(at + 1..end + 1, extents.iter().map(|&h| f64::from(h)));
+        let n = self.tree.len() - 1;
+        self.count = n;
+        self.resize_measured(n);
+        for i in at..at + extents.len() {
+            self.set_measured(i);
+        }
+        for (k, on) in old.into_iter().enumerate() {
+            self.put_measured(at + extents.len() + k, on);
+        }
+        self.build();
     }
 
     /// Re-apply a new estimate to every *unmeasured* row (measured rows keep their
     /// real heights). Used when the running average drifts far enough from the
     /// current estimate to be worth correcting the not-yet-seen rows. Returns
     /// `true` if any row changed. O(n): the rows are rewritten, then the tree
-    /// is rebuilt from them once, rather than updated row by row, which cost
-    /// O(n log n) and summed the same delta into each node over and over.
+    /// is built from them once, rather than updated row by row.
     pub fn update_default_height(&mut self, new_default: f32) -> bool {
         if (new_default - self.default_height).abs() < DRIFT_EPSILON {
             return false;
         }
         self.default_height = new_default;
+        if self.measured.iter().all(|&w| w == u64::MAX) && self.count.is_multiple_of(64) {
+            return false;
+        }
+        let new = f64::from(new_default);
+        self.unbuild();
         let mut changed = false;
-        for (height, &measured) in self.heights.iter_mut().zip(&self.measured) {
-            if !measured && *height != new_default {
-                *height = new_default;
+        for i in 0..self.count {
+            if !self.is_measured(i) && self.tree[i + 1] != new {
+                self.tree[i + 1] = new;
                 changed = true;
             }
         }
-        if changed {
-            self.rebuild();
-        }
+        self.build();
         changed
     }
 }
@@ -513,6 +625,9 @@ pub struct VirtualListState {
     across_seen: Option<AcrossView>,
     /// Reused: the mounted rows handed to the across watch.
     across_rows: Vec<(usize, NodeId)>,
+    /// How far measuring moved the row at the viewport's start since the
+    /// last reconcile, which scrolls by as much so that row holds still.
+    scroll_shift: f32,
 }
 
 impl VirtualListState {
@@ -577,6 +692,7 @@ impl VirtualListState {
             across: None,
             across_seen: None,
             across_rows: Vec::new(),
+            scroll_shift: 0.0,
         }
     }
 
@@ -1517,6 +1633,12 @@ fn reconcile_one(viewport: NodeId, state: &mut VirtualListState, cx: &mut Struct
     if let Some(aim) = cx.store.take_snap_aim(viewport) {
         state.aim_snap(viewport, aim, cx);
     }
+    // Rows measured above the viewport's start moved the row there: follow
+    // it, so what the viewport shows holds still.
+    let shift = std::mem::take(&mut state.scroll_shift);
+    if shift != 0.0 && state.reveal.is_none() && cx.store.scroll_distance(viewport, axis) > 0.0 {
+        cx.store.shift_scroll(viewport, axis, shift);
+    }
     let room = (state.flow.total() - cx.store.bounds_main(viewport, axis)).max(0.0);
     let mut started = false;
     if let Some((index, smooth)) = state.reveal.take() {
@@ -1699,7 +1821,7 @@ pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool {
 pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32 {
     let mut changed = 0;
     for slot in &mut lists.lists {
-        let Some((_, state)) = slot.as_mut() else {
+        let Some((viewport, state)) = slot.as_mut() else {
             continue;
         };
         if state.mounted.is_empty() {
@@ -1707,6 +1829,17 @@ pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32 {
         }
         let axis = state.axis;
         let mut any = false;
+        // The first row starting in the viewport, and where it sat before
+        // these heights: the row the start cuts through may be one measured
+        // now, growing up past the start. A scroll at the start stays there.
+        let scroll = store.scroll_distance(*viewport, axis);
+        let anchor = (scroll > 0.0 && state.item_count > 0).then(|| {
+            let mut first = state.flow.window(scroll, 0.0, 0).0;
+            if state.flow.top(first) < scroll && first + 1 < state.item_count {
+                first += 1;
+            }
+            (first, state.flow.top(first))
+        });
         // Drain the freshly-mounted set: each host's measured main extent is its
         // real row height now that layout has run.
         for k in 0..state.scratch_mounted.len() {
@@ -1745,6 +1878,9 @@ pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32 {
         }
         state.flow.settle();
         if any {
+            if let Some((first, top)) = anchor {
+                state.scroll_shift += state.flow.top(first) - top;
+            }
             state.dirty_data = true;
             changed += 1;
         }
@@ -1868,6 +2004,25 @@ pub fn splice_items(
     state.item_count = count;
     state.dirty_data = true;
     state.headers_stale = state.sticky_of.is_some() || state.full_of.is_some();
+}
+
+/// Carry the height of each row a reorder about to be told moved to its new
+/// place, in the virtual lists it moved in: the owner moves the item, and
+/// the rows between keep their places without being measured again. Call
+/// before the gestures are told.
+pub fn follow_reorders(store: &NodeStore, lists: &mut VirtualLists) {
+    for &(node, gesture) in store.row_gestures_told() {
+        let crate::RowGesture::Reordered { from, to } = gesture else {
+            continue;
+        };
+        let Some(state) = lists.get_mut(node) else {
+            continue;
+        };
+        if let crate::virtual_grid::Flow::List(tree) = &mut state.flow {
+            tree.move_row(from, to);
+            state.dirty_data = true;
+        }
+    }
 }
 
 /// Tell `watch` what the list at `viewport` shows across as it changes: see
@@ -2046,6 +2201,52 @@ mod tests {
         assert_eq!(tree.count(), 2);
         // Rows [10, 50] remain.
         assert_eq!(tree.total(), 60.0);
+    }
+
+    #[test]
+    fn a_moved_row_takes_its_height_and_measurement_along() {
+        let mut tree = HeightTree::new(70, 10.0);
+        tree.update(1, 20.0);
+        tree.update(66, 30.0);
+        tree.move_row(1, 66);
+        assert_eq!(tree.point_query(66), 20.0);
+        assert_eq!(tree.point_query(65), 30.0);
+        assert_eq!(tree.point_query(1), 10.0);
+        assert!(tree.is_measured(66) && tree.is_measured(65) && !tree.is_measured(1));
+        assert_eq!(tree.total(), 68.0 * 10.0 + 50.0);
+        tree.move_row(66, 0);
+        assert_eq!((tree.point_query(0), tree.point_query(66)), (20.0, 30.0));
+        assert!(tree.is_measured(0) && tree.is_measured(66) && !tree.is_measured(65));
+        assert_eq!(tree.prefix_sum(1), 20.0);
+    }
+
+    #[test]
+    fn a_splice_keeps_the_measurements_after_it() {
+        let mut tree = HeightTree::new(130, 10.0);
+        tree.update(100, 40.0);
+        tree.splice(2, 3, &[5.0]);
+        assert_eq!(tree.count(), 128);
+        assert!(tree.is_measured(2) && !tree.is_measured(3));
+        assert!(tree.is_measured(98) && !tree.is_measured(100));
+        assert_eq!(tree.point_query(98), 40.0);
+        tree.resize(64);
+        tree.resize(130);
+        assert!(
+            !tree.is_measured(98),
+            "a row dropped and grown back is a new one"
+        );
+    }
+
+    #[test]
+    fn millions_of_fractional_rows_sum_without_drift() {
+        let n = 3_000_000;
+        let tree = HeightTree::new(n, 33.3);
+        let exact = n as f64 * f64::from(33.3f32);
+        assert!((f64::from(tree.total()) - exact).abs() <= exact * 1e-7);
+        let i = n - 7;
+        let top = i as f64 * f64::from(33.3f32);
+        assert!((f64::from(tree.prefix_sum(i)) - top).abs() <= top * 1e-7);
+        assert_eq!(tree.find_position(tree.prefix_sum(i) + 1.0).0, i);
     }
 
     #[test]

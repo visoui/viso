@@ -61,6 +61,11 @@ impl NodeStore {
         !self.row_gestures.told.is_empty()
     }
 
+    /// The row gestures waiting to be told, in the order they settled.
+    pub(crate) fn row_gestures_told(&self) -> &[(NodeId, RowGesture)] {
+        &self.row_gestures.told
+    }
+
     /// Moves the row gestures waiting to be told into `out`, in the order
     /// they settled.
     pub fn take_row_gestures(&mut self, out: &mut Vec<(NodeId, RowGesture)>) {

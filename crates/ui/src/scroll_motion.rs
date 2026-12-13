@@ -637,6 +637,24 @@ impl NodeStore {
         }
     }
 
+    /// Move viewport `id` `by` along `axis` away from its start, and the
+    /// target of a glide under way with it: the content under the viewport
+    /// moved by as much. A coast keeps its speed. Unclamped, like
+    /// [`seek_scroll`](Self::seek_scroll).
+    pub(crate) fn shift_scroll(&mut self, id: NodeId, axis: Axis, by: f32) {
+        let at = self.scroll_distance(id, axis);
+        self.seek_scroll(id, axis, at + by);
+        let rtl = axis == Axis::Row
+            && self.direction_at(id.index()) == crate::adaptive::LayoutDirection::Rtl;
+        let raw = if rtl { -by } else { by };
+        for glide in self.motions.glides.iter_mut().filter(|g| g.viewport == id) {
+            match axis {
+                Axis::Row => glide.target.x += raw,
+                Axis::Column => glide.target.y += raw,
+            }
+        }
+    }
+
     /// Make viewport `id` follow the end of its content while it stands
     /// there, or stop it. Turned on, it opens at the end.
     pub fn set_scroll_tail(&mut self, id: NodeId, on: bool) {
