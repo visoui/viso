@@ -282,8 +282,9 @@ impl Component for Transfer {
                 sides.rows(s, &sides, right, true);
             };
             show(s);
-            s.store.add_structure_hook([revision], move |s, _| show(s));
-            s.store.add_structure_hook([marks], move |s, _| {
+            s.store
+                .add_structure_hook(left, [revision], move |s, _| show(s));
+            s.store.add_structure_hook(left, [marks], move |s, _| {
                 let marked = marking.marked.borrow();
                 for (i, row) in marking.rows.borrow().iter().enumerate() {
                     let Some(row) = *row else { continue };

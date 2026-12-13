@@ -456,7 +456,8 @@ impl Component for DatePicker {
                 s.store.set_semantics(field.id(), semantics);
             };
             show(s);
-            s.store.add_structure_hook([value], move |s, _| show(s));
+            s.store
+                .add_structure_hook(field.id(), [value], move |s, _| show(s));
         });
         let p = Rc::clone(&picker);
         cx.on_pointer(field, move |ev| {

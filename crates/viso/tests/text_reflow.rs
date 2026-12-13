@@ -92,7 +92,7 @@ impl Application for Card {
         });
         let words = WORDS.with(Cell::get).expect("built");
         cx.structure(move |s| {
-            s.store.add_structure_hook([said.id()], move |s, _| {
+            s.store.add_structure_hook(words, [said.id()], move |s, _| {
                 s.store.set_text(words, text(LONG));
             });
         });

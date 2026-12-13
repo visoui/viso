@@ -175,9 +175,10 @@ pub fn mount_nodes(
         cx.store.remove_structure_hook(prior);
     }
     let pulse = view.node_pulse(cx.states);
+    let owner = view.hook_owner(cx.store);
     drop(view);
     let keep = Rc::clone(host);
-    let hook = cx.store.add_structure_hook([pulse], move |cx, _| {
+    let hook = cx.store.add_structure_hook(owner, [pulse], move |cx, _| {
         let Ok(mut view) = keep.try_borrow_mut() else {
             return;
         };
@@ -292,6 +293,7 @@ pub(crate) fn reaches_nodes(named: usize, regions: &viso_schema::view::ViewRegio
 #[doc(hidden)]
 pub fn __mount_nodes(
     cx: &mut viso_ui::BuildCx<'_>,
+    root: NodeId,
     host: &Rc<RefCell<ViewHost>>,
     nodes: &[Option<NodeId>],
     named: &[(u32, usize)],
@@ -300,6 +302,9 @@ pub fn __mount_nodes(
         .iter()
         .filter_map(|&(key, ordinal)| Some((key, nodes.get(ordinal).copied().flatten()?)))
         .collect();
+    if let Ok(mut view) = host.try_borrow_mut() {
+        view.set_root(root);
+    }
     cx.structure(|cx| mount_nodes(cx, host, &named));
 }
 

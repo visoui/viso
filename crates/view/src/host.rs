@@ -1833,6 +1833,19 @@ impl ViewHost {
         self.root = Some(root);
     }
 
+    /// The node the view's structure hooks belong to, so they go with it:
+    /// its root, or for a view mounted without one a node of their own.
+    pub(crate) fn hook_owner(&mut self, store: &mut viso_ui::NodeStore) -> NodeId {
+        match self.root {
+            Some(root) if store.arena().is_live(root) => root,
+            _ => {
+                let owner = store.alloc_owner();
+                self.root = Some(owner);
+                owner
+            }
+        }
+    }
+
     /// Records that effects are mounted on `node`, which releasing them
     /// cancels.
     pub(crate) fn own_effects(&mut self, node: NodeId) {

@@ -798,7 +798,9 @@ impl Parts {
             show(self, s, true);
             let at = Rc::clone(self);
             s.store
-                .add_structure_hook(deps.iter().copied(), move |s, _| show(&at, s, false));
+                .add_structure_hook(self.root, deps.iter().copied(), move |s, _| {
+                    show(&at, s, false);
+                });
         }
     }
 

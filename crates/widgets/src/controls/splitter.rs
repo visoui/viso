@@ -569,7 +569,7 @@ impl Component for Splitter {
         cx.on_key(bar, move |ev| seam.key(ev, &change));
         cx.structure(|s| {
             seam.show(s.store, at0.value());
-            s.store.add_structure_hook([at], move |s, _| {
+            s.store.add_structure_hook(bar.id(), [at], move |s, _| {
                 if let Some(StateValue::Float(v)) = s.states.get(seam.at)
                     && s.store.arena().is_live(seam.bar)
                 {

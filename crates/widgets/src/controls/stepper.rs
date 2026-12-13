@@ -227,7 +227,7 @@ impl Component for Stepper {
         cx.structure(|s| {
             s.store.set_content_payload(id, Content::Stepper(pill));
             bounds.show(s.store, id, number(s.states.get(cell)));
-            s.store.add_structure_hook([cell], move |s, _| {
+            s.store.add_structure_hook(id, [cell], move |s, _| {
                 bounds.show(s.store, id, number(s.states.get(cell)));
             });
         });

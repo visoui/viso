@@ -1213,7 +1213,7 @@ impl Component for MapView {
             if let Some(r) = radar_cells {
                 watched.extend([r.time, r.playing]);
             }
-            s.store.add_structure_hook(watched, move |s, _| {
+            s.store.add_structure_hook(root.id(), watched, move |s, _| {
                 let told = probe::around(|| match hook_core.try_borrow_mut() {
                     Ok(mut core) => core.apply(s),
                     Err(_) => None,

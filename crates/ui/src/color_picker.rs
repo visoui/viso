@@ -669,7 +669,7 @@ impl ColorPickerParts {
             }
             let hook = Rc::clone(&picker);
             s.store
-                .add_structure_hook([cell, round], move |s, _| hook.show(s));
+                .add_structure_hook(picker.column, [cell, round], move |s, _| hook.show(s));
         });
 
         let p = Rc::clone(&picker);

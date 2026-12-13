@@ -200,18 +200,19 @@ impl Component for Breadcrumb {
         );
         if let Some(ellipsis) = ellipsis {
             cx.structure(|s| {
-                s.store.add_structure_hook([unfolded], move |s, _| {
-                    let open = matches!(s.states.get(unfolded), Some(StateValue::Bool(true)));
-                    for &id in &hidden {
-                        s.store.set_hidden(id, !open);
-                    }
-                    for &id in &ellipsis {
-                        s.store.set_hidden(id, open);
-                    }
-                    if open && let Some(&first) = hidden.first() {
-                        s.store.set_focused(Some(first));
-                    }
-                });
+                s.store
+                    .add_structure_hook(root.id(), [unfolded], move |s, _| {
+                        let open = matches!(s.states.get(unfolded), Some(StateValue::Bool(true)));
+                        for &id in &hidden {
+                            s.store.set_hidden(id, !open);
+                        }
+                        for &id in &ellipsis {
+                            s.store.set_hidden(id, open);
+                        }
+                        if open && let Some(&first) = hidden.first() {
+                            s.store.set_focused(Some(first));
+                        }
+                    });
             });
         }
     }

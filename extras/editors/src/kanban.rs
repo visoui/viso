@@ -708,7 +708,7 @@ impl Component for Kanban {
         );
         let weak = Rc::downgrade(&parts);
         cx.structure(move |s| {
-            s.store.add_structure_hook([flush], move |s, _| {
+            s.store.add_structure_hook(root.id(), [flush], move |s, _| {
                 if let Some(parts) = weak.upgrade() {
                     parts.apply(s);
                 }

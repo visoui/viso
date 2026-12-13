@@ -495,7 +495,7 @@ impl Component for Document {
             });
         }
         cx.structure(|s| {
-            s.store.add_structure_hook([cell], move |cx, _| {
+            s.store.add_structure_hook(root.id(), [cell], move |cx, _| {
                 shown.update(cx, toggle.as_ref());
             });
         });

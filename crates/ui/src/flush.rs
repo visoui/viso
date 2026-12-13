@@ -560,12 +560,14 @@ mod tests {
                 .states
                 .anchor_cell(anchor, EnvField::SizeClass)
                 .unwrap();
-            stores.store.add_structure_hook([class], move |cx, _| {
-                let class = cx.states.env().size_class(anchor).unwrap();
-                cx.store
-                    .set_fixed_size(leaf, Sizing::fixed(width(class), 10.0));
-                cx.store.mark_dirty(leaf, DirtyClass::MEASURE);
-            });
+            stores
+                .store
+                .add_structure_hook(root, [class], move |cx, _| {
+                    let class = cx.states.env().size_class(anchor).unwrap();
+                    cx.store
+                        .set_fixed_size(leaf, Sizing::fixed(width(class), 10.0));
+                    cx.store.mark_dirty(leaf, DirtyClass::MEASURE);
+                });
             let surface = Rect {
                 x: 0.0,
                 y: 0.0,
@@ -723,14 +725,19 @@ mod tests {
         let source = stores.states.alloc(StateValue::Int(0));
         let derived = stores.states.alloc(StateValue::Int(0));
         let seen = stores.states.alloc(StateValue::Int(0));
-        stores.store.add_structure_hook([source], move |cx, _| {
-            let next = int(cx.states, source) * 10;
-            cx.states.set(derived, StateValue::Int(next));
-        });
-        stores.store.add_structure_hook([derived], move |cx, _| {
-            let next = int(cx.states, derived) + 1;
-            cx.states.set(seen, StateValue::Int(next));
-        });
+        let owner = stores.store.alloc_owner();
+        stores
+            .store
+            .add_structure_hook(owner, [source], move |cx, _| {
+                let next = int(cx.states, source) * 10;
+                cx.states.set(derived, StateValue::Int(next));
+            });
+        stores
+            .store
+            .add_structure_hook(owner, [derived], move |cx, _| {
+                let next = int(cx.states, derived) + 1;
+                cx.states.set(seen, StateValue::Int(next));
+            });
         stores.states.set(source, StateValue::Int(4));
         assert_eq!(stores.settle(), Ok(3), "source, derived, then seen");
         assert_eq!(int(&stores.states, seen), 41);
@@ -742,10 +749,13 @@ mod tests {
     fn a_hook_feeding_itself_stops_as_a_reactive_cycle() {
         let mut stores = Stores::default();
         let cell = stores.states.alloc(StateValue::Int(0));
-        stores.store.add_structure_hook([cell], move |cx, _| {
-            let next = int(cx.states, cell) + 1;
-            cx.states.set(cell, StateValue::Int(next));
-        });
+        let owner = stores.store.alloc_owner();
+        stores
+            .store
+            .add_structure_hook(owner, [cell], move |cx, _| {
+                let next = int(cx.states, cell) + 1;
+                cx.states.set(cell, StateValue::Int(next));
+            });
         stores.states.set(cell, StateValue::Int(1));
         let cycle = stores.settle().expect_err("the hook never settles");
         assert_eq!(

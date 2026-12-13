@@ -179,7 +179,7 @@ impl Component for Badge {
         };
         cx.structure(|s| {
             me.show(s.store, id, read(s.states.get(cell)));
-            s.store.add_structure_hook([cell], move |s, _| {
+            s.store.add_structure_hook(id, [cell], move |s, _| {
                 if s.store.arena().is_live(id) {
                     me.show(s.store, id, read(s.states.get(cell)));
                 }

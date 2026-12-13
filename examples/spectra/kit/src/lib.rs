@@ -388,7 +388,7 @@ impl RustWidget for Swarm {
                 s.store.play(ring, spin, None);
             }
             let hook = Rc::clone(&shared);
-            s.store.add_structure_hook([tick], move |s, _| {
+            s.store.add_structure_hook(field, [tick], move |s, _| {
                 let mut shared = hook.borrow_mut();
                 if shared.spin || !s.store.arena().is_live(shared.field) {
                     return;

@@ -249,7 +249,7 @@ impl Component for SegmentedControl {
             let shown = chosen(s.states.get(cell));
             let thumb = Segments::new(style.thumb, style.divider, shown);
             s.store.set_content_payload(id, Content::Segments(thumb));
-            s.store.add_structure_hook([cell], move |s, _| {
+            s.store.add_structure_hook(id, [cell], move |s, _| {
                 s.store.select_segment(id, chosen(s.states.get(cell)));
             });
         });

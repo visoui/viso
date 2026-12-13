@@ -673,7 +673,8 @@ impl Component for TimePicker {
             deps.extend(parts.iter().map(|p| p.focused));
             deps.extend(s.states.env_cell(EnvField::Locale));
             let hook = Rc::clone(&picker);
-            s.store.add_structure_hook(deps, move |s, _| hook.show(s));
+            s.store
+                .add_structure_hook(field.id(), deps, move |s, _| hook.show(s));
         });
         for part in parts {
             cx.on_pointer(part.leaf, move |ev| {

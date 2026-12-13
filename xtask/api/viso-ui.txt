@@ -391,7 +391,7 @@ impl NodeStore :: pub fn adaptive_ink(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn add_effect( &mut self, node: NodeId, when: impl FnMut(&mut crate::reactive::ComputeCx<'_>) -> bool + 'static, body: impl FnMut(&mut crate::reactive::EffectCx<'_>) -> Option<crate::reactive::Cleanup> + 'static, )
 impl NodeStore :: pub fn add_effect_from( &mut self, node: NodeId, origin: crate::reactive::EffectOrigin, when: impl FnMut(&mut crate::reactive::ComputeCx<'_>) -> bool + 'static, body: impl FnMut(&mut crate::reactive::EffectCx<'_>) -> Option<crate::reactive::Cleanup> + 'static, )
 impl NodeStore :: pub fn add_frame_client(&mut self, owner: NodeId, client: SharedClient)
-impl NodeStore :: pub fn add_structure_hook( &mut self, deps: impl IntoIterator<Item = StateId>, run: impl FnMut(&mut StructureCx<'_>, &[StateId]) + 'static, ) -> StructureHookId
+impl NodeStore :: pub fn add_structure_hook( &mut self, owner: NodeId, deps: impl IntoIterator<Item = StateId>, run: impl FnMut(&mut StructureCx<'_>, &[StateId]) + 'static, ) -> StructureHookId
 impl NodeStore :: pub fn alloc_fixed_host(&mut self, canvas: NodeId, size: Sizing) -> (NodeId, NodeId)
 impl NodeStore :: pub fn alloc_grid(&mut self, style: GridStyle) -> NodeId
 impl NodeStore :: pub fn alloc_owner(&mut self) -> NodeId

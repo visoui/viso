@@ -304,7 +304,7 @@ impl Component for Accordion {
                 ..SemanticState::default()
             });
             cx.structure(|s| {
-                s.store.add_structure_hook([cell], move |s, _| {
+                s.store.add_structure_hook(root.id(), [cell], move |s, _| {
                     let open = matches!(s.states.get(cell), Some(StateValue::Bool(true)));
                     s.store.set_hidden(body, !open);
                     s.store.set_check_mark(

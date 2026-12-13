@@ -303,6 +303,11 @@ fn mount<'a>(
         effects: &mut effects,
         lists,
     };
+    if let Some(root) = root
+        && let Ok(mut host) = host.try_borrow_mut()
+    {
+        host.set_root(root);
+    }
     let regions = view.regions();
     let reaches = crate::nodes::reaches_nodes(view.named().len(), &regions);
     if !regions.is_empty() {

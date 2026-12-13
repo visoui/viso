@@ -307,7 +307,7 @@ impl Component for Tour {
             };
             show(s);
             s.store
-                .add_structure_hook([running, at], move |s, _| show(s));
+                .add_structure_hook(bubble, [running, at], move |s, _| show(s));
         });
     }
 }

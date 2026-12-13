@@ -681,11 +681,12 @@ impl Component for TerminalView {
         let hook = Rc::clone(&shared);
         cx.structure(|s| {
             update(&shared, s);
-            s.store.add_structure_hook([revision], move |s, _| {
-                if s.store.arena().is_live(root_id) {
-                    update(&hook, s);
-                }
-            });
+            s.store
+                .add_structure_hook(root_id, [revision], move |s, _| {
+                    if s.store.arena().is_live(root_id) {
+                        update(&hook, s);
+                    }
+                });
         });
         if let Some(bound) = self.handle {
             cx.bind_control(bound.0, root_id, Rc::new(TerminalParts(Rc::clone(&shared))));

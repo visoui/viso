@@ -287,7 +287,7 @@ fn rows(
             cx.set_hidden(body, true);
             let (body, chevron) = (body.id(), chevron.expect("built"));
             cx.structure(|s| {
-                s.store.add_structure_hook([cell], move |s, _| {
+                s.store.add_structure_hook(body, [cell], move |s, _| {
                     let open = matches!(s.states.get(cell), Some(StateValue::Bool(true)));
                     s.store.set_hidden(body, !open);
                     s.store.set_check_mark(
@@ -366,7 +366,7 @@ impl Component for TreeSelect {
             self.label.clone(),
         );
         cx.structure(|s| {
-            s.store.add_structure_hook([revision], move |s, _| {
+            s.store.add_structure_hook(field, [revision], move |s, _| {
                 let now = shown(&roots, picker.chosen.get(), &none);
                 s.store
                     .set_text(text, line(&now, 14.0, ColorToken::Foreground.rgba()));

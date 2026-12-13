@@ -688,13 +688,14 @@ impl<R: Clone + PartialEq + 'static> Component for RouterView<R> {
         let watched = Rc::downgrade(&parts);
         cx.structure(|s| {
             let trim = s.store.memory_trim_cell(s.states);
-            s.store.add_structure_hook([revision, trim], move |s, _| {
-                let Some(parts) = watched.upgrade() else {
-                    return;
-                };
-                let routes = parts.stack.borrow().clone();
-                router.borrow_mut().reconcile(s, &routes);
-            });
+            s.store
+                .add_structure_hook(root.id(), [revision, trim], move |s, _| {
+                    let Some(parts) = watched.upgrade() else {
+                        return;
+                    };
+                    let routes = parts.stack.borrow().clone();
+                    router.borrow_mut().reconcile(s, &routes);
+                });
         });
 
         // A back action pops unless the handler keeps the page; at the root

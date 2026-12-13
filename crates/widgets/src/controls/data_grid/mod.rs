@@ -750,11 +750,12 @@ impl Component for DataGrid {
                 viewport,
                 Box::new(move |s, view, rows| cells::seen_across(&watch, s, view, rows)),
             );
-            s.store.add_structure_hook([revision], move |s, _| {
-                if s.store.arena().is_live(viewport) {
-                    cells::apply(&hook, s);
-                }
-            });
+            s.store
+                .add_structure_hook(viewport, [revision], move |s, _| {
+                    if s.store.arena().is_live(viewport) {
+                        cells::apply(&hook, s);
+                    }
+                });
         });
         if let Some(bound) = self.handle {
             cx.bind_control(bound.0, viewport, Rc::new(DataGridParts(Rc::clone(&grid))));

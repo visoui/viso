@@ -202,7 +202,7 @@ impl Component for QrCodeView {
         });
         let shared = Rc::downgrade(&parts);
         cx.structure(|s| {
-            s.store.add_structure_hook([revision], move |s, _| {
+            s.store.add_structure_hook(id, [revision], move |s, _| {
                 if let Some(parts) = shared.upgrade() {
                     let text = parts.text.borrow().clone();
                     me.show(s.store, id, &text);

@@ -1305,7 +1305,7 @@ impl Component for PdfView {
             s.store.set_list_across(id, viewer.across(z));
             let mut deps = vec![revision];
             deps.extend(s.states.anchor_cell(anchor, EnvField::Constraints));
-            s.store.add_structure_hook(deps, move |s, _| {
+            s.store.add_structure_hook(id, deps, move |s, _| {
                 let Some(viewer) = weak.upgrade() else {
                     return;
                 };

@@ -689,7 +689,7 @@ impl Component for StepSequencer {
             };
             place(s);
             s.store
-                .add_structure_hook([playhead, w], move |s, _| place(s));
+                .add_structure_hook(head, [playhead, w], move |s, _| place(s));
         });
         let p = Rc::clone(&parts);
         cx.on_pointer(root, move |ev| p.pointer(ev));

@@ -204,7 +204,7 @@ impl Component for Banner {
         cx.semantics(root, sem);
         let root = root.id();
         cx.structure(|s| {
-            s.store.add_structure_hook([shown], move |s, _| {
+            s.store.add_structure_hook(root, [shown], move |s, _| {
                 let on = matches!(s.states.get(shown), Some(StateValue::Bool(true)));
                 s.store.set_hidden(root, !on);
             });

@@ -149,6 +149,7 @@ pub fn emit_view(
             quote! {
                 ::viso::__private::viso_view::__mount_embedded(
                     cx,
+                    __viso_root.id(),
                     #bytes,
                     &__viso_host,
                     &__viso_ids,
@@ -162,7 +163,7 @@ pub fn emit_view(
                 Some(quote! { (#key, #ordinal) })
             });
             quote! {
-                ::viso::__private::viso_view::__mount_nodes(cx, &__viso_host, &__viso_ids, &[#(#named),*]);
+                ::viso::__private::viso_view::__mount_nodes(cx, __viso_root.id(), &__viso_host, &__viso_ids, &[#(#named),*]);
             }
         });
         let mounted = record.take().map(|record| {
@@ -196,7 +197,7 @@ pub fn emit_view(
                 let mut __viso_shown: [::core::option::Option<::viso::__private::viso_ui::NodeId>; #count] =
                     [::core::option::Option::None; #count];
                 let __viso_root = #root;
-                ::viso::__private::viso_view::__mount_values(cx, &__viso_host, &__viso_shown, &[#(#controls),*]);
+                ::viso::__private::viso_view::__mount_values(cx, __viso_root.id(), &__viso_host, &__viso_shown, &[#(#controls),*]);
                 __viso_root
             }
         };

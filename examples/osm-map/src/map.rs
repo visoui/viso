@@ -99,7 +99,7 @@ pub struct OsmMap {
 }
 
 impl RustWidget for OsmMap {
-    fn build(&mut self, cx: &mut BuildCx<'_>, _node: NodeId, events: &WidgetEvents) {
+    fn build(&mut self, cx: &mut BuildCx<'_>, node: NodeId, events: &WidgetEvents) {
         let map = cx.handle::<MapHandle>();
         // Where the camera came to rest, and the cell that says it did: the
         // map tells it inside its own hook, which reports it once out.
@@ -133,7 +133,7 @@ impl RustWidget for OsmMap {
             .build(cx);
         let moved = events.clone();
         cx.structure(|s| {
-            s.store.add_structure_hook([settled], move |s, _| {
+            s.store.add_structure_hook(node, [settled], move |s, _| {
                 if let Some(camera) = rested.take() {
                     let cells: &mut dyn StateCells = &mut *s.states;
                     moved.fire(cells, MOVED, view_of(&camera));

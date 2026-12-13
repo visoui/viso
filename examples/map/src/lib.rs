@@ -501,12 +501,13 @@ impl Application for Navigator {
             due: false,
         }));
         cx.structure(move |s| {
-            s.store.add_structure_hook([words_cell.id()], move |s, _| {
-                let n = hook_nav.borrow();
-                s.store.set_text(banner, text_of(20.0, true, &n.banner));
-                s.store.set_text(detail, text_of(14.0, false, &n.detail));
-                s.store.set_text(summary, text_of(14.0, true, &n.summary));
-            });
+            s.store
+                .add_structure_hook(root.id(), [words_cell.id()], move |s, _| {
+                    let n = hook_nav.borrow();
+                    s.store.set_text(banner, text_of(20.0, true, &n.banner));
+                    s.store.set_text(detail, text_of(14.0, false, &n.detail));
+                    s.store.set_text(summary, text_of(14.0, true, &n.summary));
+                });
             s.store.add_frame_client(root.id(), driver);
             load(s.store, root.id(), &load_nav);
         });

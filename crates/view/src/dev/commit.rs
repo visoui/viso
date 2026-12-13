@@ -1334,6 +1334,11 @@ fn mount_behavior(
         rt.store.remove_frame_client(root);
     }
     if let Some(host) = &host {
+        if let Some(root) = rt.root
+            && let Ok(mut view) = host.try_borrow_mut()
+        {
+            view.set_root(root);
+        }
         let mut cx = StructureCx {
             store: rt.store,
             states: rt.states,

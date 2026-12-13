@@ -181,20 +181,23 @@ pub fn mount_values(
     if deps.is_empty() {
         return;
     }
+    let owner = view.hook_owner(cx.store);
     drop(view);
     let keep = Rc::clone(host);
-    let hook = cx.store.add_structure_hook(deps, move |cx, changed| {
-        let Ok(mut view) = keep.try_borrow_mut() else {
-            return;
-        };
-        let mut shown = std::mem::take(&mut view.shown);
-        for node in &mut shown {
-            if node.reads_any(changed) {
-                node.deliver(cx, &mut view);
+    let hook = cx
+        .store
+        .add_structure_hook(owner, deps, move |cx, changed| {
+            let Ok(mut view) = keep.try_borrow_mut() else {
+                return;
+            };
+            let mut shown = std::mem::take(&mut view.shown);
+            for node in &mut shown {
+                if node.reads_any(changed) {
+                    node.deliver(cx, &mut view);
+                }
             }
-        }
-        view.shown = shown;
-    });
+            view.shown = shown;
+        });
     host.borrow_mut().replace_values_hook(Some(hook));
 }
 
@@ -204,6 +207,7 @@ pub fn mount_values(
 #[doc(hidden)]
 pub fn __mount_values(
     cx: &mut BuildCx<'_>,
+    root: NodeId,
     host: &Rc<RefCell<ViewHost>>,
     nodes: &[Option<NodeId>],
     controls: &[Control],
@@ -213,6 +217,9 @@ pub fn __mount_values(
         .zip(controls)
         .filter_map(|(node, control)| Some(((*node)?, control.clone())))
         .collect();
+    if let Ok(mut view) = host.try_borrow_mut() {
+        view.set_root(root);
+    }
     cx.structure(|cx| mount_values(cx, host, &nodes));
 }
 

@@ -2741,6 +2741,13 @@ impl NodeStore {
         &mut self.structure_hooks
     }
 
+    /// The arena alongside the structure hooks, to drop those whose owner died.
+    pub(crate) fn arena_and_structure_hooks(
+        &mut self,
+    ) -> (&NodeArena, &mut crate::structure::StructureHooks) {
+        (&self.arena, &mut self.structure_hooks)
+    }
+
     pub(crate) fn notices(&self) -> &crate::notice::Notices {
         &self.notices
     }

@@ -965,12 +965,13 @@ impl Calendar {
             let mut deps = vec![value, month];
             deps.extend(s.states.env_cell(EnvField::Locale));
             let hook = Rc::clone(&m);
-            s.store.add_structure_hook(deps, move |s, changed| {
-                if changed.contains(&value) {
-                    hook.follow(s);
-                }
-                hook.show(s);
-            });
+            s.store
+                .add_structure_hook(m.table, deps, move |s, changed| {
+                    if changed.contains(&value) {
+                        hook.follow(s);
+                    }
+                    hook.show(s);
+                });
         });
         for (w, week) in days.iter().enumerate() {
             let row = m.weeks[w];

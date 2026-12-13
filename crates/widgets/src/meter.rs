@@ -81,7 +81,7 @@ fn build_meter(
         };
         cx.structure(|s| {
             show(s.store, read(s.states.get(cell)));
-            s.store.add_structure_hook([cell], move |s, _| {
+            s.store.add_structure_hook(id, [cell], move |s, _| {
                 show(s.store, read(s.states.get(cell)));
             });
         });

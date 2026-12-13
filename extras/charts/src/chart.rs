@@ -858,7 +858,7 @@ impl Component for Chart {
         }));
         let hook = Rc::clone(&state);
         cx.structure(|s| {
-            s.store.add_structure_hook([revision], move |s, _| {
+            s.store.add_structure_hook(plot, [revision], move |s, _| {
                 if s.store.arena().is_live(plot) {
                     apply(&hook, s);
                 }

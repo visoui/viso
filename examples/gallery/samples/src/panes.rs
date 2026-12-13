@@ -416,6 +416,7 @@ impl Sample for AdaptiveSplitSample {
                         }
                     },
                 );
+                let owner = letters[0];
                 cx.structure(move |s| {
                     let show = move |s: &mut StructureCx<'_>| {
                         let at = match s.states.get(picked) {
@@ -427,7 +428,8 @@ impl Sample for AdaptiveSplitSample {
                         }
                     };
                     show(s);
-                    s.store.add_structure_hook([picked], move |s, _| show(s));
+                    s.store
+                        .add_structure_hook(owner, [picked], move |s, _| show(s));
                 });
             })
             .handle(split)

@@ -189,7 +189,7 @@ impl Component for ProgressIndicator {
         };
         cx.structure(|s| {
             me.show(s.store, id, read(s.states.get(cell)));
-            s.store.add_structure_hook([cell], move |s, _| {
+            s.store.add_structure_hook(id, [cell], move |s, _| {
                 if s.store.progress(id).is_some() {
                     me.show(s.store, id, read(s.states.get(cell)));
                 }

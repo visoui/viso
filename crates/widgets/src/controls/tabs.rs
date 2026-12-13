@@ -789,7 +789,7 @@ impl Component for Tabs {
             strip.show(sx);
             let hook = Rc::clone(&strip);
             sx.store
-                .add_structure_hook([selected, revision], move |sx, _| hook.show(sx));
+                .add_structure_hook(root.id(), [selected, revision], move |sx, _| hook.show(sx));
         });
     }
 }

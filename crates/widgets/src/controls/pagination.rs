@@ -305,7 +305,8 @@ impl Component for Pagination {
                 *pager.shown.borrow_mut() = shown;
             };
             show(s);
-            s.store.add_structure_hook([cell], move |s, _| show(s));
+            s.store
+                .add_structure_hook(root.id(), [cell], move |s, _| show(s));
         });
     }
 }

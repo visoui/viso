@@ -391,11 +391,12 @@ impl<C: FormControl> Component for Field<C> {
         let template = error_line;
         cx.structure(|s| {
             show(s.store, &check, &template);
-            s.store.add_structure_hook([revision], move |s, _| {
-                if s.store.arena().is_live(built.root) {
-                    show(s.store, &check, &template);
-                }
-            });
+            s.store
+                .add_structure_hook(built.root, [revision], move |s, _| {
+                    if s.store.arena().is_live(built.root) {
+                        show(s.store, &check, &template);
+                    }
+                });
         });
     }
 }

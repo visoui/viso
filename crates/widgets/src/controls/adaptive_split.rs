@@ -481,7 +481,7 @@ impl Component for AdaptiveSplit {
             });
             split.arrange(sx);
             sx.store
-                .add_structure_hook([class, open], move |sx, _| split.arrange(sx));
+                .add_structure_hook(root.id(), [class, open], move |sx, _| split.arrange(sx));
         });
     }
 }

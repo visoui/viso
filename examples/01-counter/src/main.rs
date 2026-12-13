@@ -49,7 +49,7 @@ impl Application for Counter {
             cx.semantics(number, Semantics::role(Role::Label).with_label("0"));
             let id = number.id();
             cx.structure(|s| {
-                s.store.add_structure_hook([count.id()], move |s, _| {
+                s.store.add_structure_hook(id, [count.id()], move |s, _| {
                     let n = count.get(&mut *s.states).unwrap_or_default();
                     s.store.set_text(id, count_text(n));
                     s.store

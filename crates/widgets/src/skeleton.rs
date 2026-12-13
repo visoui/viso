@@ -271,11 +271,12 @@ impl Component for Placeholder {
         let (skeleton, content, loading) = (skeleton.id(), content.id(), self.loading);
         cx.structure(|s| {
             show(s, loading, skeleton, content, false);
-            s.store.add_structure_hook([loading], move |s, _| {
-                if s.store.arena().is_live(content) {
-                    show(s, loading, skeleton, content, true);
-                }
-            });
+            s.store
+                .add_structure_hook(skeleton, [loading], move |s, _| {
+                    if s.store.arena().is_live(content) {
+                        show(s, loading, skeleton, content, true);
+                    }
+                });
         });
     }
 }

@@ -215,7 +215,7 @@ impl Component for MultiSelect {
         let field = field_node.get();
         let label = self.label.clone();
         cx.structure(|s| {
-            s.store.add_structure_hook([revision], move |s, _| {
+            s.store.add_structure_hook(text, [revision], move |s, _| {
                 let shown = summary(&options, &parts.chosen.borrow(), after, &none);
                 s.store
                     .set_text(text, line(&shown, 14.0, ColorToken::Foreground.rgba()));

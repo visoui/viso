@@ -298,7 +298,8 @@ impl Component for TagField {
                 );
             };
             show(s);
-            s.store.add_structure_hook([revision], move |s, _| show(s));
+            s.store
+                .add_structure_hook(root, [revision], move |s, _| show(s));
         });
     }
 }

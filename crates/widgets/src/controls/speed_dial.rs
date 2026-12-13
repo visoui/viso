@@ -158,7 +158,7 @@ impl Component for SpeedDial {
         cx.semantics(root, Semantics::role(Role::Group));
         let (list, glyph) = (list.expect("built"), glyph.expect("built"));
         cx.structure(|s| {
-            s.store.add_structure_hook([open], move |s, _| {
+            s.store.add_structure_hook(root.id(), [open], move |s, _| {
                 let is_open = matches!(s.states.get(open), Some(StateValue::Bool(true)));
                 s.store.set_hidden(list, !is_open);
                 s.store.set_text(

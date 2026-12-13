@@ -686,11 +686,12 @@ impl Component for RichTextEditor {
         let hook = Rc::downgrade(&parts);
         cx.structure(|s| {
             draw::update(&parts, s);
-            s.store.add_structure_hook([redraw], move |s, _| {
-                if let Some(parts) = hook.upgrade() {
-                    draw::update(&parts, s);
-                }
-            });
+            s.store
+                .add_structure_hook(root.id(), [redraw], move |s, _| {
+                    if let Some(parts) = hook.upgrade() {
+                        draw::update(&parts, s);
+                    }
+                });
         });
         if let Some(handle) = self.handle {
             cx.bind_control(handle.0, root.id(), Rc::clone(&parts));

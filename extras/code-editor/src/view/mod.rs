@@ -763,7 +763,7 @@ impl Component for CodeEditor {
                 list,
                 Box::new(move |s, view, _| row::pin_gutters(&pin, s, view.offset)),
             );
-            s.store.add_structure_hook([revision], move |s, _| {
+            s.store.add_structure_hook(list, [revision], move |s, _| {
                 if s.store.arena().is_live(list) {
                     update(&hook, s);
                 }

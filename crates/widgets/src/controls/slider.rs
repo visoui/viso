@@ -290,7 +290,7 @@ impl Component for Slider {
             // A bound cell may hold a value already; it shows at once.
             show(s);
             s.store.land_slider(id);
-            s.store.add_structure_hook([cell], move |s, _| show(s));
+            s.store.add_structure_hook(id, [cell], move |s, _| show(s));
         });
         let respond = {
             let cb = Rc::clone(&self.on_change);
@@ -480,7 +480,7 @@ impl Component for RangeSlider {
                 .with_range(at(low, low0), at(high, high0))
                 .with_marks(steps);
             s.store.set_content_payload(id, Content::Slider(slider));
-            s.store.add_structure_hook(cells, move |s, _| {
+            s.store.add_structure_hook(id, cells, move |s, _| {
                 let f = |c: StateId| grid.fraction(float(s.states.get(c), grid.min));
                 s.store.show_slider(id, f(low), f(high));
             });

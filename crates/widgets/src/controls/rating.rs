@@ -230,7 +230,8 @@ impl Component for Rating {
                 }
             };
             show(s);
-            s.store.add_structure_hook([cell], move |s, _| show(s));
+            s.store
+                .add_structure_hook(root.id(), [cell], move |s, _| show(s));
         });
         if self.read_only {
             return;

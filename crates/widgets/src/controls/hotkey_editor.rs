@@ -195,7 +195,7 @@ impl Component for HotkeyEditor {
         );
         cx.structure(|s| {
             s.store
-                .add_structure_hook([recording, revision], move |s, _| {
+                .add_structure_hook(node, [recording, revision], move |s, _| {
                     let on = matches!(s.states.get(recording), Some(StateValue::Bool(true)));
                     let now = if on {
                         "Type a shortcut…".to_owned()

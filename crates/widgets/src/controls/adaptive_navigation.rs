@@ -625,7 +625,7 @@ impl Component for AdaptiveNavigation {
             parts.arrange(sx);
             let hook = Rc::clone(&parts);
             sx.store
-                .add_structure_hook([class, selected], move |sx, _| hook.arrange(sx));
+                .add_structure_hook(root.id(), [class, selected], move |sx, _| hook.arrange(sx));
         });
     }
 }

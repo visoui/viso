@@ -586,7 +586,7 @@ fn watch_width(cx: &mut BuildCx<'_>, bar: Handle, state: Rc<ToolbarState>) {
         }),
     );
     cx.structure(|s| {
-        s.store.add_structure_hook([width], move |s, _| {
+        s.store.add_structure_hook(bar.id(), [width], move |s, _| {
             if let Some(StateValue::Float(w)) = s.states.get(width) {
                 state.fit(s.store, w);
             }

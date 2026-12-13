@@ -164,12 +164,15 @@ impl Canvas {
             let size = canvas.size(s.states);
             draw(s, size, true);
             let (w, h) = (canvas.width, canvas.height);
-            s.store
-                .add_structure_hook([canvas.redraw, w, h], move |s, changed| {
+            s.store.add_structure_hook(
+                canvas.root.id(),
+                [canvas.redraw, w, h],
+                move |s, changed| {
                     let resized = changed.contains(&w) || changed.contains(&h);
                     let size = canvas.size(s.states);
                     draw(s, size, resized);
-                });
+                },
+            );
         });
     }
 

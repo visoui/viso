@@ -194,10 +194,13 @@ pub fn mount_regions(
         })
     });
     mounted.borrow_mut().patch(cx, &[]);
+    let owner = host.borrow_mut().hook_owner(cx.store);
     let kept = Rc::clone(&mounted);
-    let hook = cx.store.add_structure_hook(deps, move |cx, changed| {
-        kept.borrow_mut().patch(cx, changed);
-    });
+    let hook = cx
+        .store
+        .add_structure_hook(owner, deps, move |cx, changed| {
+            kept.borrow_mut().patch(cx, changed);
+        });
     host.borrow_mut().mark_regions(hook, &mounted);
 }
 
@@ -211,6 +214,7 @@ pub fn mount_regions(
 #[doc(hidden)]
 pub fn __mount_embedded(
     cx: &mut BuildCx<'_>,
+    root: NodeId,
     bytes: &'static [u8],
     host: &Rc<RefCell<ViewHost>>,
     nodes: &[Option<NodeId>],
@@ -218,6 +222,9 @@ pub fn __mount_embedded(
 ) {
     let regions = ViewRegions::decode_from_slice(bytes)
         .unwrap_or_else(|error| panic!("embedded view regions do not decode: {error}"));
+    if let Ok(mut view) = host.try_borrow_mut() {
+        view.set_root(root);
+    }
     cx.structure(|cx| mount_regions(cx, Rc::new(regions), host, nodes, cells));
 }
 
@@ -865,11 +872,12 @@ impl Patch<'_, '_> {
             index.insert(&item.key, at);
         }
         let reused: Vec<Option<usize>> = keys.iter().map(|key| index.remove(key)).collect();
+        // What `index` still holds no new item took: those go.
+        let mut gone: Vec<usize> = index.into_values().collect();
+        gone.sort_unstable();
         let mut old: Vec<Option<Item>> = items.drain(..).map(Some).collect();
-        for (at, item) in old.iter_mut().enumerate() {
-            if !reused.contains(&Some(at))
-                && let Some(item) = item.take()
-            {
+        for at in gone {
+            if let Some(item) = old[at].take() {
                 self.free(item.frag);
             }
         }
