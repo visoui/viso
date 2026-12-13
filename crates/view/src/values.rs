@@ -537,83 +537,100 @@ const QR: [usize; 3] = [
 ];
 
 /// Where its `translate` sits among the values a node shows.
-const TRANSLATE: usize = 35;
+const TRANSLATE: usize = at(ControlInput::Translate);
 
 /// Where its `scale`, `rotation` and `transform_origin` sit among the values
 /// a node shows.
-const TURN: usize = 36;
+const TURN: usize = at(ControlInput::Scale);
 
 /// Where its `cursor` sits among the values a node shows.
-const CURSOR: usize = 39;
+const CURSOR: usize = at(ControlInput::Cursor);
 
 /// Where its text's `font_style` and `spans` sit among the values a node
 /// shows.
-const PIECES: usize = 40;
+const PIECES: usize = at(ControlInput::FontStyle);
 
 /// Where its `shadow` sits among the values a node shows.
-const SHADOW: usize = 43;
+const SHADOW: usize = at(ControlInput::Shadow);
 
 /// Where a refreshable viewport's `refreshing` sits among the values a node
 /// shows.
-const REFRESHING: usize = 44;
+const REFRESHING: usize = at(ControlInput::Refreshing);
 
 /// Where its `sticky` sits among the values a node shows.
-const STICKY: usize = 45;
+const STICKY: usize = at(ControlInput::Sticky);
 
 /// Where its `hero` sits among the values a node shows.
-const HERO: usize = 47;
+const HERO: usize = at(ControlInput::Hero);
 
 /// Where its `focus_ring` sits among the values a node shows.
-const FOCUS_RING: usize = 48;
+const FOCUS_RING: usize = at(ControlInput::FocusRing);
 
 /// Where its `drag_axis` sits among the values a node shows.
-const DRAG_AXIS: usize = 50;
+const DRAG_AXIS: usize = at(ControlInput::DragAxis);
 
 /// Where its `access_key` sits among the values a node shows.
-const ACCESS_KEY: usize = 49;
+const ACCESS_KEY: usize = at(ControlInput::AccessKey);
 
 /// Where a viewer's `pan_margin` sits among the values a node shows.
-const PAN_MARGIN: usize = 51;
+const PAN_MARGIN: usize = at(ControlInput::PanMargin);
 
 /// Where a link label's `url` sits among the values a node shows.
-const URL: usize = 56;
+const URL: usize = at(ControlInput::Url);
 
 /// Where a chip's `removable` sits among the values a node shows.
-const REMOVABLE: usize = 57;
+const REMOVABLE: usize = at(ControlInput::Removable);
 
 /// Where a stepper's `wrap` sits among the values a node shows.
-const WRAP: usize = 58;
+const WRAP: usize = at(ControlInput::Wrap);
 
 /// Where a slider's `origin`, `marks` and `axis` sit among the values a
 /// node shows.
-const SLIDE: usize = 59;
+const SLIDE: usize = at(ControlInput::FillOrigin);
 
 /// Where a combo box's `options`, `free_text` and `empty_text` and a search
 /// field's `debounce` sit among the values a node shows.
-const LISTED: usize = 64;
+const LISTED: usize = at(ControlInput::Options);
 
 /// Where its `drag`, `drag_kind`, `drop_accepts` and `drop_operation` sit
 /// among the values a node shows.
-const CARRY: usize = 52;
+const CARRY: usize = at(ControlInput::Drag);
 
 /// Where its background, opacity, corner radius and border sit among the
 /// values a node shows.
-const LOOK: usize = 5;
+const LOOK: usize = at(ControlInput::Background);
 
 /// Where its `semantics.*` values start among the values a node shows.
-const SEMANTICS: usize = 9;
+const SEMANTICS: usize = at(ControlInput::Label);
 
 /// Where its `visible`, `focusable`, `enabled`, `autofocus` and `clip` sit
 /// among the values a node shows.
-const NODE: usize = 14;
+const NODE: usize = at(ControlInput::Visible);
 
 /// Where its text's style starts among the values a node shows.
-const TEXT: usize = 19;
+const TEXT: usize = at(ControlInput::TextColor);
 
 /// Where a field's placeholder, masking, lines, kind and length, a number
 /// field's step and precision and a check's caption sit among the values a
 /// node shows.
-const FIELD: usize = 27;
+const FIELD: usize = at(ControlInput::Placeholder);
+
+/// Where a check's or a field's `caption` sits among the values a node
+/// shows.
+const CAPTION: usize = at(ControlInput::Caption);
+
+// The inputs read at an offset from the first of their group lie together.
+const _: () = {
+    assert!(LOOK + 3 == at(ControlInput::Border));
+    assert!(SEMANTICS + 4 == at(ControlInput::HeadingLevel));
+    assert!(NODE + 4 == at(ControlInput::Clip));
+    assert!(TEXT + 2 == at(ControlInput::FontWeight));
+    assert!(TURN + 2 == at(ControlInput::TransformOrigin));
+    assert!(PIECES + 1 == at(ControlInput::Spans));
+    assert!(CARRY + 3 == at(ControlInput::DropOperation));
+    assert!(SLIDE + 2 == at(ControlInput::Axis));
+    assert!(LISTED + 3 == at(ControlInput::Debounce));
+};
 
 /// A node showing a value of the view.
 pub(crate) struct Shown {
@@ -1436,7 +1453,7 @@ pub(crate) fn combo_parts(d: &mut Delivery<'_, '_>) {
     let [value, placeholder, caption, options, free_text, empty_text] =
         shown!(s, Value, Placeholder, Caption, Options, FreeText, EmptyText);
     // Its parts are built again when what they are built from changes.
-    let stale = [FIELD, FIELD + 7]
+    let stale = [FIELD, CAPTION]
         .into_iter()
         .chain(LISTED..LISTED + 3)
         .any(|at| s.changed(at));
@@ -1470,7 +1487,7 @@ pub(crate) fn search_parts(d: &mut Delivery<'_, '_>) {
     let s = d.showing;
     let [value, placeholder, caption, options, debounce] =
         shown!(s, Value, Placeholder, Caption, Options, Debounce);
-    let stale = [FIELD, FIELD + 7, LISTED + 3]
+    let stale = [FIELD, CAPTION, LISTED + 3]
         .into_iter()
         .any(|at| s.changed(at));
     let spec = SearchSpec {
@@ -1907,7 +1924,7 @@ pub(crate) fn chip(d: &mut Delivery<'_, '_>) {
 /// Shapes a check's or a chip's `caption` as it first shows and as it or its
 /// access key changes.
 fn captioned(s: Showing<'_>, store: &mut NodeStore, node: NodeId, caption: &Value) {
-    if s.first || (s.given(FIELD + 7) && s.changed(FIELD + 7)) || s.changed(ACCESS_KEY) {
+    if s.first || (s.given(CAPTION) && s.changed(CAPTION)) || s.changed(ACCESS_KEY) {
         let mut request = s.text(caption);
         if let Some(key) = s.access_key() {
             request.cue(key);
@@ -2123,7 +2140,7 @@ pub(crate) fn avatar(d: &mut Delivery<'_, '_>) {
     let [value, tint, caption] = shown!(s, Value, Tint, Caption);
     let (store, host) = (&mut *d.cx.store, &*d.host);
     let name = caption.as_str().unwrap_or_default();
-    if (s.first || s.changed(4) || s.changed(FIELD + 7)) && !s.given(LOOK) {
+    if (s.first || s.changed(4) || s.changed(CAPTION)) && !s.given(LOOK) {
         let fill = tint
             .as_int()
             .map_or_else(|| avatar_fill(name), |_| color(tint));
