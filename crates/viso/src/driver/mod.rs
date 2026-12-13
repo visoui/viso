@@ -481,6 +481,9 @@ pub(crate) struct WindowState {
     /// Reusable buffer the text seam drains pending requests into, so re-shaping
     /// text allocates only the shaped payloads, not the request list.
     pub(crate) text_scratch: Vec<(NodeId, Box<TextRequest>)>,
+    /// The store's freed count when the text's sources and paragraphs were
+    /// last swept of freed nodes.
+    pub(crate) text_swept: u64,
     /// Reusable buffer the text commit drains the slots whose layout the
     /// worker finished into, so committing allocates nothing on the steady
     /// path.

@@ -515,6 +515,7 @@ impl NodeStore :: pub fn frame_clients_take(&self, key: Key) -> bool
 impl NodeStore :: pub fn frame_clients_want_frame(&self) -> bool
 impl NodeStore :: pub fn free_subtree( &mut self, root: NodeId, effects: &mut EffectStore, scratch: &mut Vec<NodeId>, ) -> u32
 impl NodeStore :: pub fn free_tree( &mut self, root: NodeId, effects: &mut EffectStore, scratch: &mut Vec<NodeId>, ) -> u32
+impl NodeStore :: pub fn freed_count(&self) -> u64
 impl NodeStore :: pub fn fullscreen(&self) -> Option<NodeId>
 impl NodeStore :: pub fn glass_access(&self) -> GlassAccess
 impl NodeStore :: pub fn glass_merge(&self, id: NodeId) -> f32

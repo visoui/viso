@@ -946,6 +946,10 @@ pub struct NodeStore {
     /// themselves are what is kept.
     #[allow(clippy::vec_box)]
     spare_text_requests: Vec<Box<TextRequest>>,
+    /// The slots whose `text_request` was empty when a request came: what
+    /// [`take_text_requests`](Self::take_text_requests) visits instead of
+    /// the whole column. A slot emptied since is passed over.
+    text_requested: Vec<u32>,
     /// Cold, not index-aligned: the look properties moving toward a new value,
     /// at most one per node and property. Empty while nothing moves, so a
     /// settled frame never walks it.
@@ -5078,10 +5082,12 @@ impl NodeStore {
                 .unzip();
             self.set_links(id, targets, labels);
         }
-        let slot = &mut self.text_request[self.arena.slot(id)];
+        let i = self.arena.slot(id);
+        let slot = &mut self.text_request[i];
         match slot {
             Some(pending) => **pending = request,
             None => {
+                self.text_requested.push(i as u32);
                 *slot = Some(match self.spare_text_requests.pop() {
                     Some(mut spare) => {
                         *spare = request;
@@ -5132,13 +5138,16 @@ impl NodeStore {
     /// request, and writes the result back with [`Self::set_content_payload`] —
     /// splitting the read (here) from the write avoids borrowing the store for
     /// the shape step. `out` is cleared first; only live nodes are yielded.
-    /// This is a cold path — it runs only when text is (re)declared, not per
-    /// frame — so moving the boxed requests out is fine.
+    /// It visits only the slots a request came to, in slot order as a walk
+    /// of the column would, so a frame that declares one text in a large
+    /// tree does not walk it.
     pub fn take_text_requests(&mut self, out: &mut Vec<(NodeId, Box<TextRequest>)>) {
         out.clear();
-        for (i, slot) in self.text_request.iter_mut().enumerate() {
-            if let Some(req) = slot.take()
-                && let Some(id) = self.arena.live_id(i as u32)
+        self.text_requested.sort_unstable();
+        self.text_requested.dedup();
+        for i in self.text_requested.drain(..) {
+            if let Some(req) = self.text_request[i as usize].take()
+                && let Some(id) = self.arena.live_id(i)
             {
                 out.push((id, req));
             }
@@ -5165,10 +5174,11 @@ impl NodeStore {
         !self.text_reflows.is_empty()
     }
 
-    /// Whether a node declared text not yet shaped. Scans the column: for
-    /// the cold paths that wait on text, never a frame.
+    /// Whether a node declared text not yet shaped.
     pub fn has_text_requests(&self) -> bool {
-        self.text_request.iter().any(Option::is_some)
+        self.text_requested
+            .iter()
+            .any(|&i| self.text_request[i as usize].is_some())
     }
 
     /// Enqueue an edit intent a pointer handler recorded for `node`. It waits
@@ -7171,8 +7181,9 @@ impl NodeStore {
     }
 
     /// How many nodes have been freed since the store was made, a count
-    /// that only grows.
-    pub(crate) fn freed_count(&self) -> u64 {
+    /// that only grows: a side table keyed by node need sweep out the freed
+    /// only when it moved.
+    pub fn freed_count(&self) -> u64 {
         self.freed
     }
 

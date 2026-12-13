@@ -155,6 +155,7 @@ impl WindowState {
             draws_clock: false,
             text: None,
             text_scratch: Vec::new(),
+            text_swept: 0,
             text_sources: Default::default(),
             text_updated: Vec::new(),
             text_turned: Vec::new(),
@@ -301,13 +302,17 @@ impl WindowState {
         if self.text_scratch.is_empty() && !resized {
             return;
         }
-        // Declaring text is the frame that may have freed older runs, so drop
-        // their sources here; a steady frame declares nothing and never scans.
-        let arena = self.store.arena();
-        self.text_sources.retain(|id, _| arena.is_live(*id));
-        text.retain_paragraphs(|slot| {
-            arena.live_id(slot.index()).map(ParagraphSlot::from) == Some(slot)
-        });
+        // Drop the sources and paragraphs of runs freed since the last
+        // sweep; a frame that freed nothing does not walk them.
+        let freed = self.store.freed_count();
+        if freed != self.text_swept {
+            self.text_swept = freed;
+            let arena = self.store.arena();
+            self.text_sources.retain(|id, _| arena.is_live(*id));
+            text.retain_paragraphs(|slot| {
+                arena.live_id(slot.index()).map(ParagraphSlot::from) == Some(slot)
+            });
+        }
         // Rasterize glyphs at the window's real device-pixel density (seeded at
         // open, refreshed on every geometry change), so a HiDPI surface gets
         // crisp SDFs instead of 1x coverage upscaled by the compositor.
