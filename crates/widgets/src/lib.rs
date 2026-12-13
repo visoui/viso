@@ -74,9 +74,9 @@ pub use controls::{
     RadioGroup, RadioStyle, RangeSlider, SelectMode, SelectOp, Sheet, SheetDetent, SheetEdge,
     SheetHandle, SheetStyle, Slider, SliderStyle, SplitAt, Splitter, SplitterStyle, Tabs,
     TabsStyle, TextInput, TextInputStyle, Toast, ToastEdge, ToastHandle, ToastStyle, Toggle,
-    ToggleStyle, TreeNode, VisibleRow, button, caption_bar, checkbox, dock, file_tree, knob,
-    labelled, modal, navigation_stack, number_field, popover, popup, radio_group, range_slider,
-    sheet, slider, splitter, tabs, text_input, toast, toggle,
+    ToggleStyle, TreeNode, button, caption_bar, checkbox, dock, file_tree, knob, labelled, modal,
+    navigation_stack, number_field, popover, popup, radio_group, range_slider, sheet, slider,
+    splitter, tabs, text_input, toast, toggle,
 };
 pub use controls::{Calendar, CalendarStyle, DateNames, calendar};
 pub use controls::{

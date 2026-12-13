@@ -277,26 +277,23 @@ impl FieldValue<'_> :: pub fn text(&self) -> Option<&str>
 impl Fieldset :: pub fn style(mut self, style: FormStyle) -> Self
 impl FileTree :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> FileTreeHandle
 impl FileTree :: pub fn handle(mut self, handle: FileTreeHandle) -> Self
+impl FileTree :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl FileTree :: pub fn on_activate(self, handler: impl FnMut(&mut EventCx<'_>, NodeKey) + 'static) -> Self
+impl FileTree :: pub fn on_load(self, handler: impl FnMut(&mut EventCx<'_>, NodeKey) + 'static) -> Self
+impl FileTree :: pub fn on_select(self, handler: impl FnMut(&mut EventCx<'_>, &[NodeKey]) + 'static) -> Self
 impl FileTree :: pub fn open(mut self, key: NodeKey) -> Self
 impl FileTree :: pub fn select_mode(mut self, mode: SelectMode) -> Self
 impl FileTree :: pub fn size(mut self, size: Sizing) -> Self
 impl FileTree :: pub fn style(mut self, style: FileTreeStyle) -> Self
-impl FileTreeHandle :: pub fn click(self, ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeHandle :: pub fn collapse(self, _ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeHandle :: pub fn expand(self, _ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeHandle :: pub fn focus(self, _ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeHandle :: pub fn on_key(self, _ev: &mut EventCx<'_>, key_event: &viso_ui::KeyEvent)
-impl FileTreeHandle :: pub fn reconcile(self, cx: &impl Controls, store: &mut NodeStore, lists: &mut VirtualLists)
-impl FileTreeHandle :: pub fn select(self, _ev: &mut EventCx<'_>, key: NodeKey, op: SelectOp)
-impl FileTreeHandle :: pub fn toggle(self, _ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeParts :: pub fn click(&self, ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeParts :: pub fn collapse(&self, _ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeParts :: pub fn expand(&self, _ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeParts :: pub fn focus(&self, _ev: &mut EventCx<'_>, key: NodeKey)
-impl FileTreeParts :: pub fn on_key(&self, _ev: &mut EventCx<'_>, key_event: &viso_ui::KeyEvent)
-impl FileTreeParts :: pub fn reconcile(&self, store: &mut NodeStore, lists: &mut VirtualLists)
-impl FileTreeParts :: pub fn select(&self, _ev: &mut EventCx<'_>, key: NodeKey, op: SelectOp)
-impl FileTreeParts :: pub fn toggle(&self, _ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn collapse(self, ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn cursor(self, cx: &impl Controls) -> Option<NodeKey>
+impl FileTreeHandle :: pub fn expand(self, ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn focus(self, ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn reveal(self, ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn select(self, ev: &mut EventCx<'_>, key: NodeKey, op: SelectOp)
+impl FileTreeHandle :: pub fn selected(self, cx: &impl Controls) -> Vec<NodeKey>
+impl FileTreeHandle :: pub fn set_children(self, ev: &mut EventCx<'_>, key: NodeKey, children: Vec<TreeNode>)
+impl FileTreeHandle :: pub fn toggle(self, ev: &mut EventCx<'_>, key: NodeKey)
 impl Form :: pub fn is_valid(&self) -> bool
 impl Form :: pub fn new() -> Self
 impl Form :: pub fn on_submit(&self, handler: impl FnMut(&mut EventCx<'_>) + 'static)
@@ -760,6 +757,7 @@ impl Transfer :: pub fn titles(mut self, left: impl Into<String>, right: impl In
 impl TreeNode :: pub fn dir(key: NodeKey, label: impl Into<String>, children: Vec<TreeNode>) -> TreeNode
 impl TreeNode :: pub fn file(key: NodeKey, label: impl Into<String>) -> TreeNode
 impl TreeNode :: pub fn find(&self, key: NodeKey) -> Option<&TreeNode>
+impl TreeNode :: pub fn unloaded(key: NodeKey, label: impl Into<String>) -> TreeNode
 impl TreeSelect :: pub fn chosen(mut self, key: NodeKey) -> Self
 impl TreeSelect :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, NodeKey) + 'static) -> Self
 impl TreeSelect :: pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self
@@ -871,10 +869,6 @@ pub enum ImageLoad :: Loaded
 pub enum MenuEntry
 pub enum MenuEntry :: Item(Box<MenuItem>)
 pub enum MenuEntry :: Separator
-pub enum Nav
-pub enum Nav :: Collapse(NodeKey)
-pub enum Nav :: Expand(NodeKey)
-pub enum Nav :: Focus(NodeKey)
 pub enum NavigationLayout
 pub enum NavigationLayout :: Bar
 pub enum NavigationLayout :: Rail
@@ -915,13 +909,11 @@ pub enum Tone :: Warning
 pub fn accordion() -> Accordion
 pub fn adaptive_navigation() -> AdaptiveNavigation
 pub fn adaptive_split() -> AdaptiveSplit
-pub fn apply_select( sel: &mut HashSet<NodeKey>, rows: &[VisibleRow], anchor: Option<NodeKey>, key: NodeKey, op: SelectOp, ) -> Option<NodeKey>
 pub fn avatar(name: impl Into<String>) -> Avatar
 pub fn badge(count: i64) -> Badge
 pub fn banner(tone: Tone, title: impl Into<String>) -> Banner
 pub fn blur_view(style: ViewStyle) -> View
 pub fn breadcrumb<S: Into<String>>(steps: impl IntoIterator<Item = S>) -> Breadcrumb
-pub fn build_tree( cx: &mut BuildCx<'_>, visible: &VisibleRows, labels: &Labels, style: &FileTreeStyle, row_nodes: &RowNodes, ) -> NodeId
 pub fn button(label: impl Into<String>) -> Button
 pub fn calendar(label: impl Into<String>) -> Calendar
 pub fn camera_view(camera: impl Into<Camera>) -> CameraView
@@ -945,13 +937,6 @@ pub fn empty_state(title: impl Into<String>) -> EmptyState
 pub fn field<C: FormControl>(caption: impl Into<String>, control: C) -> Field<C>
 pub fn fieldset( legend: impl Into<String>, content: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Fieldset
 pub fn file_tree(roots: Vec<TreeNode>) -> FileTree
-pub fn flatten(roots: &[TreeNode], open: &HashSet<NodeKey>) -> Vec<VisibleRow>
-pub fn focus_down(rows: &[VisibleRow], focus: Option<NodeKey>) -> Option<Nav>
-pub fn focus_end(rows: &[VisibleRow]) -> Option<Nav>
-pub fn focus_home(rows: &[VisibleRow]) -> Option<Nav>
-pub fn focus_left(rows: &[VisibleRow], roots: &[TreeNode], focus: Option<NodeKey>) -> Option<Nav>
-pub fn focus_right(rows: &[VisibleRow], focus: Option<NodeKey>) -> Option<Nav>
-pub fn focus_up(rows: &[VisibleRow], focus: Option<NodeKey>) -> Option<Nav>
 pub fn give_way(widths: &[f32], priorities: &[i32], room: f32, gap: f32, more: f32) -> Vec<bool>
 pub fn grid(style: GridViewStyle) -> Grid
 pub fn grid_column(title: impl Into<String>) -> GridColumn
@@ -978,7 +963,6 @@ pub fn needle_meter(value: f32) -> NeedleMeter
 pub fn number_field(label: impl Into<String>) -> NumberField
 pub fn pager(style: PagerStyle) -> Pager
 pub fn pagination(total: u32) -> Pagination
-pub fn parent_of(roots: &[TreeNode], key: NodeKey) -> Option<NodeKey>
 pub fn placeholder(loading: StateId) -> Placeholder
 pub fn platform_reserved() -> Vec<(Shortcut, &'static str)>
 pub fn popover() -> Popup
@@ -990,7 +974,6 @@ pub fn qr_code(text: impl Into<String>) -> QrCodeView
 pub fn radial_item(label: impl Into<String>) -> RadialItem
 pub fn radial_menu() -> RadialMenu
 pub fn radio_group<I, S>(options: I) -> RadioGroup
-pub fn range_between(rows: &[VisibleRow], anchor: NodeKey, focus: NodeKey) -> Vec<NodeKey>
 pub fn range_slider(label: impl Into<String>) -> RangeSlider
 pub fn rating(value: u32) -> Rating
 pub fn reorder_handle() -> ReorderHandle
@@ -1048,7 +1031,6 @@ pub mod interactive_viewer
 pub mod lazy_grid
 pub mod list
 pub mod meter
-pub mod model
 pub mod pager
 pub mod progress
 pub mod qr_code
@@ -1252,10 +1234,16 @@ pub struct FileTree
 pub struct FileTreeStyle
 pub struct FileTreeStyle :: pub arrow_width: f32
 pub struct FileTreeStyle :: pub background: BoxStyle
+pub struct FileTreeStyle :: pub cursor: Rgba
+pub struct FileTreeStyle :: pub cursor_width: f32
 pub struct FileTreeStyle :: pub gap: f32
+pub struct FileTreeStyle :: pub hover: Rgba
 pub struct FileTreeStyle :: pub indent: f32
 pub struct FileTreeStyle :: pub overscan: u32
+pub struct FileTreeStyle :: pub radius: f32
 pub struct FileTreeStyle :: pub row_height: f32
+pub struct FileTreeStyle :: pub selection: Rgba
+pub struct FileTreeStyle :: pub selection_idle: Rgba
 pub struct FileTreeStyle :: pub size: Sizing
 pub struct Floating
 pub struct Floating :: pub panel: PanelKey
@@ -1593,6 +1581,7 @@ pub struct TreeNode :: pub children: Vec<TreeNode>
 pub struct TreeNode :: pub is_dir: bool
 pub struct TreeNode :: pub key: NodeKey
 pub struct TreeNode :: pub label: String
+pub struct TreeNode :: pub loaded: bool
 pub struct TreeSelect
 pub struct TypesetMath
 pub struct TypesetMath :: pub inline: InlineBox
@@ -1620,11 +1609,6 @@ pub struct VirtualListViewStyle :: pub pages: bool
 pub struct VirtualListViewStyle :: pub size: Sizing
 pub struct VirtualListViewStyle :: pub snap: Option<viso_ui::ScrollSnap>
 pub struct VirtualListViewStyle :: pub tail: bool
-pub struct VisibleRow
-pub struct VisibleRow :: pub depth: u16
-pub struct VisibleRow :: pub expanded: bool
-pub struct VisibleRow :: pub is_dir: bool
-pub struct VisibleRow :: pub key: NodeKey
 pub struct VoiceWave
 pub struct Waveform
 pub struct WheelPicker

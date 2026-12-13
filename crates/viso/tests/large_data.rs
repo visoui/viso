@@ -685,8 +685,8 @@ fn file_tree_at_scale() {
         let first = t.elapsed().as_secs_f64() * 1000.0;
         let held = live() - before;
         let nodes = n * 1001;
-        // The first folder is closed: open it, then close it.
-        let toggle = timed(&mut app, 2, || click(60.0, 11.0));
+        // The first folder is closed: its chevron opens it, then closes it.
+        let toggle = timed(&mut app, 2, || click(10.0, 11.0));
         let a = allocs();
         let down = timed(&mut app, 20, || key(KeyCode::Down));
         let down_allocs = (allocs() - a) / 20;

@@ -1096,6 +1096,17 @@ impl VirtualListState {
             .map(|row| (row.logical_index, row.host))
     }
 
+    /// The rows mounted, as `(key, host)`, like
+    /// [`mounted_rows`](Self::mounted_rows): a key names its item however
+    /// the items moved since the list last reconciled.
+    pub fn mounted_keys(&self) -> impl Iterator<Item = (ItemKey, NodeId)> + '_ {
+        self.mounted
+            .iter()
+            .chain(&self.pinned)
+            .chain(&self.held)
+            .map(|row| (row.key, row.host))
+    }
+
     /// Tell `watch` what the viewport shows across as it changes (see
     /// [`AcrossWatch`]); it is told at the next reconcile.
     pub fn watch_across(&mut self, watch: AcrossWatch) {

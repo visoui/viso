@@ -1374,6 +1374,7 @@ impl VirtualListState :: pub fn item_count(&self) -> usize
 impl VirtualListState :: pub fn lanes(&self) -> u16
 impl VirtualListState :: pub fn mark_data_dirty(&mut self)
 impl VirtualListState :: pub fn mounted_count(&self) -> usize
+impl VirtualListState :: pub fn mounted_keys(&self) -> impl Iterator<Item = (ItemKey, NodeId)> + '_
 impl VirtualListState :: pub fn mounted_rows(&self) -> impl Iterator<Item = (usize, NodeId)> + '_
 impl VirtualListState :: pub fn new( item_count: usize, estimated_row: f32, overscan: usize, axis: Axis, canvas: NodeId, builder: ItemBuilder, key_of: Option<KeyOf>, ) -> Self
 impl VirtualListState :: pub fn paged(mut self: Box<Self>, pages: bool) -> Box<Self>

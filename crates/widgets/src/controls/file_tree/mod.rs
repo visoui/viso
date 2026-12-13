@@ -1,33 +1,19 @@
-//! The [`FileTree`] control — a virtualized, keyboard-navigable tree browser.
+//! The [`FileTree`] control: a virtualized tree of folders and files.
 //!
-//! A `FileTree` renders a hierarchy of directories and files as an indented,
-//! expand/collapse list: click a folder's chevron to reveal or hide its children,
-//! navigate and expand/collapse from the keyboard, and select one or several
-//! rows. It is built for large trees — a directory of 100k files does **not**
-//! mount 100k nodes. The visible rows are the flatten of the tree under the set
-//! of open folders, fed to a keyed virtual list, so only a window of rows (plus
-//! overscan) is ever mounted, and an expand or collapse reuses the surviving
-//! rows' host nodes rather than rebuilding the list.
+//! A `FileTree` shows a hierarchy as an indented list of rows: a folder's
+//! chevron opens and closes it, the keyboard walks and opens the rows, and
+//! one or several rows are selected. It is built for large trees: only the
+//! rows on screen (and a few past either end) are mounted, as a virtual list
+//! keyed by each node's [`NodeKey`], so an open or a close keeps every row
+//! that stays.
 //!
-//! Like [`Dock`](super::dock::Dock), this is a control that is a directory rather
-//! than a single file: the data model, the build walk, the
-//! imperative command handle, the structural reconcile step, and the
-//! accessibility contract each own a file.
-//!
-//! # The model, in one paragraph
-//!
-//! The tree is an owned [`TreeNode`] forest — the control's **warm** source of
-//! truth — plus two [`NodeKey`]-keyed sets: which folders are open, and which
-//! rows are selected. A `NodeKey` is a stable path identity, so a folder keeps its
-//! expanded and selected state as the tree collapses, reopens, or reorders. The
-//! model's [`flatten`](model::flatten) reads the tree and the open set into the
-//! flat visible-row list the build walk authors and the reconcile step re-drives. A click or a key writes an *intent*; the
-//! reconcile step (holding `&mut NodeStore` and `&mut VirtualLists`) edits the
-//! open/selection/focus state, reflattens, and drives the keyed list — the same
-//! handler-writes-intent / reconcile-applies split the dock and the virtualized
-//! list use.
-//!
-//! # Registering a tree
+//! The tree is taken into one flat arena (a fixed-size entry a node and
+//! every label in one buffer), with the rows it shows as a list of entries.
+//! Opening a folder splices its rows in, closing it splices them out; the
+//! selection, the cursor and the hovered row restyle only the rows mounted.
+//! A folder's children can come later: one made with
+//! [`TreeNode::unloaded`] asks for them through [`FileTree::on_load`] when
+//! it first opens, and [`FileTreeHandle::set_children`] hands them over.
 //!
 //! ```
 //! use viso_widgets::{file_tree, NodeKey, TreeNode};
@@ -39,171 +25,128 @@
 //!         TreeNode::file(NodeKey(1), "main.rs"),
 //!         TreeNode::file(NodeKey(2), "lib.rs"),
 //!     ],
-//! )]);
+//! )])
+//! .open(NodeKey(0))
+//! .on_activate(|_, key| println!("open {key:?}"));
 //! let _ = control;
 //! ```
 //!
-//! # Scope of this first version
-//!
-//! **In:** an owned tree keyed by a stable [`NodeKey`] (a path identity);
-//! expand/collapse as a structural reconcile over a keyed virtual list (so the
-//! large-tree virtualization and surviving-row reuse come for free); indent by
-//! depth; single and multiple selection; keyboard navigation (Up/Down,
-//! Left = collapse-or-parent, Right = expand-or-first-child, Home/End, Space to
-//! toggle selection, Shift to range-select), with a mouse equivalent for every
-//! action; `Tree`/`TreeItem` accessibility with `aria-expanded`/`aria-selected`.
-//!
-//! **Out (explicitly deferred):** lazy / async directory loading (the tree is
-//! supplied whole; the virtual list makes mounting lazy already — async
-//! filesystem loading awaits Viso's services story); drag-to-reorder nodes (a
-//! future consumer of the dock's drag mechanism); in-row rename editing (a future
-//! consumer of `TextInput`); extra columns (size/mtime); persisting the expansion
-//! state across runs (awaits Viso's serialization story); touch / gesture
-//! arbitration beyond the primary pointer.
+//! See [`input`] for the pointer and the keys.
 
 mod build;
 mod command;
-pub mod model;
-mod reconcile;
+mod input;
+mod model;
 mod semantics;
+mod tree;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use viso_ui::{BoxStyle, BuildCx, Component, ControlHandle, NodeId, Sizing, VirtualListStyle};
+use viso_ui::{
+    BoxStyle, BuildCx, ColorToken, Component, ControlHandle, EventCx, Rgba, Sizing, StateValue,
+    VirtualListStyle,
+};
 
 pub use command::FileTreeHandle;
-pub use model::{NodeKey, SelectOp, TreeNode, VisibleRow};
+pub use model::{NodeKey, SelectOp, TreeNode};
 
-use model::flatten;
-
-/// The keyed map from a row's [`NodeKey`] to the host node the build walk mounted
-/// for it, shared with the reconcile step so it can address a row by key rather
-/// than searching the arena — a discrete-action lookup, never a per-frame path.
-pub(crate) type RowNodes = Rc<RefCell<HashMap<NodeKey, NodeId>>>;
-
-/// The flattened visible-row list, shared between the build walk (whose keyed
-/// `key_of` and row body read it live) and the reconcile step (which reflattens
-/// into it on an expand/collapse, then drives the list's item count). A **warm**
-/// cell: rewritten only on a discrete toggle, never a per-frame path — the shared
-/// cell is what lets the substrate diff by [`NodeKey`] and reuse surviving rows'
-/// hosts across a structural reconcile.
-pub(crate) type VisibleRows = Rc<RefCell<Vec<VisibleRow>>>;
-
-/// The key-to-label index, resolved once from the tree and shared with the row
-/// builder so a row body never walks the tree at mount time. Cold data (the
-/// display strings) behind an [`Rc`], read only when a row mounts.
-pub(crate) type Labels = Rc<HashMap<NodeKey, String>>;
+use tree::{Built, Handlers, Tree};
 
 /// How many rows a [`FileTree`] lets the user select at once.
-///
-/// `Single` (the default) keeps exactly one row selected — selecting a new row
-/// replaces the selection. `Multi` lets a set of rows be selected together, via
-/// Space / modifier-click to toggle a single row and Shift to extend a range. The
-/// mode only bounds what selection *edits* are allowed; the selection itself is
-/// always a [`NodeKey`] set on the warm model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SelectMode {
-    /// At most one row selected; a new selection replaces the previous.
+    /// One row at most: selecting one replaces the selection.
     #[default]
     Single,
-    /// Any number of rows selected together.
+    /// Any number: Shift selects a range, the primary modifier and Space
+    /// add a row or take one away.
     Multi,
 }
 
-/// The default row height in logical pixels — a comfortable single-line row.
-const DEFAULT_ROW_HEIGHT: f32 = 22.0;
-/// The default per-depth indent in logical pixels.
-const DEFAULT_INDENT: f32 = 16.0;
-/// The default width of the disclosure-arrow column in logical pixels.
-const DEFAULT_ARROW_WIDTH: f32 = 16.0;
-/// The default gap between a row's arrow column and its label.
-const DEFAULT_GAP: f32 = 2.0;
-
-/// The visual and layout parameters of a [`FileTree`]: the control's own size, the
-/// per-row height, the per-depth indent, the disclosure-arrow column width, the
-/// arrow/label gap, the overscan window, and the viewport's background.
-///
-/// `size` defaults to [`Sizing::fill`] so the tree fills its parent region. The row
-/// metrics default to a compact single-line row. All fields are `Copy`.
+/// How a [`FileTree`] looks and lays out its rows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FileTreeStyle {
-    /// The control's own size request within its parent. Defaults to `Fill`.
+    /// The tree's own size in its parent. Defaults to `Fill`.
     pub size: Sizing,
-    /// Each row's main-axis height in logical pixels.
+    /// Each row's height.
     pub row_height: f32,
-    /// The horizontal indent added per depth level, in logical pixels.
+    /// How far each level indents.
     pub indent: f32,
-    /// The width of the fixed disclosure-arrow column, in logical pixels.
+    /// The width of the chevron's column.
     pub arrow_width: f32,
-    /// The gap between the arrow column and the label, in logical pixels.
+    /// The gap between a row's parts.
     pub gap: f32,
-    /// Extra rows mounted on each side of the visible window, so a small scroll
-    /// reveals an already-built row.
+    /// Rows mounted past either end of the viewport.
     pub overscan: u32,
-    /// The viewport's own background/border. [`BoxStyle::NONE`] is a transparent
-    /// clip box.
+    /// The viewport's own background and border.
     pub background: BoxStyle,
+    /// A row's corner radius.
+    pub radius: f32,
+    /// The fill of the row under the pointer.
+    pub hover: Rgba,
+    /// The fill of a selected row while the tree holds the focus.
+    pub selection: Rgba,
+    /// The fill of a selected row while it does not.
+    pub selection_idle: Rgba,
+    /// The border of the cursor's row while the tree holds the focus.
+    pub cursor: Rgba,
+    /// That border's width.
+    pub cursor_width: f32,
 }
 
 impl Default for FileTreeStyle {
     fn default() -> Self {
-        let base = VirtualListStyle::default();
         FileTreeStyle {
             size: Sizing::fill(),
-            row_height: DEFAULT_ROW_HEIGHT,
-            indent: DEFAULT_INDENT,
-            arrow_width: DEFAULT_ARROW_WIDTH,
-            gap: DEFAULT_GAP,
-            overscan: base.overscan,
+            row_height: 22.0,
+            indent: 16.0,
+            arrow_width: 16.0,
+            gap: 2.0,
+            overscan: VirtualListStyle::default().overscan,
             background: BoxStyle::NONE,
+            radius: 4.0,
+            hover: ColorToken::Foreground.alpha(0.045),
+            selection: ColorToken::Primary.alpha(0.18),
+            selection_idle: ColorToken::Foreground.alpha(0.08),
+            cursor: ColorToken::Primary.rgba(),
+            cursor_width: 1.0,
         }
     }
 }
 
-/// A virtualized, keyboard-navigable tree browser.
-///
-/// Construct one with [`file_tree`] over a [`TreeNode`] forest, choose the
-/// selection mode and initial open folders with the chainable setters, and adjust
-/// appearance with [`FileTree::style`]/[`FileTree::size`]. See the
-/// [module docs](self) for the model and the scope of this version.
+/// A virtualized tree of folders and files: see the [module docs](self).
 pub struct FileTree {
-    /// The tree forest — the warm source of truth the build walk reads.
-    roots: Vec<TreeNode>,
-    /// The initially open folders, by key. A folder not here starts collapsed.
-    open: HashSet<NodeKey>,
-    /// Whether the tree allows single or multiple selection.
+    roots: RefCell<Vec<TreeNode>>,
+    open: Vec<NodeKey>,
     select_mode: SelectMode,
     style: FileTreeStyle,
-    /// The handle `build` binds, when the app minted one up front.
+    label: String,
+    handlers: RefCell<Handlers>,
     handle: Option<FileTreeHandle>,
 }
 
-/// Construct a [`FileTree`] over a [`TreeNode`] forest, with every folder
-/// collapsed and single selection. Chain [`FileTree::open`] to pre-expand
-/// folders, [`FileTree::select_mode`] to allow multiple selection, and
-/// [`FileTree::style`]/[`FileTree::size`] to adjust appearance.
+/// A [`FileTree`] over `roots`, every folder closed, one row selectable.
 pub fn file_tree(roots: Vec<TreeNode>) -> FileTree {
     FileTree {
-        roots,
-        open: HashSet::new(),
+        roots: RefCell::new(roots),
+        open: Vec::new(),
         select_mode: SelectMode::default(),
         style: FileTreeStyle::default(),
+        label: String::new(),
+        handlers: RefCell::new(Handlers::default()),
         handle: None,
     }
 }
 
 impl FileTree {
-    /// Pre-expand the folder with the given key, so it renders open on first
-    /// build. Call once per folder to open; a key naming a file is ignored by the
-    /// flatten (a file never discloses).
+    /// Open folder `key` from the start.
     pub fn open(mut self, key: NodeKey) -> Self {
-        self.open.insert(key);
+        self.open.push(key);
         self
     }
 
-    /// Set the selection mode (single by default).
+    /// How many rows can be selected at once (one by default).
     pub fn select_mode(mut self, mode: SelectMode) -> Self {
         self.select_mode = mode;
         self
@@ -215,9 +158,36 @@ impl FileTree {
         self
     }
 
-    /// Set the control's own size request within its parent (defaults to `Fill`).
+    /// The tree's own size in its parent (`Fill` by default).
     pub fn size(mut self, size: Sizing) -> Self {
         self.style.size = size;
+        self
+    }
+
+    /// The tree's name to assistive technology.
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
+
+    /// Call `handler` with the selected keys whenever the selection changes.
+    pub fn on_select(self, handler: impl FnMut(&mut EventCx<'_>, &[NodeKey]) + 'static) -> Self {
+        self.handlers.borrow_mut().on_select = Some(Box::new(handler));
+        self
+    }
+
+    /// Call `handler` with a file's key when it is opened: a double click,
+    /// or Enter on its row.
+    pub fn on_activate(self, handler: impl FnMut(&mut EventCx<'_>, NodeKey) + 'static) -> Self {
+        self.handlers.borrow_mut().on_activate = Some(Box::new(handler));
+        self
+    }
+
+    /// Call `handler` with a folder's key when one made with
+    /// [`TreeNode::unloaded`] first opens; hand its children over with
+    /// [`FileTreeHandle::set_children`].
+    pub fn on_load(self, handler: impl FnMut(&mut EventCx<'_>, NodeKey) + 'static) -> Self {
+        self.handlers.borrow_mut().on_load = Some(Box::new(handler));
         self
     }
 
@@ -238,33 +208,35 @@ impl FileTree {
 
 impl Component for FileTree {
     fn build(&self, cx: &mut BuildCx<'_>) {
-        // The warm cells the build walk and the reconcile step share: the
-        // flattened visible rows (the keyed list's `key_of` and row body read this
-        // live, so a reconcile can reflatten into it and grow/shrink the item
-        // count), the key-to-label index (resolved once, so a row body never walks
-        // the tree at mount), and the keyed row-node map the reconcile step
-        // addresses a row by. Cloning the roots into the handle's warm state below
-        // hands the reconcile step an owned tree to reflatten against, mirroring the
-        // dock's owned `DockTree` (module docs).
-        let visible: VisibleRows = Rc::new(RefCell::new(flatten(&self.roots, &self.open)));
-        let labels: Labels = Rc::new(build::label_index(&self.roots));
-        let row_nodes: RowNodes = Rc::new(RefCell::new(HashMap::new()));
-
-        let viewport = build::build_tree(cx, &visible, &labels, &self.style, &row_nodes);
-
-        // Bind the app's handle, if it minted one, to the warm state the walk
-        // produced; the viewport keeps it. `select_mode` rides on the warm state so
-        // the keyboard/selection section can read it.
-        if let Some(bound) = self.handle {
-            let parts = command::make_parts(
-                self.roots.clone(),
-                self.open.clone(),
-                self.select_mode,
+        let tree = Rc::new(Tree::new(
+            self.roots.take(),
+            self.open.clone(),
+            self.style,
+            self.select_mode,
+            self.handlers.take(),
+        ));
+        let revision = cx.state(StateValue::Int(0));
+        let handle = build::build_list(cx, &tree, &self.label);
+        let viewport = handle.id();
+        cx.focusable(handle, true);
+        cx.count_clicks(handle);
+        let pointer = Rc::clone(&tree);
+        cx.on_pointer(handle, move |ev| input::pointer(&pointer, ev));
+        let keys = Rc::clone(&tree);
+        cx.on_key(handle, move |ev| input::key(&keys, ev));
+        let hook = Rc::clone(&tree);
+        cx.structure(|s| {
+            let canvas = s.lists.get(viewport).map_or(viewport, |list| list.canvas());
+            tree.built.set(Some(Built {
                 viewport,
-                visible,
-                row_nodes,
-            );
-            cx.bind_control(bound.id(), viewport, Rc::new(parts));
+                canvas,
+                revision,
+            }));
+            s.store
+                .add_structure_hook(viewport, [revision], move |s, _| tree::apply(&hook, s));
+        });
+        if let Some(bound) = self.handle {
+            cx.bind_control(bound.id(), viewport, Rc::new(command::FileTreeParts(tree)));
         }
     }
 }

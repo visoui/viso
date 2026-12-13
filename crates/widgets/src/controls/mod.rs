@@ -90,8 +90,7 @@ pub use dock::{
     dock,
 };
 pub use file_tree::{
-    FileTree, FileTreeHandle, FileTreeStyle, NodeKey, SelectMode, SelectOp, TreeNode, VisibleRow,
-    file_tree,
+    FileTree, FileTreeHandle, FileTreeStyle, NodeKey, SelectMode, SelectOp, TreeNode, file_tree,
 };
 pub use form::{
     Field, FieldValue, Fieldset, Form, FormControl, FormStyle, OnSubmit, OnValue, field, fieldset,
