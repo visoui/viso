@@ -772,3 +772,99 @@ fn memory_per_node() {
         }
     }
 }
+
+viso::component! {
+    Big {
+        state all: List<I64> = [];
+        state next = 1000000;
+        state taps = 0;
+        view {
+            Column {
+                width: 400dp;
+                height: 300dp;
+                Row {
+                    width: 400dp;
+                    height: 20dp;
+                    Text { width: 20dp; height: 20dp; on click {
+                        let mut out: List<I64> = [];
+                        let mut i = 0;
+                        while i < 100000 { out.push(i); i += 1; }
+                        all = out;
+                    } }
+                    Text { width: 20dp; height: 20dp; on click { all.push(next); next += 1; } }
+                    Text { width: 20dp; height: 20dp; on click { all[5] = next; next += 1; } }
+                    Text { width: 20dp; height: 20dp; on click { taps += 1; } }
+                    Text("{taps}") { width: 40dp; height: 20dp; }
+                }
+                VirtualList {
+                    width: 400dp;
+                    height: 280dp;
+                    estimated_extent: 20dp;
+                    for i in all key i {
+                        Row {
+                            width: fill;
+                            height: 20dp;
+                            Text("Row {i}") { width: fill; height: 20dp; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct BigApp;
+
+impl Application for BigApp {
+    fn new(_cx: &mut AppCx) -> Self {
+        BigApp
+    }
+
+    fn window_config(&self) -> WindowConfig {
+        config()
+    }
+
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        let _ = Big::build(cx);
+    }
+}
+
+/// Mean milliseconds and allocations of a step of `events`, over `runs`.
+fn timed_allocs<A: Application>(
+    app: &mut DrivenApp<A>,
+    runs: u32,
+    events: impl Fn() -> Vec<RawEvent>,
+) -> (f64, f64) {
+    let a = allocs();
+    let ms = timed(app, runs, events);
+    (ms, (allocs() - a) as f64 / f64::from(runs))
+}
+
+#[test]
+#[ignore = "a probe: run in release with --nocapture"]
+fn dsl_virtual_list_at_scale() {
+    let mut app = drive_scripted::<BigApp>(vec![redraw(), redraw()], STEP);
+    let before = live();
+    let fill = timed(&mut app, 1, || click(10.0, 10.0));
+    let held = live() - before;
+    let nodes = app.store().arena().live_count();
+    let (append, append_a) = timed_allocs(&mut app, 5, || click(30.0, 10.0));
+    let (set, set_a) = timed_allocs(&mut app, 5, || click(50.0, 10.0));
+    let (tap, tap_a) = timed_allocs(&mut app, 5, || click(70.0, 10.0));
+    let (hover, hover_a) = timed_allocs(&mut app, 20, || {
+        vec![
+            mouse(100.0, 100.0, PointerButtons::NONE, PointerPhase::Moved),
+            redraw(),
+            mouse(100.0, 140.0, PointerButtons::NONE, PointerPhase::Moved),
+            redraw(),
+        ]
+    });
+    let (scroll, scroll_a) = timed_allocs(&mut app, 20, || wheel(40.0));
+    println!(
+        "DSL VirtualList 100 000 items: fill {fill:.1} ms, held {:.1} MiB ({nodes} nodes); \
+         append {append:.2} ms / {append_a:.0} allocs; set one {set:.2} ms / {set_a:.0}; \
+         unrelated write {tap:.2} ms / {tap_a:.0}; hover {hover:.3} ms / {hover_a:.0}; \
+         scroll {scroll:.3} ms / {scroll_a:.0}",
+        mib(held)
+    );
+}

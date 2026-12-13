@@ -528,9 +528,19 @@ impl Builder<'_> {
             UiItem::Node(_) => unreachable!("a node is not a region"),
         };
         let deps = self.deps(&entries);
+        let item_deps = match kind {
+            RegionKind::Virtual {
+                key, sticky, full, ..
+            } => {
+                let per_item: Vec<u32> = [key].into_iter().chain(sticky).chain(full).collect();
+                self.deps(&per_item)
+            }
+            _ => Vec::new(),
+        };
         self.out.regions.push(RegionTemplate {
             kind,
             deps,
+            item_deps,
             arms: Vec::new(),
         });
         let mut arms_out = Vec::with_capacity(preserves.len());

@@ -32,9 +32,10 @@
 /// The sums are kept in `f64`: summed in `f32`, millions of rows that are not
 /// whole pixels drift apart by pixels. Heights go in and offsets come out as
 /// `f32`, the framework's geometry. The tree is the only copy of the heights
-/// (a point query reads one back in O(log n)); a bulk edit turns it back into
-/// the heights in place, edits them, and builds it again, each O(n). Eight
-/// bytes and a bit a row.
+/// (a point query reads one back in O(log n)); rows added or dropped at the
+/// end, or replaced by as many, are a slot or a point update each, and any
+/// other bulk edit turns it back into the heights in place, edits them, and
+/// builds it again, each O(n). Eight bytes and a bit a row.
 #[derive(Debug, Clone)]
 pub struct HeightTree {
     /// 1-indexed partial sums; `tree[0]` is unused. Length is `count + 1`.
@@ -243,16 +244,19 @@ impl HeightTree {
 
     /// Grow or shrink to `n` items. New rows are seeded with the current
     /// `default_height` and marked unmeasured; dropped rows are forgotten.
-    /// O(n); a data change, not a per-frame path.
+    /// O(k log n) for the k rows added or O(1) to drop rows.
     pub fn resize(&mut self, n: usize) {
         if n == self.count {
             return;
         }
-        self.unbuild();
-        self.tree.resize(n + 1, f64::from(self.default_height));
-        self.resize_measured(n);
-        self.count = n;
-        self.build();
+        let h = f64::from(self.default_height);
+        let count = self.count;
+        self.splice_with(
+            n.min(count),
+            count.saturating_sub(n),
+            std::iter::repeat_n(h, n.saturating_sub(count)),
+            false,
+        );
     }
 
     /// Size the measured bits to `n` rows, the rows past `n` cleared.
@@ -305,8 +309,9 @@ impl HeightTree {
 
     /// Replace the `removed` items at `at` with items of `extents`, each taken
     /// as measured, shifting the items after them: a text's lines splitting
-    /// and joining. O(n); a data change, not a per-frame path. `at` and
-    /// `removed` are clamped to the items there are.
+    /// and joining. O(k log n) for the k rows put in at the end or in place
+    /// of as many, else O(n). `at` and `removed` are clamped to the items
+    /// there are.
     pub fn splice(&mut self, at: usize, removed: usize, extents: &[f32]) {
         self.splice_with(at, removed, extents.iter().map(|&h| f64::from(h)), true);
     }
@@ -328,7 +333,27 @@ impl HeightTree {
         let at = at.min(self.count);
         let end = (at + removed).min(self.count);
         let inserted = extents.len();
-        let old: Vec<bool> = (end..self.count).map(|i| self.is_measured(i)).collect();
+        if end == self.count {
+            // At the end: the slots before `at` cover none of the rows after
+            // it, so the rows go and the new ones come a slot at a time.
+            self.tree.truncate(at + 1);
+            self.count = at;
+            self.resize_measured(at);
+            for h in extents {
+                self.push(h, measured);
+            }
+            return;
+        }
+        if end - at == inserted {
+            for (k, h) in extents.enumerate() {
+                self.set(at + k, h);
+                self.put_measured(at + k, measured);
+            }
+            return;
+        }
+        let bits = self.measured.clone();
+        let was = |i: usize| bits[i / 64] & (1 << (i % 64)) != 0;
+        let tail = self.count - end;
         self.unbuild();
         self.tree.splice(at + 1..end + 1, extents);
         let n = self.tree.len() - 1;
@@ -337,10 +362,36 @@ impl HeightTree {
         for i in at..at + inserted {
             self.put_measured(i, measured);
         }
-        for (k, on) in old.into_iter().enumerate() {
-            self.put_measured(at + inserted + k, on);
+        for k in 0..tail {
+            self.put_measured(at + inserted + k, was(end + k));
         }
         self.build();
+    }
+
+    /// Add a row `h` long at the end, measured or not. O(log n): the new
+    /// slot holds the rows it covers, the ones before it summed from the
+    /// slots already there.
+    fn push(&mut self, h: f64, measured: bool) {
+        let j = self.count + 1;
+        let low = j.isolate_lowest_one();
+        let covered = self.prefix(j - 1) - self.prefix(j - low);
+        self.tree.push(h + covered);
+        self.count = j;
+        self.resize_measured(j);
+        self.put_measured(j - 1, measured);
+    }
+
+    /// Make row `i` `h` long. O(log n).
+    fn set(&mut self, i: usize, h: f64) {
+        let delta = h - self.height(i);
+        if delta == 0.0 {
+            return;
+        }
+        let mut idx = i + 1;
+        while idx <= self.count {
+            self.tree[idx] += delta;
+            idx += idx.isolate_lowest_one();
+        }
     }
 
     /// Re-apply a new estimate to every *unmeasured* row (measured rows keep their
@@ -2140,6 +2191,69 @@ mod tests {
     /// BIT.
     fn naive_prefix(heights: &[f32], i: usize) -> f32 {
         heights[..i.min(heights.len())].iter().sum()
+    }
+
+    #[test]
+    fn every_splice_keeps_the_heights_and_measurements_a_plain_list_would() {
+        // A small generator, so the walk is the same every run.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let mut tree = HeightTree::new(37, 10.0);
+        let mut plain: Vec<(f64, bool)> = vec![(10.0, false); 37];
+        for step in 0..400 {
+            let count = plain.len();
+            let at = next(count + 1);
+            let removed = next(count - at + 1).min(6);
+            let inserted = match step % 4 {
+                // As many as it takes out, at the end, or another count.
+                0 => removed,
+                _ => next(7),
+            };
+            let at = if step % 5 == 0 {
+                count - removed.min(count)
+            } else {
+                at
+            };
+            let removed = removed.min(count - at);
+            let extents: Vec<f32> = (0..inserted)
+                .map(|k| (step + k) as f32 * 0.25 + 1.0)
+                .collect();
+            if step % 2 == 0 {
+                tree.splice(at, removed, &extents);
+                plain.splice(
+                    at..at + removed,
+                    extents.iter().map(|&h| (f64::from(h), true)),
+                );
+            } else {
+                tree.splice_estimated(at, removed, inserted);
+                let h = f64::from(tree.default_height());
+                plain.splice(at..at + removed, std::iter::repeat_n((h, false), inserted));
+            }
+            if step % 7 == 0 && !plain.is_empty() {
+                let i = next(plain.len());
+                tree.update(i, 3.5);
+                plain[i] = (3.5, true);
+            }
+            assert_eq!(tree.count(), plain.len(), "step {step}");
+            let mut top = 0.0;
+            for (i, &(h, measured)) in plain.iter().enumerate() {
+                assert!(
+                    (f64::from(tree.prefix_sum(i)) - top).abs() < 1e-3,
+                    "step {step} row {i}"
+                );
+                assert!(
+                    (f64::from(tree.point_query(i)) - h).abs() < 1e-3,
+                    "step {step} row {i}"
+                );
+                assert_eq!(tree.is_measured(i), measured, "step {step} row {i}");
+                top += h;
+            }
+        }
     }
 
     #[test]

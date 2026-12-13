@@ -10,6 +10,13 @@
 //! rows that stay, and a row the list builds on a recycled host drops what the
 //! host showed before: its nodes went with the host's body, its instance
 //! states go here.
+//!
+//! The items are shared with the value they were read from, and a change of
+//! them is found by comparing the new items with the old from each end: only
+//! the items between are keyed again, the list is told that splice so the
+//! rows keep the extents they were measured at, and the mounted rows move
+//! with it. A change to what the key, `sticky` or `list.full_line` read
+//! besides the item asks every item again.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,7 +27,7 @@ use viso_behavior::{FaultKind, Value};
 use viso_schema::LengthTerms;
 use viso_ui::virtual_list::{
     ItemBuilder, ItemKey as RowKey, KeyOf, ListShape, StickyOf, attach_list, set_full_of,
-    set_item_count, set_sticky_of,
+    set_item_count, set_sticky_of, splice_estimated,
 };
 use viso_ui::{Columns, ListGrid};
 use viso_ui::{NodeId, StructureCx};
@@ -63,17 +70,47 @@ pub(super) struct RowSet {
     region: u32,
     /// The bindings the region runs with.
     scope: Scope,
-    values: Vec<Value>,
-    keys: Vec<Key>,
+    /// The items, shared with the value they were read from.
+    values: Rc<Vec<Value>>,
+    /// The entry naming an item's key, to key a row as it is built.
+    key: u32,
+    /// Every item's key hash, sorted: what a new key is checked against.
+    sorted: Vec<u64>,
     pub(super) rows: Vec<Row>,
 }
 
 /// One mounted row.
 pub(super) struct Row {
     host: NodeId,
+    /// The item it shows, by index; `usize::MAX` once the item is gone.
+    at: usize,
+    hash: u64,
     pub(super) key: Key,
     value: Value,
     pub(super) frag: Frag,
+}
+
+/// The items a change of them replaced: `removed` from `at`, in place of
+/// which `inserted` came.
+#[derive(Clone, Copy)]
+struct Splice {
+    at: usize,
+    removed: usize,
+    inserted: usize,
+}
+
+/// Past this many items keyed again, the sorted hashes are sorted anew
+/// rather than edited a hash at a time.
+const RESORT: usize = 512;
+
+/// Whether `a` and `b` are the same item: a shared value by its sharing, or
+/// else by what it holds.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Str(x), Value::Str(y)) => Rc::ptr_eq(x, y) || x == y,
+        (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y) || x == y,
+        _ => a == b,
+    }
 }
 
 impl Rows {
@@ -83,8 +120,9 @@ impl Rows {
             set: Rc::new(RefCell::new(RowSet {
                 region,
                 scope: Scope::default(),
-                values: Vec::new(),
-                keys: Vec::new(),
+                values: Rc::new(Vec::new()),
+                key: 0,
+                sorted: Vec::new(),
                 rows: Vec::new(),
             })),
             hashes: Rc::new(RefCell::new(Vec::new())),
@@ -112,8 +150,10 @@ fn hash(key: &Key) -> u64 {
 
 impl Patch<'_, '_> {
     /// Brings the item template under the viewport `parent` up to date: when
-    /// its cells changed, its items and keys, the list's count and the rows
+    /// its cells changed, its items and keys — every item's when
+    /// `every_item`, else those that changed — the list's count and the rows
     /// that stay; then the mounted rows under `scope`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn rows(
         &mut self,
         rows: &mut Rows,
@@ -121,41 +161,37 @@ impl Patch<'_, '_> {
         scope: &Scope,
         parent: NodeId,
         touched: bool,
+        every_item: bool,
         force: bool,
     ) {
-        let mut moved = false;
-        if touched
-            && let Some(values) = self.iterate(list.items, scope)
-            && let Some(keys) = self.keys(Some(list.key), &values, scope)
-        {
-            let count = values.len();
-            *rows.hashes.borrow_mut() = keys.iter().map(hash).collect();
-            for (entry, flags) in [(list.sticky, &rows.heads), (list.full, &rows.full)] {
-                let Some(entry) = entry else { continue };
-                let each: Vec<bool> = values
-                    .iter()
-                    .map(|value| {
-                        self.evaluate(entry, scope, Some(value))
-                            .and_then(|on| on.as_int())
-                            .is_some_and(|on| on != 0)
-                    })
-                    .collect();
-                *flags.borrow_mut() = each;
-            }
-            {
-                let mut set = rows.set.borrow_mut();
-                set.values = values;
-                set.keys = keys;
-            }
-            if rows.viewport == Some(parent) && self.cx.lists.get(parent).is_some() {
-                set_item_count(self.cx.lists, parent, count);
-                if let Some(state) = self.cx.lists.get_mut(parent) {
-                    state.mark_data_dirty();
+        let attached = rows.viewport == Some(parent) && self.cx.lists.get(parent).is_some();
+        let mut change = None;
+        if touched && let Some(values) = self.iterate_shared(list.items, scope) {
+            let every = every_item || !attached || !same_scope(&rows.set.borrow().scope, scope);
+            change = self.take_items(rows, list, scope, values, every);
+            if let Some((splice, every)) = change {
+                let count = rows.hashes.borrow().len();
+                if !attached {
+                    self.attach(rows, list, scope, parent, count);
+                } else if every {
+                    set_item_count(self.cx.lists, parent, count);
+                    if let Some(state) = self.cx.lists.get_mut(parent) {
+                        state.mark_data_dirty();
+                    }
+                } else if splice.removed == splice.inserted {
+                    if let Some(state) = self.cx.lists.get_mut(parent) {
+                        state.mark_data_dirty();
+                    }
+                } else {
+                    splice_estimated(
+                        self.cx.lists,
+                        parent,
+                        splice.at,
+                        splice.removed,
+                        splice.inserted,
+                    );
                 }
-            } else {
-                self.attach(rows, list, scope, parent, count);
             }
-            moved = true;
         }
         let mut set = rows.set.borrow_mut();
         if !same_scope(&set.scope, scope) {
@@ -163,24 +199,52 @@ impl Patch<'_, '_> {
         }
         let RowSet {
             values,
-            keys,
             rows: mounted,
             ..
         } = &mut *set;
-        let at: HashMap<&Key, usize> = if moved && !mounted.is_empty() {
-            keys.iter().enumerate().map(|(at, key)| (key, at)).collect()
-        } else {
-            HashMap::new()
-        };
-        for row in mounted.iter_mut() {
-            if moved {
-                // A row whose key is gone leaves the window at the list's
-                // next reconcile; until then it shows what it showed.
-                let Some(&index) = at.get(&row.key) else {
-                    continue;
-                };
-                row.value = values[index].clone();
+        match change {
+            // Every row is found again by its key.
+            Some((_, true)) if !mounted.is_empty() => {
+                let at: HashMap<u64, usize> = mounted
+                    .iter()
+                    .enumerate()
+                    .map(|(r, row)| (row.hash, r))
+                    .collect();
+                for row in mounted.iter_mut() {
+                    row.at = usize::MAX;
+                }
+                for (i, h) in rows.hashes.borrow().iter().enumerate() {
+                    if let Some(&r) = at.get(h) {
+                        mounted[r].at = i;
+                        mounted[r].value = values[i].clone();
+                    }
+                }
             }
+            // The rows past the splice move with it; those in it are found
+            // among the items put in.
+            Some((s, false)) => {
+                let hashes = rows.hashes.borrow();
+                for row in mounted.iter_mut() {
+                    if row.at == usize::MAX || row.at < s.at {
+                        continue;
+                    }
+                    if row.at >= s.at + s.removed {
+                        row.at = row.at - s.removed + s.inserted;
+                        continue;
+                    }
+                    row.at = (s.at..s.at + s.inserted)
+                        .find(|&i| hashes[i] == row.hash)
+                        .unwrap_or(usize::MAX);
+                    if row.at != usize::MAX {
+                        row.value = values[row.at].clone();
+                    }
+                }
+            }
+            _ => {}
+        }
+        // A row whose item is gone leaves the window at the list's next
+        // reconcile; until then it shows what it showed.
+        for row in mounted.iter_mut() {
             self.frag(
                 &mut row.frag,
                 scope,
@@ -190,6 +254,140 @@ impl Patch<'_, '_> {
                 force,
             );
         }
+    }
+
+    /// Takes `values` as the items: keys those that changed, or every one
+    /// when `every`, checks no two share a key, and keeps their hashes,
+    /// `sticky` and `list.full_line`; which items it replaced, and whether
+    /// it asked every one. `None` when nothing changed, or after recording
+    /// why the items cannot be taken.
+    fn take_items(
+        &mut self,
+        rows: &mut Rows,
+        list: ListEntries,
+        scope: &Scope,
+        values: Rc<Vec<Value>>,
+        every: bool,
+    ) -> Option<(Splice, bool)> {
+        let old = Rc::clone(&rows.set.borrow().values);
+        let splice = if every {
+            Splice {
+                at: 0,
+                removed: old.len(),
+                inserted: values.len(),
+            }
+        } else {
+            if Rc::ptr_eq(&old, &values) {
+                return None;
+            }
+            let n = old.len().min(values.len());
+            let lead = (0..n).take_while(|&i| same(&old[i], &values[i])).count();
+            let tail = (0..n - lead)
+                .take_while(|&k| same(&old[old.len() - 1 - k], &values[values.len() - 1 - k]))
+                .count();
+            Splice {
+                at: lead,
+                removed: old.len() - lead - tail,
+                inserted: values.len() - lead - tail,
+            }
+        };
+        let Splice {
+            at,
+            removed,
+            inserted,
+        } = splice;
+        if !every && removed == 0 && inserted == 0 {
+            rows.set.borrow_mut().values = values;
+            return None;
+        }
+        let mut fresh = Vec::with_capacity(inserted);
+        for value in &values[at..at + inserted] {
+            let key = self.evaluate(list.key, scope, Some(value))?;
+            let Some(key) = Key::of(&key) else {
+                return self.fail(
+                    FaultKind::Unsupported,
+                    "a `for` key is a float, a list, a closure or a handle, \
+                     which has no stable identity",
+                );
+            };
+            fresh.push(hash(&key));
+        }
+        let flag = |patch: &mut Self, entry: Option<u32>| -> Option<Vec<bool>> {
+            let entry = entry?;
+            Some(
+                values[at..at + inserted]
+                    .iter()
+                    .map(|value| {
+                        patch
+                            .evaluate(entry, scope, Some(value))
+                            .and_then(|on| on.as_int())
+                            .is_some_and(|on| on != 0)
+                    })
+                    .collect(),
+            )
+        };
+        let heads = flag(self, list.sticky);
+        let full = flag(self, list.full);
+        // No two items share a key: the new ones against those that stay
+        // and against each other.
+        let mut set = rows.set.borrow_mut();
+        let mut hashes = rows.hashes.borrow_mut();
+        let duplicate = if every || removed + inserted > RESORT {
+            let mut sorted: Vec<u64> = hashes[..at]
+                .iter()
+                .chain(&fresh)
+                .chain(&hashes[at + removed..])
+                .copied()
+                .collect();
+            sorted.sort_unstable();
+            let duplicate = sorted.windows(2).any(|w| w[0] == w[1]);
+            if !duplicate {
+                set.sorted = sorted;
+            }
+            duplicate
+        } else {
+            let gone = &hashes[at..at + removed];
+            let mut seen: Vec<u64> = fresh.clone();
+            seen.sort_unstable();
+            let duplicate = seen.windows(2).any(|w| w[0] == w[1])
+                || fresh
+                    .iter()
+                    .any(|h| set.sorted.binary_search(h).is_ok() && !gone.contains(h));
+            if !duplicate {
+                for h in gone {
+                    if let Ok(p) = set.sorted.binary_search(h) {
+                        set.sorted.remove(p);
+                    }
+                }
+                for &h in &fresh {
+                    if let Err(p) = set.sorted.binary_search(&h) {
+                        set.sorted.insert(p, h);
+                    }
+                }
+            }
+            duplicate
+        };
+        if duplicate {
+            drop((set, hashes));
+            return self.fail(
+                FaultKind::Unsupported,
+                "two items of a `for` region share a key",
+            );
+        }
+        hashes.splice(at..at + removed, fresh);
+        for (flags, given) in [(&rows.heads, heads), (&rows.full, full)] {
+            if let Some(given) = given {
+                let mut flags = flags.borrow_mut();
+                if every {
+                    *flags = given;
+                } else {
+                    flags.splice(at..at + removed, given);
+                }
+            }
+        }
+        set.values = values;
+        set.key = list.key;
+        Some((splice, every))
     }
 
     /// Makes `parent` the list of `count` rows the template mounts, in place
@@ -343,17 +541,23 @@ impl Mounted {
             let row = set.rows.swap_remove(at);
             patch.release(row.frag);
         }
-        let (Some(value), Some(key)) = (
-            set.values.get(logical).cloned(),
-            set.keys.get(logical).cloned(),
-        ) else {
+        let Some(value) = set.values.get(logical).cloned() else {
             return;
         };
         let scope = set.scope.clone();
+        let Some(key) = patch
+            .evaluate(set.key, &scope, Some(&value))
+            .and_then(|key| Key::of(&key))
+        else {
+            return;
+        };
+        let hash = hash(&key);
         let mut frag = patch.build(set.region, 0, &scope, Some(&value), host);
         patch.frag(&mut frag, &scope, Some(&value), host, None, false);
         set.rows.push(Row {
             host,
+            at: logical,
+            hash,
             key,
             value,
             frag,

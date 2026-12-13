@@ -44,6 +44,11 @@ pub struct RegionTemplate {
     /// The cells the region's entries read: a change to one re-evaluates the
     /// region.
     pub deps: Vec<CellRef>,
+    /// The cells a `VirtualList`'s entries called with each item (its key,
+    /// `sticky` and `list.full_line`) read: a change to one asks every item
+    /// again, where a change to the items asks only the items that changed.
+    /// Empty for every other region.
+    pub item_deps: Vec<CellRef>,
     /// The arms, in source order; a `for` has one, its body.
     pub arms: Vec<ArmTemplate>,
 }
@@ -334,9 +339,11 @@ impl Encode for ViewRegions {
                     enc.write_varint(full.map_or(0, |full| u64::from(full) + 1));
                 }
             }
-            enc.write_varint(region.deps.len() as u64);
-            for &cell in &region.deps {
-                write_cell(enc, cell);
+            for deps in [&region.deps, &region.item_deps] {
+                enc.write_varint(deps.len() as u64);
+                for &cell in deps {
+                    write_cell(enc, cell);
+                }
             }
             enc.write_varint(region.arms.len() as u64);
             for arm in &region.arms {
@@ -465,11 +472,16 @@ impl Decode for ViewRegions {
                 },
                 _ => return Err(DecodeError::Malformed { offset }),
             };
-            let count = dec.read_count(usize::MAX)?;
-            let mut deps = Vec::with_capacity(bounded(count));
-            for _ in 0..count {
-                deps.push(read_cell(dec)?);
-            }
+            let read_deps = |dec: &mut Decoder<'_>| -> Result<Vec<CellRef>, DecodeError> {
+                let count = dec.read_count(usize::MAX)?;
+                let mut deps = Vec::with_capacity(bounded(count));
+                for _ in 0..count {
+                    deps.push(read_cell(dec)?);
+                }
+                Ok(deps)
+            };
+            let deps = read_deps(dec)?;
+            let item_deps = read_deps(dec)?;
             let count = dec.read_count(usize::MAX)?;
             let mut arms = Vec::with_capacity(bounded(count));
             for _ in 0..count {
@@ -561,7 +573,12 @@ impl Decode for ViewRegions {
                     items,
                 });
             }
-            regions.push(RegionTemplate { kind, deps, arms });
+            regions.push(RegionTemplate {
+                kind,
+                deps,
+                item_deps,
+                arms,
+            });
         }
         let count = dec.read_count(usize::MAX)?;
         let mut groups = Vec::with_capacity(bounded(count));
@@ -618,7 +635,13 @@ impl ViewRegions {
             }
         }
         for (at, region) in self.regions.iter().enumerate() {
-            check(region.deps.iter().all(|&cell| shared(cell)))?;
+            check(
+                region
+                    .deps
+                    .iter()
+                    .chain(&region.item_deps)
+                    .all(|&cell| shared(cell)),
+            )?;
             let arms = match region.kind {
                 RegionKind::For { .. } => region.arms.len() == 1,
                 RegionKind::Virtual { estimate, .. } => {
@@ -707,6 +730,7 @@ mod tests {
                 RegionTemplate {
                     kind: RegionKind::If { select: 0 },
                     deps: vec![CellRef::Shared(0), CellRef::Local(5)],
+                    item_deps: vec![],
                     arms: vec![ArmTemplate {
                         preserve: true,
                         locals: vec![
@@ -767,6 +791,7 @@ mod tests {
                         key: Some(3),
                     },
                     deps: vec![],
+                    item_deps: vec![CellRef::Shared(0)],
                     arms: vec![ArmTemplate {
                         preserve: false,
                         locals: vec![],

@@ -630,12 +630,16 @@ impl Patch<'_, '_> {
     ) {
         let regions = self.regions;
         let template = &regions.regions[mount.region as usize];
-        let touched = force
-            || mount.fresh
-            || template.deps.iter().any(|&cell| {
+        let reads_changed = |deps: &[CellRef]| {
+            deps.iter().any(|&cell| {
                 self.cell(cell, scope)
                     .is_some_and(|id| self.changed.contains(&id))
-            });
+            })
+        };
+        let touched = force || mount.fresh || reads_changed(&template.deps);
+        // What the entries called with each item read changed: every item is
+        // asked again, not only those that changed.
+        let every_item = force || mount.fresh || reads_changed(&template.item_deps);
         mount.fresh = false;
         let region = mount.region;
         match (template.kind, &mut mount.content) {
@@ -731,7 +735,7 @@ impl Patch<'_, '_> {
                     lanes,
                     full,
                 };
-                self.rows(rows, list, scope, parent, touched, force);
+                self.rows(rows, list, scope, parent, touched, every_item, force);
             }
             _ => {}
         }
@@ -898,9 +902,15 @@ impl Patch<'_, '_> {
 
     /// The items a `for` iterates, or `None` after recording why not.
     fn iterate(&mut self, entry: u32, scope: &Scope) -> Option<Vec<Value>> {
+        self.iterate_shared(entry, scope).map(Rc::unwrap_or_clone)
+    }
+
+    /// [`iterate`](Self::iterate), a list shared with the value it was read
+    /// from rather than copied.
+    fn iterate_shared(&mut self, entry: u32, scope: &Scope) -> Option<Rc<Vec<Value>>> {
         let value = self.evaluate(entry, scope, None)?;
         match value {
-            Value::List(list) => Some(Rc::unwrap_or_clone(list)),
+            Value::List(list) => Some(list),
             Value::Agg(range)
                 if range.fields.len() == 2 && matches!(range.tag, HALF_OPEN | CLOSED) =>
             {
@@ -919,7 +929,7 @@ impl Patch<'_, '_> {
                         format!("a `for` region mounts at most {MAX_RANGE_ITEMS} items"),
                     );
                 }
-                Some((lo..hi).map(Value::Int).collect())
+                Some(Rc::new((lo..hi).map(Value::Int).collect()))
             }
             _ => self.fail(
                 FaultKind::Internal,
