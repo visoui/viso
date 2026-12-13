@@ -266,6 +266,7 @@ impl HeightTree :: pub fn point_query(&self, i: usize) -> f32
 impl HeightTree :: pub fn prefix_sum(&self, i: usize) -> f32
 impl HeightTree :: pub fn resize(&mut self, n: usize)
 impl HeightTree :: pub fn splice(&mut self, at: usize, removed: usize, extents: &[f32])
+impl HeightTree :: pub fn splice_estimated(&mut self, at: usize, removed: usize, inserted: usize)
 impl HeightTree :: pub fn total(&self) -> f32
 impl HeightTree :: pub fn update(&mut self, i: usize, h: f32) -> bool
 impl HeightTree :: pub fn update_default_height(&mut self, new_default: f32) -> bool
@@ -2421,6 +2422,7 @@ pub fn settle_adaptive( store: &mut NodeStore, states: &mut StateStore, bindings
 pub fn settle_states( store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, computeds: &mut ComputedStore, projectors: &mut SemanticProjector, effects: &mut EffectStore, lists: &mut VirtualLists, changed: &mut Vec<StateId>, ) -> Result<u32, ReactiveCycle>
 pub fn slider_input(ev: &mut EventCx<'_>, node: NodeId, focus: Thumb) -> Option<SliderInput>
 pub fn snapshot_ui( store: &NodeStore, root: NodeId, batches: InspectBatches, stats: FrameStats, ) -> InspectSnapshot
+pub fn splice_estimated( lists: &mut VirtualLists, viewport: NodeId, at: usize, removed: usize, inserted: usize, )
 pub fn splice_items( lists: &mut VirtualLists, viewport: NodeId, at: usize, removed: usize, extents: &[f32], )
 pub fn stepper_input(ev: &mut EventCx<'_>, node: NodeId) -> Option<StepInput>
 pub fn submit(job: impl FnOnce() + Send + 'static)

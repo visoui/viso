@@ -147,7 +147,7 @@ fn rich_text_at_scale() {
 
         // A caret in the first paragraph.
         let h = HANDLE.with(Cell::get).expect("built");
-        let text = h.nodes(app.states()).expect("built").1[0];
+        let text = h.text_node(app.states(), 0).expect("mounted");
         let at = within(app.store(), text, 2.0, 4.0);
         app.step(click(at), 0);
         app.settle(2);
@@ -156,9 +156,10 @@ fn rich_text_at_scale() {
         let (idle_ms, idle_allocs) = timed(&mut app, 60, || vec![redraw()]);
         let (caret_ms, caret_allocs) = timed(&mut app, 20, || key(Key::Right));
         let (undo_ms, _) = timed(&mut app, 5, || key_with(Key::Z, primary()));
+        let mounted = h.mounted(app.states());
         println!(
             "rich text {n:>7} blocks: first frame {first:>9.1} ms, held {:>8.1} MiB \
-             ({:>5.0} B/block, {nodes} nodes); keystroke {key_ms:>7.2} ms / {key_allocs:>6.0} allocs; \
+             ({:>5.0} B/block, {nodes} nodes, {mounted} rows); keystroke {key_ms:>7.2} ms / {key_allocs:>6.0} allocs; \
              idle redraw {idle_ms:>6.3} ms / {idle_allocs:>5.0}; caret {caret_ms:>6.2} ms / \
              {caret_allocs:>5.0}; undo {undo_ms:>7.2} ms",
             held as f64 / 1048576.0,

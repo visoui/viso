@@ -7,16 +7,16 @@ mod input;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use viso_ui::virtual_list::ItemKey;
 use viso_ui::{
-    Axis, BoxStyle, BuildCx, Component, Controls, EventCx, FlexStyle, FontFamily, Inset, NodeId,
-    Notice, NoticeKinds, Rgba, Role, ScrollStyle, Semantics, Sizing, StateId, StateValue,
-    StateWriter,
+    Axis, BoxStyle, BuildCx, Component, Controls, EventCx, FlexStyle, FontFamily, NodeId, Notice,
+    NoticeKinds, Rgba, Role, Semantics, Sizing, StateId, StateValue, StateWriter, VirtualListStyle,
 };
 
 use super::edit::RichText;
 use super::model::{BlockId, BlockKind, DocSelection, Document, MarkKind, Splice};
 use crate::markdown::MarkdownSource;
-use draw::BlockView;
+use draw::Views;
 
 /// How a rich text editor looks.
 #[derive(Debug, Clone, PartialEq)]
@@ -221,8 +221,8 @@ impl RichTextEditor {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Nodes {
     pub root: NodeId,
-    pub scroll: NodeId,
-    pub page: NodeId,
+    /// The virtual list of the blocks: the viewport that scrolls them.
+    pub list: NodeId,
 }
 
 /// A drag in progress.
@@ -278,7 +278,15 @@ pub(crate) struct Parts {
     /// The cell raised to draw again.
     pub redraw: StateId,
     redraws: Cell<i32>,
-    pub views: RefCell<Vec<BlockView>>,
+    /// The views of the blocks the list mounts.
+    pub views: RefCell<Views>,
+    /// How many views are kept before the builder drops those of rows
+    /// parked since.
+    pub prune_at: Cell<usize>,
+    /// The keys of the rows mounted, a buffer kept between draws.
+    pub keys: RefCell<Vec<u64>>,
+    /// The number each block shows, and the document version they are of.
+    numbers: RefCell<(u64, Vec<u32>)>,
     /// The blocks changed since the view last drew.
     pub cover: Cell<Option<Cover>>,
     pub focused: Cell<bool>,
@@ -311,6 +319,17 @@ pub(crate) struct Parts {
 }
 
 impl Parts {
+    /// The number block `i` of `doc` shows: the blocks are numbered again
+    /// once per document version.
+    pub fn number_of(&self, doc: &Document, i: usize) -> u32 {
+        let mut numbers = self.numbers.borrow_mut();
+        if numbers.0 != doc.version() || numbers.1.len() != doc.len() {
+            numbers.0 = doc.version();
+            crate::markdown::list_numbers_into(doc.blocks(), &mut numbers.1);
+        }
+        numbers.1.get(i).copied().unwrap_or(0)
+    }
+
     /// Asks for the editor to be drawn again.
     pub fn bump(&self, w: &mut (impl StateWriter + ?Sized)) {
         let n = self.redraws.get().wrapping_add(1);
@@ -327,10 +346,12 @@ impl Parts {
         if splices.is_empty() {
             return;
         }
-        let mut cover = self
-            .cover
-            .get()
-            .unwrap_or_else(|| Cover::new(self.views.borrow().len()));
+        // The length the document had before the splices.
+        let before = splices
+            .iter()
+            .rev()
+            .fold(rt.document().len(), |n, s| n - s.inserted + s.removed);
+        let mut cover = self.cover.get().unwrap_or_else(|| Cover::new(before));
         let mut source = self.markdown.borrow_mut();
         let mut written = source.as_ref().map(|s| Cover::new(s.block_count()));
         for s in &splices {
@@ -434,13 +455,28 @@ impl RichTextHandle {
         self.parts(cx).map_or(0, |p| p.relaid.get())
     }
 
-    /// The editor's root node and the text node of each block: for tests
-    /// and tools.
+    /// The editor's root node: for tests and tools.
     #[doc(hidden)]
-    pub fn nodes(self, cx: &impl Controls) -> Option<(NodeId, Vec<NodeId>)> {
+    pub fn root(self, cx: &impl Controls) -> Option<NodeId> {
+        Some(self.parts(cx)?.nodes.get()?.root)
+    }
+
+    /// The text node of block `i`, while its row is mounted: for tests and
+    /// tools.
+    #[doc(hidden)]
+    pub fn text_node(self, cx: &impl Controls, i: usize) -> Option<NodeId> {
         let p = self.parts(cx)?;
-        let root = p.nodes.get()?.root;
-        Some((root, p.views.borrow().iter().map(|v| v.text).collect()))
+        let rt = p.rt.borrow();
+        p.views
+            .borrow()
+            .at(rt.document().blocks(), i)
+            .map(|v| v.text)
+    }
+
+    /// How many blocks hold rows: for tests and tools.
+    #[doc(hidden)]
+    pub fn mounted(self, cx: &impl Controls) -> usize {
+        self.parts(cx).map_or(0, |p| p.views.borrow().len())
     }
 
     /// Edits the document with `f`, then draws what changed. Within the
@@ -591,7 +627,10 @@ impl Component for RichTextEditor {
             nodes: Cell::new(None),
             redraw,
             redraws: Cell::new(0),
-            views: RefCell::new(Vec::new()),
+            views: RefCell::new(Views::default()),
+            prune_at: Cell::new(draw::PRUNE_AT),
+            keys: RefCell::new(Vec::new()),
+            numbers: RefCell::new((u64::MAX, Vec::new())),
             cover: Cell::new(None),
             focused: Cell::new(false),
             blink_on: Cell::new(true),
@@ -609,8 +648,10 @@ impl Component for RichTextEditor {
             lines_due: RefCell::new(Vec::new()),
             said: RefCell::new((u64::MAX, DocSelection::default())),
         });
-        let mut page = None;
-        let mut scroll = None;
+        let len = self.rt.document().len();
+        let keys = Rc::downgrade(&parts);
+        let rows = Rc::downgrade(&parts);
+        let mut list = None;
         let root = cx.flex(
             FlexStyle {
                 axis: Axis::Column,
@@ -619,37 +660,36 @@ impl Component for RichTextEditor {
                 ..FlexStyle::default()
             },
             |cx| {
-                scroll = Some(cx.scroll(
-                    ScrollStyle {
+                list = Some(cx.virtual_list_keyed(
+                    VirtualListStyle {
                         axis: Axis::Column,
                         size: Sizing::fill(),
-                        ..ScrollStyle::default()
+                        estimated_row: style.line_of(&BlockKind::Paragraph) + style.block_gap,
+                        ..VirtualListStyle::default()
                     },
-                    |cx| {
-                        page = Some(cx.flex(
-                            FlexStyle {
-                                axis: Axis::Column,
-                                gap: style.block_gap,
-                                padding: Inset::all(style.padding),
-                                size: Sizing {
-                                    width: viso_ui::Length::fill(),
-                                    height: viso_ui::Length::Fit,
-                                },
-                                ..FlexStyle::default()
-                            },
-                            |_| {},
-                        ));
+                    len,
+                    move |i| {
+                        keys.upgrade()
+                            .and_then(|p| {
+                                let rt = p.rt.try_borrow().ok()?;
+                                Some(draw::key_of(rt.document().blocks(), i))
+                            })
+                            .unwrap_or(ItemKey(u64::MAX - i as u64))
+                    },
+                    move |i, cx| {
+                        if let Some(parts) = rows.upgrade() {
+                            draw::mount(&parts, i, cx);
+                        }
                     },
                 ));
             },
         );
-        let (Some(page), Some(scroll)) = (page, scroll) else {
+        let Some(list) = list else {
             return;
         };
         let nodes = Nodes {
             root: root.id(),
-            scroll: scroll.id(),
-            page: page.id(),
+            list: list.id(),
         };
         parts.nodes.set(Some(nodes));
         cx.focusable(root, true);
@@ -676,13 +716,6 @@ impl Component for RichTextEditor {
                 }
             }),
         );
-        // Every block is new to the first draw.
-        let len = self.rt.document().len();
-        parts.cover.set(Some(Cover {
-            start: 0,
-            keep: 0,
-            len,
-        }));
         let hook = Rc::downgrade(&parts);
         cx.structure(|s| {
             draw::update(&parts, s);

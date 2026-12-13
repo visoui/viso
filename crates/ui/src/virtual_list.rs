@@ -308,20 +308,37 @@ impl HeightTree {
     /// and joining. O(n); a data change, not a per-frame path. `at` and
     /// `removed` are clamped to the items there are.
     pub fn splice(&mut self, at: usize, removed: usize, extents: &[f32]) {
+        self.splice_with(at, removed, extents.iter().map(|&h| f64::from(h)), true);
+    }
+
+    /// Like [`splice`](Self::splice), but the `inserted` items put in are
+    /// unmeasured, at the estimate: items whose extents are not known yet.
+    pub fn splice_estimated(&mut self, at: usize, removed: usize, inserted: usize) {
+        let h = f64::from(self.default_height);
+        self.splice_with(at, removed, std::iter::repeat_n(h, inserted), false);
+    }
+
+    fn splice_with(
+        &mut self,
+        at: usize,
+        removed: usize,
+        extents: impl ExactSizeIterator<Item = f64>,
+        measured: bool,
+    ) {
         let at = at.min(self.count);
         let end = (at + removed).min(self.count);
+        let inserted = extents.len();
         let old: Vec<bool> = (end..self.count).map(|i| self.is_measured(i)).collect();
         self.unbuild();
-        self.tree
-            .splice(at + 1..end + 1, extents.iter().map(|&h| f64::from(h)));
+        self.tree.splice(at + 1..end + 1, extents);
         let n = self.tree.len() - 1;
         self.count = n;
         self.resize_measured(n);
-        for i in at..at + extents.len() {
-            self.set_measured(i);
+        for i in at..at + inserted {
+            self.put_measured(i, measured);
         }
         for (k, on) in old.into_iter().enumerate() {
-            self.put_measured(at + extents.len() + k, on);
+            self.put_measured(at + inserted + k, on);
         }
         self.build();
     }
@@ -2010,6 +2027,33 @@ pub fn splice_items(
     let count = state.item_count - removed + extents.len();
     match &mut state.flow {
         crate::virtual_grid::Flow::List(tree) => tree.splice(at, removed, extents),
+        flow => flow.resize(count),
+    }
+    state.item_count = count;
+    state.dirty_data = true;
+    state.headers_stale = state.sticky_of.is_some() || state.full_of.is_some();
+}
+
+/// Replace the `removed` rows of the list at `viewport` from row `at` with
+/// `inserted` rows not measured yet, at the list's estimate, and shift the
+/// rows after them, keeping the extents they were measured at: a document's
+/// blocks split, joined, pasted or deleted. Marks the list data-dirty. A
+/// grid takes the new count and measures its items anew.
+pub fn splice_estimated(
+    lists: &mut VirtualLists,
+    viewport: NodeId,
+    at: usize,
+    removed: usize,
+    inserted: usize,
+) {
+    let Some(state) = lists.get_mut(viewport) else {
+        return;
+    };
+    let at = at.min(state.item_count);
+    let removed = removed.min(state.item_count - at);
+    let count = state.item_count - removed + inserted;
+    match &mut state.flow {
+        crate::virtual_grid::Flow::List(tree) => tree.splice_estimated(at, removed, inserted),
         flow => flow.resize(count),
     }
     state.item_count = count;

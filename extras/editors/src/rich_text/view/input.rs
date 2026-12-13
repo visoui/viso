@@ -10,7 +10,7 @@ use viso_ui::{
     PointerPhase, Rect, ScrollBehavior, ScrollRequest, Vec2, field_key, primary_is_logo,
 };
 
-use super::draw::{hard_end, line_at, line_of, offset_at, x_at};
+use super::draw::{BlockView, Views, hard_end, line_at, line_of, offset_at, x_at};
 use super::{ClipboardFormat, Drag, Parts};
 use crate::rich_text::edit::{Motion, RichText};
 use crate::rich_text::model::{BlockKind, DocPos, DocSelection, Mark, MarkKind, word_at};
@@ -337,7 +337,7 @@ fn page_lines(parts: &Parts, ev: &EventCx<'_>) -> usize {
     let h = parts
         .nodes
         .get()
-        .and_then(|n| ev.rect_of(n.scroll))
+        .and_then(|n| ev.rect_of(n.list))
         .map_or(0.0, |r| r.h);
     ((h / line).floor() as usize).saturating_sub(1).max(1)
 }
@@ -348,7 +348,7 @@ fn line_edge(parts: &Parts, end: bool) -> Option<(DocPos, bool)> {
     let rt = parts.rt.borrow();
     let views = parts.views.borrow();
     let head = rt.selection().head;
-    let v = views.get(head.block)?;
+    let v = views.at(rt.document().blocks(), head.block)?;
     if v.shape_is_rule() {
         return Some((DocPos::new(head.block, 0), false));
     }
@@ -381,8 +381,9 @@ fn vertical(
     let rt = parts.rt.borrow();
     let views = parts.views.borrow();
     let doc = rt.document();
+    let blocks = doc.blocks();
     let head = rt.selection().head;
-    let v = views.get(head.block)?;
+    let v = views.at(blocks, head.block)?;
     let rect = ev.rect_of(v.text)?;
     let (mut k, x) = match v.lines() {
         Some(lines) => {
@@ -394,7 +395,13 @@ fn vertical(
         None => return None,
     };
     let goal = parts.goal_x.get().unwrap_or(x);
-    let count = |b: usize| views[b].lines().map_or(1, <[_]>::len);
+    // A block whose row is not mounted counts as a line.
+    let count = |b: usize| {
+        views
+            .at(blocks, b)
+            .and_then(|v| v.lines())
+            .map_or(1, <[_]>::len)
+    };
     let mut b = head.block;
     for _ in 0..steps {
         if dir < 0 {
@@ -408,14 +415,16 @@ fn vertical(
             }
         } else if k + 1 < count(b) {
             k += 1;
-        } else if b + 1 < views.len() {
+        } else if b + 1 < blocks.len() {
             b += 1;
             k = 0;
         } else {
             return Some((doc.end(), false, goal));
         }
     }
-    let t = &views[b];
+    let Some(t) = views.at(blocks, b) else {
+        return Some((DocPos::new(b, 0), false, goal));
+    };
     let Some(lines) = t.lines() else {
         return Some((DocPos::new(b, 0), false, goal));
     };
@@ -429,13 +438,15 @@ fn vertical(
 /// is between them, and whether it is at the end of a wrapped line.
 fn hit(parts: &Parts, ev: &EventCx<'_>, x: f32, y: f32) -> Option<(DocPos, bool)> {
     let views = parts.views.borrow();
-    if views.is_empty() {
+    let shown = shown(parts, &views, ev);
+    if shown.is_empty() {
         return None;
     }
-    let i = views
+    let k = shown
         .partition_point(|v| ev.rect_of(v.row).is_some_and(|r| r.y + r.h <= y))
-        .min(views.len() - 1);
-    let v = &views[i];
+        .min(shown.len() - 1);
+    let v = shown[k];
+    let i = v.at;
     let rect = ev.rect_of(v.text)?;
     let (lx, ly) = (x - rect.x, y - rect.y);
     match v.lines() {
@@ -454,12 +465,26 @@ fn hit(parts: &Parts, ev: &EventCx<'_>, x: f32, y: f32) -> Option<(DocPos, bool)
 /// The task whose check box is under window point `(x, y)`.
 fn check_box_at(parts: &Parts, ev: &EventCx<'_>, x: f32, y: f32) -> Option<usize> {
     let views = parts.views.borrow();
-    views.iter().position(|v| {
-        matches!(v.shown.kind, BlockKind::Task { .. })
-            && v.marker
-                .and_then(|m| ev.rect_of(m))
-                .is_some_and(|r| contains(r, x, y))
-    })
+    shown(parts, &views, ev)
+        .into_iter()
+        .find(|v| {
+            matches!(v.shown.kind, BlockKind::Task { .. })
+                && v.marker
+                    .and_then(|m| ev.rect_of(m))
+                    .is_some_and(|r| contains(r, x, y))
+        })
+        .map(|v| v.at)
+}
+
+/// The views of the rows the list shows, by block: not those it parked
+/// since the last draw.
+fn shown<'a>(parts: &Parts, views: &'a Views, ev: &EventCx<'_>) -> Vec<&'a BlockView> {
+    let Some(list) = parts.nodes.get().map(|n| n.list) else {
+        return Vec::new();
+    };
+    let mut out = views.ordered();
+    out.retain(|v| ev.is_within(v.row, list));
+    out
 }
 
 /// Whether window point `(x, y)` is in `r`.
@@ -577,7 +602,7 @@ pub(super) fn on_pointer(parts: &Rc<Parts>, ev: &mut EventCx<'_>) {
             }
             parts.upstream.set(wrapped);
             // Past the viewport's edge, scroll toward the pointer.
-            if let Some(rect) = ev.rect_of(nodes.scroll) {
+            if let Some(rect) = ev.rect_of(nodes.list) {
                 let line = parts.style.line_of(&BlockKind::Paragraph);
                 let dy = if p.y < rect.y {
                     -line
@@ -588,7 +613,7 @@ pub(super) fn on_pointer(parts: &Rc<Parts>, ev: &mut EventCx<'_>) {
                 };
                 if dy != 0.0 {
                     ev.scroll(
-                        nodes.scroll,
+                        nodes.list,
                         ScrollRequest::By(Vec2::new(0.0, dy)),
                         ScrollBehavior::Instant,
                     );

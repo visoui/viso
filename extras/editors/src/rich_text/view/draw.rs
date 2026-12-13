@@ -1,6 +1,9 @@
-//! Drawing the document: a row of nodes for each block, declared again only
-//! when its block changed, and the selection and the caret drawn over the
-//! lines each block's text was laid out with.
+//! Drawing the document: a keyed virtual list with a row of nodes for each
+//! block it mounts, declared again only when its block changed, and the
+//! selection and the caret drawn over the lines each block's text was laid
+//! out with. A block's row is keyed by its id and the shape it is built in,
+//! so an edit that shifts the blocks keeps every mounted row, and only the
+//! blocks in view hold nodes, lines and a copy of what they draw.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +18,8 @@ use viso_ui::{
 };
 
 use super::{Cover, Parts, RichTextStyle};
-use crate::rich_text::model::{Block, BlockId, BlockKind, DocPos, Mark};
+use crate::rich_text::model::{Block, BlockId, BlockKind, DocPos, DocSelection, Mark};
+use viso_ui::virtual_list::ItemKey;
 
 /// What a block's text ends with when it would end on no character of a
 /// line of its own: an empty block, or one ending in a line break, still
@@ -24,6 +28,7 @@ const END: &str = "\u{200B}";
 
 /// What stands beside a block's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Gutter {
     None,
     Bullet,
@@ -61,11 +66,56 @@ impl Shape {
     }
 }
 
+/// The key of block `i`'s row: its id, the shape its row is built in and
+/// whether it is the first or the last, which take the page's padding.
+pub(crate) fn key_of(blocks: &[Block], i: usize) -> ItemKey {
+    let Some(b) = blocks.get(i) else {
+        return ItemKey(u64::MAX - i as u64);
+    };
+    let s = Shape::of(&b.kind);
+    let bits = (u64::from(s.depth) << 8)
+        | ((s.gutter as u64) << 4)
+        | (u64::from(s.code) << 3)
+        | (u64::from(s.rule) << 2)
+        | (u64::from(i == 0) << 1)
+        | u64::from(i + 1 == blocks.len());
+    ItemKey((b.id().0 << 16) | bits)
+}
+
+/// The views of the blocks whose rows the list mounts, by block.
+#[derive(Debug, Default)]
+pub(crate) struct Views {
+    by_id: HashMap<BlockId, BlockView>,
+}
+
+impl Views {
+    /// Block `i`'s view, while its row is mounted.
+    pub fn at(&self, blocks: &[Block], i: usize) -> Option<&BlockView> {
+        let v = self.by_id.get(&blocks.get(i)?.id())?;
+        (v.at == i).then_some(v)
+    }
+
+    /// The views, by block.
+    pub fn ordered(&self) -> Vec<&BlockView> {
+        let mut out: Vec<&BlockView> = self.by_id.values().collect();
+        out.sort_unstable_by_key(|v| v.at);
+        out
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_id.len()
+    }
+}
+
 /// One block as drawn: its nodes and what they show.
 #[derive(Debug)]
 pub(crate) struct BlockView {
     pub id: BlockId,
-    /// The block's row: its gutter and its body.
+    /// The block it draws, as of the last draw.
+    pub at: usize,
+    /// Its row's key.
+    pub key: ItemKey,
+    /// The block's row: the room round it, its gutter and its body.
     pub row: NodeId,
     /// The bullet, the number or the check box.
     pub marker: Option<NodeId>,
@@ -313,148 +363,164 @@ fn gutter_width(st: &RichTextStyle) -> f32 {
     (st.font_size * 1.5).round()
 }
 
-/// Builds the row of block `block` under `page`, last.
-fn build_row(
-    st: &RichTextStyle,
-    s: &mut StructureCx<'_>,
-    page: NodeId,
-    block: &Block,
-) -> BlockView {
+/// Builds the row of block `i` of `blocks` into `cx`: the page's room
+/// round it, its gutter and its body.
+fn build_row(st: &RichTextStyle, cx: &mut BuildCx<'_>, blocks: &[Block], i: usize) -> BlockView {
+    let block = &blocks[i];
     let shape = Shape::of(&block.kind);
     let line = st.line_of(&block.kind);
     let gw = gutter_width(st);
     let mut marker = None;
     let mut text = None;
     let mut marks = None;
-    let row = {
-        let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, page);
-        let indent = f32::from(shape.depth) * st.indent;
-        let (padding, style) = if shape.code {
-            (
-                Inset {
-                    left: indent + 10.0,
-                    top: 8.0,
-                    right: 10.0,
-                    bottom: 8.0,
-                },
-                BoxStyle::solid(st.code_background).with_radius(4.0),
-            )
+    let room = Inset {
+        left: st.padding,
+        top: if i == 0 { st.padding } else { 0.0 },
+        right: st.padding,
+        bottom: if i + 1 == blocks.len() {
+            st.padding
         } else {
-            (
-                Inset {
-                    left: indent,
-                    top: if matches!(block.kind, BlockKind::Heading(_)) {
-                        st.block_gap
-                    } else {
-                        0.0
-                    },
-                    right: 0.0,
-                    bottom: 0.0,
-                },
-                BoxStyle::NONE,
-            )
-        };
-        cx.flex(
+            st.block_gap
+        },
+    };
+    let row = cx
+        .flex(
             FlexStyle {
-                axis: Axis::Row,
-                gap: match shape.gutter {
-                    Gutter::None => 0.0,
-                    Gutter::Bar => 12.0,
-                    _ => 6.0,
-                },
-                padding,
-                align: if shape.gutter == Gutter::Bar {
-                    Align::Stretch
-                } else {
-                    Align::Start
-                },
+                axis: Axis::Column,
+                padding: room,
                 size: Sizing {
                     width: Length::fill(),
                     height: Length::Fit,
                 },
-                style,
                 ..FlexStyle::default()
             },
             |cx| {
-                match shape.gutter {
-                    Gutter::None => {}
-                    Gutter::Bar => {
-                        cx.leaf(LeafStyle {
-                            size: Sizing {
-                                width: Length::Fixed(3.0),
-                                height: Length::Fit,
+                let indent = f32::from(shape.depth) * st.indent;
+                let (padding, style) = if shape.code {
+                    (
+                        Inset {
+                            left: indent + 10.0,
+                            top: 8.0,
+                            right: 10.0,
+                            bottom: 8.0,
+                        },
+                        BoxStyle::solid(st.code_background).with_radius(4.0),
+                    )
+                } else {
+                    (
+                        Inset {
+                            left: indent,
+                            top: if matches!(block.kind, BlockKind::Heading(_)) {
+                                st.block_gap
+                            } else {
+                                0.0
                             },
-                            style: BoxStyle::solid(st.muted).with_radius(1.5),
-                        });
-                    }
-                    _ => {
-                        let m = cx.leaf(LeafStyle {
-                            size: Sizing::fixed(gw, line),
-                            style: BoxStyle::NONE,
-                        });
-                        marker = Some(m.id());
-                    }
-                }
-                let body = cx.stack(
-                    StackStyle {
-                        align: if shape.rule {
-                            Alignment2D::Start
+                            right: 0.0,
+                            bottom: 0.0,
+                        },
+                        BoxStyle::NONE,
+                    )
+                };
+                cx.flex(
+                    FlexStyle {
+                        axis: Axis::Row,
+                        gap: match shape.gutter {
+                            Gutter::None => 0.0,
+                            Gutter::Bar => 12.0,
+                            _ => 6.0,
+                        },
+                        padding,
+                        align: if shape.gutter == Gutter::Bar {
+                            Align::Stretch
                         } else {
-                            Alignment2D::TopStart
+                            Align::Start
                         },
                         size: Sizing {
                             width: Length::fill(),
-                            height: if shape.rule {
-                                Length::Fixed(line)
-                            } else {
-                                Length::Fit
-                            },
+                            height: Length::Fit,
                         },
-                        ..StackStyle::default()
+                        style,
+                        ..FlexStyle::default()
                     },
                     |cx| {
-                        if shape.rule {
-                            cx.leaf(LeafStyle {
-                                size: Sizing {
-                                    width: Length::fill(),
-                                    height: Length::Fixed(1.0),
-                                },
-                                style: BoxStyle::solid(st.muted),
-                            });
-                        } else {
-                            let t = cx.leaf(LeafStyle {
-                                size: Sizing {
-                                    width: Length::fill(),
-                                    height: Length::Fit,
-                                },
-                                style: BoxStyle::NONE,
-                            });
-                            text = Some(t.id());
+                        match shape.gutter {
+                            Gutter::None => {}
+                            Gutter::Bar => {
+                                cx.leaf(LeafStyle {
+                                    size: Sizing {
+                                        width: Length::Fixed(3.0),
+                                        height: Length::Fit,
+                                    },
+                                    style: BoxStyle::solid(st.muted).with_radius(1.5),
+                                });
+                            }
+                            _ => {
+                                let m = cx.leaf(LeafStyle {
+                                    size: Sizing::fixed(gw, line),
+                                    style: BoxStyle::NONE,
+                                });
+                                marker = Some(m.id());
+                            }
                         }
-                        let m = cx.leaf(LeafStyle {
-                            size: Sizing::fill(),
-                            style: BoxStyle::NONE,
-                        });
-                        marks = Some(m.id());
+                        let body = cx.stack(
+                            StackStyle {
+                                align: if shape.rule {
+                                    Alignment2D::Start
+                                } else {
+                                    Alignment2D::TopStart
+                                },
+                                size: Sizing {
+                                    width: Length::fill(),
+                                    height: if shape.rule {
+                                        Length::Fixed(line)
+                                    } else {
+                                        Length::Fit
+                                    },
+                                },
+                                ..StackStyle::default()
+                            },
+                            |cx| {
+                                if shape.rule {
+                                    cx.leaf(LeafStyle {
+                                        size: Sizing {
+                                            width: Length::fill(),
+                                            height: Length::Fixed(1.0),
+                                        },
+                                        style: BoxStyle::solid(st.muted),
+                                    });
+                                } else {
+                                    let t = cx.leaf(LeafStyle {
+                                        size: Sizing {
+                                            width: Length::fill(),
+                                            height: Length::Fit,
+                                        },
+                                        style: BoxStyle::NONE,
+                                    });
+                                    text = Some(t.id());
+                                }
+                                let m = cx.leaf(LeafStyle {
+                                    size: Sizing::fill(),
+                                    style: BoxStyle::NONE,
+                                });
+                                marks = Some(m.id());
+                            },
+                        );
+                        if shape.rule {
+                            text = Some(body.id());
+                        }
                     },
                 );
-                if shape.rule {
-                    text = Some(body.id());
-                }
             },
         )
-        .id()
-    };
-    let text = text.expect("built");
-    if !shape.rule {
-        s.store.keep_text_lines(text);
-    }
+        .id();
     BlockView {
         id: block.id(),
+        at: i,
+        key: key_of(blocks, i),
         row,
         marker,
         marks: marks.expect("built"),
-        text,
+        text: text.expect("built"),
         shape,
         shown: block.clone(),
         drawn: String::new(),
@@ -566,80 +632,151 @@ fn declare(
     view.number = number;
 }
 
-/// Replaces the rows `cover` says changed with rows for the blocks there
-/// now, reusing the rows of blocks still there; how many it gave text to.
-fn apply(
-    parts: &Parts,
-    s: &mut StructureCx<'_>,
-    views: &mut Vec<BlockView>,
-    blocks: &[Block],
-    numbers: &[u32],
-    cover: Cover,
-    pre: &dyn Fn(usize) -> Option<(usize, String)>,
-) -> usize {
-    let st = &parts.style;
-    let Some(page) = parts.nodes.get().map(|n| n.page) else {
-        return 0;
+/// The composition block `i` draws: the input method's text at the
+/// selection's start, in the block it starts in.
+fn composition(rt: &crate::rich_text::RichText, i: usize) -> Option<(usize, String)> {
+    let (sp, _) = rt.selection().ordered();
+    rt.preedit()
+        .filter(|_| i == sp.block)
+        .map(|(t, _)| (sp.offset, t.to_owned()))
+}
+
+/// Builds block `i`'s row into `cx`, as the list mounts it, and keeps its
+/// view.
+pub(crate) fn mount(parts: &Parts, i: usize, cx: &mut BuildCx<'_>) {
+    let Ok(rt) = parts.rt.try_borrow() else {
+        return;
     };
-    let old_len = views.len();
-    let start = cover.start.min(old_len).min(blocks.len());
-    let keep = cover.keep.min(old_len - start).min(blocks.len() - start);
-    let (old_end, new_end) = (old_len - keep, blocks.len() - keep);
-    let mut gone: HashMap<BlockId, (usize, BlockView)> = views
-        .drain(start..old_end)
-        .enumerate()
-        .map(|(i, v)| (v.id, (i, v)))
-        .collect();
-    let next = views.get(start).map(|v| v.row);
-    let mut fresh = Vec::with_capacity(new_end - start);
-    let mut count = 0;
-    let mut relink = false;
-    let mut last_place = None;
-    let mut scratch = Vec::new();
-    for (i, block) in blocks.iter().enumerate().take(new_end).skip(start) {
-        let p = pre(i);
-        let shape = Shape::of(&block.kind);
-        let reused = match gone.remove(&block.id()) {
-            Some((place, v)) if v.shape == shape => {
-                relink |= last_place.is_some_and(|l| place < l);
-                last_place = Some(place);
-                Some(v)
-            }
-            Some((_, v)) => {
-                s.store.free_tree(v.row, s.effects, &mut scratch);
-                None
-            }
-            None => None,
-        };
-        let view = match reused {
-            Some(mut v) => {
-                if v.shown != *block || v.number != numbers[i] || v.preedit != p {
-                    declare(st, s.store, &mut v, block, numbers[i], p);
-                    count += 1;
-                }
-                v
-            }
-            None => {
-                relink = true;
-                let mut v = build_row(st, s, page, block);
-                declare(st, s.store, &mut v, block, numbers[i], p);
-                count += 1;
-                v
-            }
-        };
-        fresh.push(view);
+    let doc = rt.document();
+    let blocks = doc.blocks();
+    if i >= blocks.len() {
+        return;
     }
-    for (_, (_, v)) in gone {
-        s.store.free_tree(v.row, s.effects, &mut scratch);
+    let st = &parts.style;
+    let number = parts.number_of(doc, i);
+    let mut v = build_row(st, cx, blocks, i);
+    let list = parts.nodes.get().map(|n| n.list);
+    let mut views = parts.views.borrow_mut();
+    cx.structure(|s| {
+        if !v.shape.rule {
+            s.store.keep_text_lines(v.text);
+        }
+        declare(st, s.store, &mut v, &blocks[i], number, composition(&rt, i));
+        // Rows the list parked since are dropped now and then, so a long
+        // scroll with nothing else to draw keeps no more than it shows.
+        if views.len() >= parts.prune_at.get()
+            && let Some(list) = list
+        {
+            views.by_id.retain(|_, v| s.store.within(v.row, list));
+            parts.prune_at.set((views.len() * 2).max(PRUNE_AT));
+        }
+    });
+    views.by_id.insert(v.id, v);
+    parts.relaid.set(parts.relaid.get() + 1);
+}
+
+/// How many views are kept before the rows parked are looked for.
+pub(crate) const PRUNE_AT: usize = 256;
+
+/// Tells the list the blocks `cover` says changed, and moves the views of
+/// the blocks after them with them; the views of blocks gone are dropped.
+fn tell_list(
+    s: &mut StructureCx<'_>,
+    list: NodeId,
+    views: &mut Views,
+    blocks: &[Block],
+    cover: Cover,
+) {
+    let old_len = s.lists.get(list).map_or(0, |l| l.item_count());
+    let len = blocks.len();
+    let start = cover.start.min(old_len).min(len);
+    let keep = cover.keep.min(old_len - start).min(len - start);
+    let (old_end, new_end) = (old_len - keep, len - keep);
+    if old_end == new_end {
+        // As many blocks as there were: each keeps its extent, a block
+        // changed in view is measured again as it is laid out again.
+        if let Some(l) = s.lists.get_mut(list) {
+            l.mark_data_dirty();
+        }
+    } else {
+        viso_ui::virtual_list::splice_estimated(
+            s.lists,
+            list,
+            start,
+            old_end - start,
+            new_end - start,
+        );
     }
-    if relink {
-        for v in &fresh {
-            s.store.arena_detach(v.row);
-            s.store.arena_insert_before(page, v.row, next);
+    let mut lost = false;
+    for v in views.by_id.values_mut() {
+        if v.at >= old_end {
+            v.at = v.at - old_end + new_end;
+        } else if v.at >= start {
+            v.at = usize::MAX;
+            lost = true;
         }
     }
-    views.splice(start..start, fresh);
-    count
+    if lost {
+        for (i, b) in blocks.iter().enumerate().take(new_end).skip(start) {
+            if let Some(v) = views.by_id.get_mut(&b.id()) {
+                v.at = i;
+            }
+        }
+        views.by_id.retain(|_, v| v.at != usize::MAX);
+    }
+}
+
+/// Drops the views of rows the list no longer mounts, and of blocks whose
+/// row is to be built again: their key changed.
+fn prune(parts: &Parts, s: &StructureCx<'_>, list: NodeId, views: &mut Views, blocks: &[Block]) {
+    let Some(l) = s.lists.get(list) else {
+        return;
+    };
+    let mut keys = parts.keys.borrow_mut();
+    keys.clear();
+    keys.extend(l.mounted_keys().map(|(k, _)| k.0));
+    keys.sort_unstable();
+    views.by_id.retain(|_, v| {
+        v.at < blocks.len() && key_of(blocks, v.at) == v.key && keys.binary_search(&v.key.0).is_ok()
+    });
+}
+
+/// How many characters `sel` holds in `blocks`, a line break between
+/// blocks one.
+fn selected_chars(blocks: &[Block], sel: DocSelection) -> usize {
+    let (s, e) = sel.ordered();
+    (s.block..=e.block)
+        .map(|i| {
+            let text = blocks[i].text();
+            let from = if i == s.block { s.offset } else { 0 };
+            let to = if i == e.block { e.offset } else { text.len() };
+            text.get(from.min(to)..to).map_or(0, |t| t.chars().count()) + usize::from(i > s.block)
+        })
+        .sum()
+}
+
+/// The blocks a document past this many tells assistive technology of
+/// round the caret, in place of all its text.
+const SAID_BLOCKS: usize = 2000;
+
+/// What assistive technology reads as the editor's value: the document's
+/// text, or past [`SAID_BLOCKS`] blocks those round the caret.
+fn said_text(blocks: &[Block], head: usize) -> String {
+    let range = if blocks.len() <= SAID_BLOCKS {
+        0..blocks.len()
+    } else {
+        let from = head.saturating_sub(SAID_BLOCKS / 2);
+        let to = (from + SAID_BLOCKS).min(blocks.len());
+        to.saturating_sub(SAID_BLOCKS)..to
+    };
+    let mut out = String::new();
+    for (k, b) in blocks[range].iter().enumerate() {
+        if k > 0 {
+            out.push('\n');
+        }
+        out.push_str(b.text());
+    }
+    out
 }
 
 /// The quads of the selection and the caret over `view`'s lines; `None`
@@ -746,8 +883,9 @@ pub(crate) fn caret_box(view: &BlockView, offset: usize, upstream: bool, line_h:
     Rect::new(x_at(line, c), line.top, 1.0, line.bottom - line.top)
 }
 
-/// Draws the editor again: the rows of the blocks that changed, the
-/// numbers that changed, the selection, the caret, what an input method and
+/// Draws the editor again: tells the list the blocks that changed, gives
+/// the mounted rows of those that changed or were renumbered what they draw
+/// now, and draws the selection, the caret, what an input method and
 /// assistive technology are told, and the caret scrolled into view.
 pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
     let Some(nodes) = parts.nodes.get() else {
@@ -757,55 +895,41 @@ pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
     let rt = parts.rt.borrow();
     let doc = rt.document();
     let blocks = doc.blocks();
-    let numbers = crate::markdown::list_numbers(blocks);
     let sel = rt.selection();
     let (sp, ep) = sel.ordered();
     let head = sel.head;
-    let composing = rt.preedit().map(|(t, _)| t.to_owned());
-    let pre = |i: usize| -> Option<(usize, String)> {
-        composing
-            .as_ref()
-            .filter(|_| i == sp.block)
-            .map(|t| (sp.offset, t.clone()))
-    };
     let mut views = parts.views.borrow_mut();
     let mut relaid = None;
     if let Some(cover) = parts.cover.take() {
-        relaid = Some(apply(parts, s, &mut views, blocks, &numbers, cover, &pre));
+        tell_list(s, nodes.list, &mut views, blocks, cover);
+        viso_ui::virtual_list::set_item_count(s.lists, nodes.list, blocks.len());
+        relaid = Some(0);
     }
-    // Numbers that changed outside the edit, and a composition begun,
-    // changed or ended.
-    let mut count = relaid.unwrap_or(0);
-    for (i, v) in views.iter_mut().enumerate() {
-        let composed = v.preedit.is_some() || (composing.is_some() && i == sp.block);
-        if v.number != numbers[i] || composed {
-            let p = pre(i);
-            if v.number != numbers[i] || v.preedit != p {
-                declare(st, s.store, v, &blocks[i], numbers[i], p);
-                count += 1;
-                relaid.get_or_insert(0);
-            }
+    prune(parts, s, nodes.list, &mut views, blocks);
+    // The rows of blocks that changed, were renumbered, or began, changed
+    // or ended a composition.
+    for v in views.by_id.values_mut() {
+        let i = v.at;
+        let number = parts.number_of(doc, i);
+        let composing = v.preedit.is_some() || (rt.preedit().is_some() && i == sp.block);
+        if v.shown == blocks[i] && v.number == number && !composing {
+            continue;
+        }
+        let p = composition(&rt, i);
+        if v.shown != blocks[i] || v.number != number || v.preedit != p {
+            declare(st, s.store, v, &blocks[i], number, p);
+            *relaid.get_or_insert(0) += 1;
         }
     }
-    if relaid.is_some() {
+    if let Some(count) = relaid {
         parts.relaid.set(count);
     }
     // The lines laid out since the last draw.
     let due = std::mem::take(&mut *parts.lines_due.borrow_mut());
     if !due.is_empty() {
-        let at: HashMap<NodeId, usize> = if due.len() > 4 {
-            views.iter().enumerate().map(|(i, v)| (v.text, i)).collect()
-        } else {
-            HashMap::new()
-        };
-        for id in due {
-            let i = if at.is_empty() {
-                views.iter().position(|v| v.text == id)
-            } else {
-                at.get(&id).copied()
-            };
-            if let Some(i) = i {
-                views[i].lines = s.store.text_lines(id).cloned();
+        for v in views.by_id.values_mut() {
+            if due.contains(&v.text) {
+                v.lines = s.store.text_lines(v.text).cloned();
             }
         }
     }
@@ -813,7 +937,8 @@ pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
     let caret = parts.focused.get() && parts.blink_on.get() && sel.is_caret();
     let upstream = parts.upstream.get();
     let mut pending = false;
-    for (i, v) in views.iter_mut().enumerate() {
+    for v in views.by_id.values_mut() {
+        let i = v.at;
         let wanted = (sp.block <= i && i <= ep.block) || i == head.block;
         if !wanted && !v.marked {
             continue;
@@ -842,7 +967,7 @@ pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
     let line_h = blocks
         .get(head.block)
         .map_or(st.font_size, |b| st.line_of(&b.kind));
-    let caret_at = views.get(head.block).map(|v| {
+    let caret_at = views.at(blocks, head.block).map(|v| {
         let b = caret_box(v, head.offset, upstream, line_h);
         let w = s.store.world(v.text);
         Rect::new(b.x + w.x - root.x, b.y + w.y - root.y, b.w, b.h)
@@ -864,44 +989,53 @@ pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
             let col = text[..head.offset.min(text.len())].chars().count();
             format!("Block {}, character {}", head.block + 1, col + 1)
         } else {
-            let n: usize = rt.selected_text().chars().count();
-            format!("{n} characters selected")
+            format!("{} characters selected", selected_chars(blocks, sel))
         };
         s.store.set_semantics(
             nodes.root,
             Semantics::role(Role::TextField)
                 .with_label(parts.label.clone())
-                .with_value(doc.plain_text())
+                .with_value(said_text(blocks, head.block))
                 .with_hint(hint),
         );
     }
-    // The caret into view, once its line is laid out.
-    if parts.reveal.get()
-        && !pending
-        && let Some(v) = views.get(head.block)
-        && (v.shape.rule || v.lines().is_some())
-    {
-        let b = caret_box(v, head.offset, upstream, line_h);
-        let text = s.store.world(v.text);
-        let page = s.store.world(nodes.page);
-        let view = s.store.world(nodes.scroll);
-        if text.h > 0.0 && view.h > 0.0 {
-            parts.reveal.set(false);
-            let top = text.y - page.y + b.y;
-            let bottom = top + b.h;
-            let offset = s.store.scroll(nodes.scroll).y;
-            let margin = st.padding;
-            let to = if top < offset + margin {
-                Some((top - margin).max(0.0))
-            } else if bottom > offset + view.h - margin {
-                Some(bottom - view.h + margin)
-            } else {
-                None
-            };
-            if let Some(y) = to {
-                s.store
-                    .request_scroll(nodes.scroll, ScrollRequest::To(Vec2::new(0.0, y)));
+    // The caret into view: its block's row first, then its line once that
+    // is laid out.
+    if parts.reveal.get() && !pending {
+        match views.at(blocks, head.block) {
+            None => {
+                if let Some(l) = s.lists.get_mut(nodes.list) {
+                    l.show_index(head.block);
+                }
             }
+            Some(v) if v.shape.rule || v.lines().is_some() => {
+                let b = caret_box(v, head.offset, upstream, line_h);
+                let text = s.store.world(v.text);
+                let canvas = s.lists.get(nodes.list).map(|l| s.store.world(l.canvas()));
+                let view = s.store.world(nodes.list);
+                if let Some(page) = canvas
+                    && text.h > 0.0
+                    && view.h > 0.0
+                {
+                    parts.reveal.set(false);
+                    let top = text.y - page.y + b.y;
+                    let bottom = top + b.h;
+                    let offset = s.store.scroll(nodes.list).y;
+                    let margin = st.padding;
+                    let to = if top < offset + margin {
+                        Some((top - margin).max(0.0))
+                    } else if bottom > offset + view.h - margin {
+                        Some(bottom - view.h + margin)
+                    } else {
+                        None
+                    };
+                    if let Some(y) = to {
+                        s.store
+                            .request_scroll(nodes.list, ScrollRequest::To(Vec2::new(0.0, y)));
+                    }
+                }
+            }
+            Some(_) => {}
         }
     }
 }

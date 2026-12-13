@@ -32,9 +32,10 @@ pub fn parse(src: &str) -> Vec<Block> {
 
 /// `blocks` written as Markdown.
 pub fn to_markdown(blocks: &[Block]) -> String {
+    let numbers = list_numbers(blocks);
     let mut out = String::new();
-    for i in 0..blocks.len() {
-        write_entry(blocks, i, &mut out);
+    for (i, &number) in numbers.iter().enumerate() {
+        write_entry(blocks, i, number, &mut out);
     }
     out
 }
@@ -61,31 +62,50 @@ pub fn list_number(blocks: &[Block], i: usize) -> Option<u32> {
 
 /// The number each block shows: a numbered list item's, `0` for the rest.
 pub fn list_numbers(blocks: &[Block]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(blocks.len());
+    list_numbers_into(blocks, &mut out);
+    out
+}
+
+/// [`list_numbers`] into `out`, cleared first, so a caller numbering again
+/// keeps its buffer.
+pub fn list_numbers_into(blocks: &[Block], out: &mut Vec<u32>) {
+    out.clear();
     let mut next: [Option<u32>; BlockKind::MAX_DEPTH as usize + 1] = Default::default();
-    blocks
-        .iter()
-        .map(|b| {
-            let Some(depth) = b.kind.depth() else {
-                next = Default::default();
-                return 0;
-            };
-            let d = depth as usize;
-            for n in &mut next[d + 1..] {
-                *n = None;
+    out.extend(blocks.iter().map(|b| {
+        let Some(depth) = b.kind.depth() else {
+            next = Default::default();
+            return 0;
+        };
+        let d = depth as usize;
+        for n in &mut next[d + 1..] {
+            *n = None;
+        }
+        match b.kind {
+            BlockKind::Ordered { start, .. } => {
+                let n = next[d].unwrap_or(start);
+                next[d] = Some(n.saturating_add(1));
+                n
             }
-            match b.kind {
-                BlockKind::Ordered { start, .. } => {
-                    let n = next[d].unwrap_or(start);
-                    next[d] = Some(n.saturating_add(1));
-                    n
-                }
-                _ => {
-                    next[d] = None;
-                    0
-                }
+            _ => {
+                next[d] = None;
+                0
             }
-        })
-        .collect()
+        }
+    }));
+}
+
+/// The numbers blocks `range` show, numbered from the start of the list
+/// they stand in: one pass over the list, not one per item.
+fn numbers_over(blocks: &[Block], range: Range<usize>) -> Vec<u32> {
+    let mut lo = range.start.min(blocks.len());
+    while lo > 0 && blocks[lo - 1].kind.is_list() {
+        lo -= 1;
+    }
+    let end = range.end.min(blocks.len());
+    let mut out = list_numbers(&blocks[lo..end]);
+    out.drain(..range.start.min(end) - lo);
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -93,9 +113,10 @@ pub fn list_numbers(blocks: &[Block]) -> Vec<u32> {
 // ---------------------------------------------------------------------------
 
 /// Appends block `i` of `blocks` and what separates it from the next.
-fn write_entry(blocks: &[Block], i: usize, out: &mut String) {
+/// `number` is the number it shows, `0` unless it is a numbered item.
+fn write_entry(blocks: &[Block], i: usize, number: u32, out: &mut String) {
     let b = &blocks[i];
-    let number = list_number(blocks, i);
+    let number = matches!(b.kind, BlockKind::Ordered { .. }).then_some(number);
     write_block(b, number, out);
     out.push('\n');
     match blocks.get(i + 1) {
@@ -105,10 +126,11 @@ fn write_entry(blocks: &[Block], i: usize, out: &mut String) {
     }
 }
 
-/// The text block `i` is written as, with what follows it.
-fn entry(blocks: &[Block], i: usize) -> String {
+/// The text block `i`, showing `number`, is written as, with what follows
+/// it.
+fn entry(blocks: &[Block], i: usize, number: u32) -> String {
     let mut out = String::new();
-    write_entry(blocks, i, &mut out);
+    write_entry(blocks, i, number, &mut out);
     out
 }
 
@@ -1099,8 +1121,11 @@ impl MarkdownSource {
 
     /// The source `blocks` are written as.
     pub fn from_blocks(blocks: &[Block]) -> MarkdownSource {
+        let numbers = list_numbers(blocks);
         MarkdownSource {
-            entries: (0..blocks.len()).map(|i| entry(blocks, i)).collect(),
+            entries: (0..blocks.len())
+                .map(|i| entry(blocks, i, numbers[i]))
+                .collect(),
             kinds: blocks.iter().map(|b| b.kind.clone()).collect(),
             reparsed: 0,
         }
@@ -1227,23 +1252,33 @@ impl MarkdownSource {
         let at = at.min(self.entries.len());
         let removed = removed.min(self.entries.len() - at);
         let end = (at + inserted).min(blocks.len());
-        let fresh: Vec<String> = (at..end).map(|i| entry(blocks, i)).collect();
         let kinds: Vec<BlockKind> = blocks[at..end].iter().map(|b| b.kind.clone()).collect();
         // An edit within blocks that keeps what kind each is leaves their
         // neighbours as they were written.
         let same = removed == kinds.len() && self.kinds[at..at + removed] == kinds[..];
+        // The list items after them, whose numbers may change, up to the
+        // first block past the list.
+        let mut tail = end;
+        if !same {
+            let room = self.entries.len() - removed + kinds.len();
+            while tail < blocks.len() && tail < room && blocks[tail].kind.is_list() {
+                tail += 1;
+            }
+        }
+        let from = if same { at } else { at.saturating_sub(1) };
+        let numbers = numbers_over(blocks, from..tail);
+        let number = |i: usize| numbers[i - from];
+        let fresh: Vec<String> = (at..end).map(|i| entry(blocks, i, number(i))).collect();
         self.entries.splice(at..at + removed, fresh);
         self.kinds.splice(at..at + removed, kinds);
         if same {
             return;
         }
         if at > 0 && at - 1 < blocks.len() {
-            self.entries[at - 1] = entry(blocks, at - 1);
+            self.entries[at - 1] = entry(blocks, at - 1, number(at - 1));
         }
-        let mut k = end;
-        while k < blocks.len() && k < self.entries.len() && blocks[k].kind.is_list() {
-            self.entries[k] = entry(blocks, k);
-            k += 1;
+        for (k, e) in self.entries.iter_mut().enumerate().take(tail).skip(end) {
+            *e = entry(blocks, k, number(k));
         }
     }
 

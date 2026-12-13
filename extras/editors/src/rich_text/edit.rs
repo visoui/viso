@@ -11,6 +11,7 @@
 //! done, or a word ends with a space; deleting a character at a time the
 //! same.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use viso_ui::Rgba;
@@ -59,21 +60,60 @@ struct Step {
     open: bool,
 }
 
+impl Step {
+    /// About how many bytes the blocks it keeps hold.
+    fn bytes(&self) -> usize {
+        self.before
+            .iter()
+            .map(|b| {
+                std::mem::size_of::<Block>()
+                    + b.text.capacity()
+                    + b.marks.capacity() * std::mem::size_of::<crate::rich_text::MarkSpan>()
+            })
+            .sum()
+    }
+}
+
 /// The steps undo and redo walk.
 #[derive(Debug, Clone, Default)]
 struct History {
-    undo: Vec<Step>,
+    undo: VecDeque<Step>,
     redo: Vec<Step>,
+    /// What the undo steps' blocks hold, in bytes.
+    bytes: usize,
 }
 
 impl History {
     /// The most steps kept.
     const LIMIT: usize = 500;
+    /// The most bytes the undo steps keep: past it the oldest go, the last
+    /// always stays.
+    const BUDGET: usize = 64 << 20;
+
+    /// Keeps `step` as the last to undo, letting the oldest go past the
+    /// limits.
+    fn push_undo(&mut self, step: Step) {
+        self.bytes += step.bytes();
+        self.undo.push_back(step);
+        while self.undo.len() > 1
+            && (self.undo.len() > Self::LIMIT || self.bytes > Self::BUDGET)
+            && let Some(old) = self.undo.pop_front()
+        {
+            self.bytes -= old.bytes();
+        }
+    }
+
+    /// Takes the last step to undo.
+    fn pop_undo(&mut self) -> Option<Step> {
+        let step = self.undo.pop_back()?;
+        self.bytes -= step.bytes();
+        Some(step)
+    }
 
     /// Whether a step of `kind` replacing `range`, from `sel`, joins the
     /// last one.
     fn joins(&self, kind: StepKind, range: &Range<usize>, sel: DocSelection) -> bool {
-        let Some(last) = self.undo.last() else {
+        let Some(last) = self.undo.back() else {
             return false;
         };
         kind != StepKind::Other
@@ -86,7 +126,7 @@ impl History {
     }
 
     fn close(&mut self) {
-        if let Some(last) = self.undo.last_mut() {
+        if let Some(last) = self.undo.back_mut() {
             last.open = false;
         }
     }
@@ -253,12 +293,12 @@ impl RichText {
         self.history.redo.clear();
         match before {
             None => {
-                let last = self.history.undo.last_mut().expect("joined a step");
+                let last = self.history.undo.back_mut().expect("joined a step");
                 last.sel_after = self.sel;
             }
             Some(before) => {
                 self.history.close();
-                self.history.undo.push(Step {
+                self.history.push_undo(Step {
                     at: range.start,
                     before,
                     after,
@@ -267,9 +307,6 @@ impl RichText {
                     kind,
                     open: kind != StepKind::Other,
                 });
-                if self.history.undo.len() > History::LIMIT {
-                    self.history.undo.remove(0);
-                }
             }
         }
     }
@@ -282,7 +319,7 @@ impl RichText {
 
     /// Takes back the last step; whether there was one.
     pub fn undo(&mut self) -> bool {
-        let Some(step) = self.history.undo.pop() else {
+        let Some(step) = self.history.pop_undo() else {
             return false;
         };
         let now = self.doc.take(step.at..step.at + step.after);
@@ -313,7 +350,7 @@ impl RichText {
         let now = self.doc.take(step.at..step.at + step.after);
         let after = step.before.len();
         self.doc.put(step.at, step.before);
-        self.history.undo.push(Step {
+        self.history.push_undo(Step {
             at: step.at,
             before: now,
             after,

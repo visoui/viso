@@ -11,7 +11,10 @@ use std::cell::{Cell, RefCell};
 
 use common::*;
 use viso::__test_support::{DrivenApp, drive_scripted};
-use viso::platform::{KeyCode as Key, Modifiers as RawModifiers, RawEvent, RawImePreedit, RawText};
+use viso::platform::{
+    KeyCode as Key, Modifiers as RawModifiers, RawEvent, RawImePreedit, RawScroll, RawText,
+    ScrollPhase,
+};
 use viso::prelude::*;
 use viso::ui::{BoxStyle, FlexStyle, LeafStyle, NodeId, PointerButtons, Sizing};
 use viso_editors::rich_text::{
@@ -154,7 +157,9 @@ fn primary() -> RawModifiers {
 
 /// The text node of block `i`.
 fn text_node(app: &DrivenApp<App>, i: usize) -> NodeId {
-    handle().nodes(app.states()).expect("built").1[i]
+    handle()
+        .text_node(app.states(), i)
+        .expect("the block's row is mounted")
 }
 
 fn settle(app: &mut DrivenApp<App>, steps: &[Vec<RawEvent>]) {
@@ -273,7 +278,7 @@ fn an_input_method_composes_in_place_and_commits() {
 #[test]
 fn the_editor_reads_as_a_text_field_holding_the_document() {
     let mut app = run(None, &[]);
-    let (root, _) = handle().nodes(app.states()).expect("built");
+    let root = handle().root(app.states()).expect("built");
     let tree = semantics(app.store(), root);
     let first = tree.lines().next().expect("a node");
     assert!(
@@ -302,7 +307,7 @@ fn the_markdown_editor_reads_its_source_again_a_block_at_a_time() {
     let mut app = run(Some(&src), &[]);
     let h = handle();
     assert_eq!(h.markdown(app.states()), src);
-    let edited = src.replace("Paragraph 30 ", "Paragraph 30 **new** ");
+    let edited = src.replace("Paragraph 3 ", "Paragraph 3 **new** ");
     let to = edited.clone();
     ACTION.with(|a| {
         *a.borrow_mut() = Some(Box::new(move |ev, h| h.set_markdown(ev, &to)));
@@ -317,12 +322,15 @@ fn the_markdown_editor_reads_its_source_again_a_block_at_a_time() {
     assert_eq!(h.markdown(app.states()), edited);
     let block = h
         .with(app.states(), |rt| {
-            let b = rt.document().block(31);
+            let b = rt.document().block(4);
             (b.text().to_owned(), b.marks().to_vec())
         })
         .expect("built");
-    assert_eq!(block.0, "Paragraph 30 new with some text.");
-    assert!(block.1.contains(&MarkSpan::new(13..16, Mark::Bold)));
+    assert_eq!(block.0, "Paragraph 3 new with some text.");
+    assert!(block.1.contains(&MarkSpan::new(12..15, Mark::Bold)));
+    // Only the blocks in view hold rows.
+    let mounted = h.mounted(app.states());
+    assert!(mounted > 10 && mounted < 61, "{mounted}");
     // Typing into it writes back only the block typed in.
     let text = text_node(&app, 2);
     let r = app.store().world(text);
@@ -340,4 +348,77 @@ fn the_markdown_editor_reads_its_source_again_a_block_at_a_time() {
         md.contains("\n\n# XParagraph 1 with *some* text.\n\n"),
         "{md}"
     );
+}
+
+fn wheel(dy: f32) -> Vec<RawEvent> {
+    vec![
+        RawEvent::Scroll(RawScroll {
+            window: WIN,
+            x: 300.0,
+            y: 300.0,
+            delta_x: 0.0,
+            delta_y: f64::from(dy),
+            modifiers: RawModifiers::default(),
+            phase: ScrollPhase::None,
+        }),
+        redraw(),
+        redraw(),
+    ]
+}
+
+/// The first block whose text is mounted and lies between `top` and
+/// `bottom` in the window.
+fn block_between(app: &DrivenApp<App>, len: usize, top: f32, bottom: f32) -> Option<usize> {
+    (0..len).find(|&i| {
+        handle().text_node(app.states(), i).is_some_and(|t| {
+            let r = app.store().world(t);
+            r.y >= top && r.y + r.h <= bottom
+        })
+    })
+}
+
+#[test]
+fn a_long_document_holds_rows_for_what_it_shows_and_follows_the_caret() {
+    let len = 3000;
+    let mut src = String::new();
+    for i in 0..len {
+        src.push_str(&format!("Paragraph {i}.\n\n"));
+    }
+    let mut app = run(Some(&src), &[]);
+    let h = handle();
+    let mounted = h.mounted(app.states());
+    assert!(mounted > 10 && mounted < 61, "{mounted}");
+    // The caret to the document's end: its block is mounted and in view.
+    let first = text_node(&app, 0);
+    let r = app.store().world(first);
+    let press = within(app.store(), first, 1.0, r.h * 0.5);
+    let end = if viso::ui::primary_is_logo() {
+        key_with(Key::Down, primary())
+    } else {
+        key_with(Key::End, primary())
+    };
+    settle(&mut app, &[click(press), end]);
+    settle(&mut app, &[vec![redraw()], vec![redraw()]]);
+    let head = h.selection(app.states()).expect("built").head;
+    assert_eq!(head.block, len - 1);
+    let last = h
+        .text_node(app.states(), len - 1)
+        .expect("the caret's block is mounted");
+    let r = app.store().world(last);
+    assert!(r.y >= 0.0 && r.y + r.h <= 600.0, "in view: {r:?}");
+    settle(&mut app, &[typed("Z")]);
+    assert!(h.text(app.states()).ends_with("Paragraph 2999.Z"));
+    // Scrolled back up a long way, a press lands on the block under it.
+    for _ in 0..20 {
+        settle(&mut app, &[wheel(-2000.0)]);
+    }
+    let mounted = h.mounted(app.states());
+    assert!(mounted < 61, "{mounted}");
+    let i = block_between(&app, len, 100.0, 500.0).expect("a block in view");
+    assert!(i < len - 100, "scrolled up: {i}");
+    let t = text_node(&app, i);
+    let r = app.store().world(t);
+    let press = within(app.store(), t, 2.0, r.h * 0.5);
+    settle(&mut app, &[click(press)]);
+    assert_eq!(h.selection(app.states()).expect("built").head.block, i);
 }

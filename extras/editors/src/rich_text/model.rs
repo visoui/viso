@@ -604,9 +604,14 @@ impl Document {
     }
 
     /// Takes the blocks `range` out, for [`put`](Self::put) to replace.
+    /// Their places stay, empty, so a put of as many blocks moves none
+    /// after them.
     pub(crate) fn take(&mut self, range: Range<usize>) -> Vec<Block> {
         self.pending_take = range.len();
-        self.blocks.drain(range).collect()
+        self.blocks[range]
+            .iter_mut()
+            .map(|b| std::mem::replace(b, Block::paragraph("")))
+            .collect()
     }
 
     /// Puts `blocks` in at `at`, where [`take`](Self::take) took the last
@@ -623,7 +628,7 @@ impl Document {
             }
         }
         let mut inserted = blocks.len();
-        self.blocks.splice(at..at, blocks);
+        self.blocks.splice(at..at + removed, blocks);
         if self.blocks.is_empty() {
             let mut b = Block::paragraph("");
             b.id = BlockId(self.next_id);
