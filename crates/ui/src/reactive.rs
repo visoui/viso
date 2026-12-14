@@ -1217,7 +1217,13 @@ struct ProjectSlot {
     project: ProjectFn,
     generation: u32,
     occupied: bool,
+    /// The next slot of a projection on a node at the same node index,
+    /// [`NO_SLOT`] for none.
+    next: u32,
 }
+
+/// No projection slot.
+const NO_SLOT: u32 = u32::MAX;
 
 /// The store of semantic-state projections, keyed by generational [`ProjectId`].
 ///
@@ -1254,9 +1260,11 @@ pub struct SemanticProjector {
     /// capacity across projections and wakes — the last piece that makes a
     /// steady-state wake allocate nothing.
     cursor: DepCursor,
-    /// The store's [`freed_count`](NodeStore::freed_count) at the last
-    /// [`sweep`](Self::sweep).
-    swept: u64,
+    /// The first slot of a projection on a node at each node index,
+    /// [`NO_SLOT`] for none; the rest follow [`ProjectSlot::next`].
+    by_node: Vec<u32>,
+    /// The nodes [`sweep`](Self::sweep) takes from the store, reused.
+    freed_scratch: Vec<NodeId>,
 }
 
 /// A compact generational handle to a stored semantic-state projection.
@@ -1294,13 +1302,19 @@ impl SemanticProjector {
         project: impl FnMut(&mut ComputeCx<'_>) -> SemanticState + 'static,
     ) -> ProjectId {
         let project: ProjectFn = Box::new(project);
-        if let Some(index) = self.free.pop() {
+        let at = node.index() as usize;
+        if at >= self.by_node.len() {
+            self.by_node.resize(at + 1, NO_SLOT);
+        }
+        let next = self.by_node[at];
+        let id = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             debug_assert!(!slot.occupied);
             slot.occupied = true;
             slot.node = node;
             slot.deps.clear();
             slot.project = project;
+            slot.next = next;
             ProjectId {
                 index,
                 generation: slot.generation,
@@ -1313,12 +1327,15 @@ impl SemanticProjector {
                 project,
                 generation: 0,
                 occupied: true,
+                next,
             });
             ProjectId {
                 index,
                 generation: 0,
             }
-        }
+        };
+        self.by_node[at] = id.index;
+        id
     }
 
     /// Moves the projections registered on `store` since the last call into
@@ -1436,6 +1453,7 @@ impl SemanticProjector {
         match self.slots.get(id.index as usize) {
             Some(slot) if slot.occupied && slot.generation == id.generation => {
                 self.deindex(id);
+                self.unlink(id.index);
                 let slot = &mut self.slots[id.index as usize];
                 slot.occupied = false;
                 slot.generation = slot.generation.wrapping_add(1);
@@ -1449,42 +1467,66 @@ impl SemanticProjector {
         }
     }
 
-    /// Free the projections of the nodes `nodes` freed since the last sweep:
-    /// one whose cells went with its node is never woken again to find out.
-    /// Nothing when no node was freed.
-    pub fn sweep(&mut self, nodes: &NodeStore) {
-        let freed = nodes.freed_count();
-        if freed == self.swept {
-            return;
+    /// Free the projections of the nodes `nodes` freed since the last sweep
+    /// that carried a semantic state: one whose cells went with its node is
+    /// never woken again to find out. Each freed node finds its projections
+    /// through the slots kept for its node index, so a sweep costs the nodes
+    /// freed, not the projections kept.
+    pub fn sweep(&mut self, nodes: &mut NodeStore) {
+        let mut freed = std::mem::take(&mut self.freed_scratch);
+        nodes.take_freed_stated(&mut freed);
+        for &node in &freed {
+            self.free_for_node(node);
         }
-        self.swept = freed;
-        for index in 0..self.slots.len() {
-            let slot = &self.slots[index];
-            if !slot.occupied || nodes.arena().is_live(slot.node) {
-                continue;
-            }
-            self.free(ProjectId {
-                index: index as u32,
-                generation: slot.generation,
-            });
-        }
+        freed.clear();
+        self.freed_scratch = freed;
     }
 
     /// Free every projection scoped to `node` — the node-teardown path, mirroring
     /// [`EffectStore::cancel_for_node`]. Returns how many projections were freed.
     pub fn free_for_node(&mut self, node: NodeId) -> u32 {
         let mut freed = 0;
-        for index in 0..self.slots.len() {
-            if !self.slots[index].occupied || self.slots[index].node != node {
-                continue;
+        let mut at = self
+            .by_node
+            .get(node.index() as usize)
+            .copied()
+            .unwrap_or(NO_SLOT);
+        while at != NO_SLOT {
+            let slot = &self.slots[at as usize];
+            let next = slot.next;
+            if slot.node == node {
+                let id = ProjectId {
+                    index: at,
+                    generation: slot.generation,
+                };
+                self.free(id);
+                freed += 1;
             }
-            self.free(ProjectId {
-                index: index as u32,
-                generation: self.slots[index].generation,
-            });
-            freed += 1;
+            at = next;
         }
         freed
+    }
+
+    /// Takes slot `index` out of the slots kept for its node index.
+    fn unlink(&mut self, index: u32) {
+        let slot = &self.slots[index as usize];
+        let (node, next) = (slot.node.index() as usize, slot.next);
+        let Some(&head) = self.by_node.get(node) else {
+            return;
+        };
+        if head == index {
+            self.by_node[node] = next;
+            return;
+        }
+        let mut at = head;
+        while at != NO_SLOT {
+            let follow = self.slots[at as usize].next;
+            if follow == index {
+                self.slots[at as usize].next = next;
+                return;
+            }
+            at = follow;
+        }
     }
 
     /// Add `id` to the reverse index for each of its currently recorded
@@ -2064,6 +2106,46 @@ mod tests {
             store.semantic_state(leaf),
             Some(SemanticState::checked(true))
         );
+    }
+
+    #[test]
+    fn a_sweep_frees_the_projections_of_the_freed_nodes_alone() {
+        let mut states = StateStore::new();
+        let mut store = NodeStore::new();
+        let mut projectors = SemanticProjector::new();
+        let mut effects = EffectStore::default();
+        let checked = state(&mut states, StateValue::Bool(true));
+        let nodes: Vec<NodeId> = (0..4).map(|_| sink_node(&mut store)).collect();
+        let ids: Vec<Vec<ProjectId>> = nodes
+            .iter()
+            .map(|&node| {
+                (0..2)
+                    .map(|_| {
+                        let id = projectors.alloc(node, move |cx| match cx.get(checked) {
+                            Some(StateValue::Bool(b)) => SemanticState::checked(b),
+                            _ => SemanticState::default(),
+                        });
+                        projectors.project(id, &states, &mut store);
+                        id
+                    })
+                    .collect()
+            })
+            .collect();
+        store.free_tree(nodes[1], &mut effects, &mut Vec::new());
+        projectors.sweep(&mut store);
+        for (at, ids) in ids.iter().enumerate() {
+            for &id in ids {
+                assert_eq!(projectors.is_live(id), at != 1, "node {at}");
+            }
+        }
+        // A node taking the freed slot carries projections of its own.
+        let reused = sink_node(&mut store);
+        let id = projectors.alloc(reused, |_| SemanticState::checked(false));
+        projectors.project(id, &states, &mut store);
+        assert_eq!(projectors.free_for_node(nodes[1]), 0);
+        assert_eq!(projectors.free_for_node(reused), 1);
+        assert_eq!(projectors.free_for_node(nodes[2]), 2);
+        assert!(projectors.is_live(ids[0][0]) && projectors.is_live(ids[3][1]));
     }
 
     #[test]

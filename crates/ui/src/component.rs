@@ -901,6 +901,9 @@ pub struct NodeStore {
     /// mirroring the `focused` slot. Heap-free ([`SemanticState`] is `Copy`), so
     /// the column reuses its entries with no per-frame allocation.
     semantic_state: Sparse<SemanticState>,
+    /// The nodes freed since the projections were last swept that carried a
+    /// semantic state.
+    freed_stated: Vec<NodeId>,
     /// Cold: per-node drawable content (text/image/path) plus its measured
     /// intrinsic size, index-aligned but mostly `None` — only content-bearing
     /// nodes carry it, boxed off the hot columns like `semantics`. The measure
@@ -1436,6 +1439,7 @@ impl NodeStore {
         self.scopes.clear();
         self.scope_log.clear();
         self.freed_owners.clear();
+        self.freed_stated.clear();
     }
 
     /// Registers an effect scoped to `node` whose dependencies `when` declares
@@ -4978,6 +4982,10 @@ impl NodeStore {
         self.leave_paint_program(node);
         self.content_payload[index] = None;
         self.estimated.set(index, false);
+        // A semantic state may come from a projection, which goes with it.
+        if self.semantic_state.get(index).is_some() {
+            self.freed_stated.push(node);
+        }
         // The handlers and the controls' parts go with the node: a handle to a
         // control it rooted goes stale now.
         self.handlers.remove(index);
@@ -7187,6 +7195,12 @@ impl NodeStore {
     /// only when it moved.
     pub fn freed_count(&self) -> u64 {
         self.freed
+    }
+
+    /// Appends the nodes freed since the last call that carried a semantic
+    /// state to `out`.
+    pub(crate) fn take_freed_stated(&mut self, out: &mut Vec<NodeId>) {
+        out.append(&mut self.freed_stated);
     }
 
     /// The instance of each owned node freed since the last call.
