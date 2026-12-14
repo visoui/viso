@@ -3391,7 +3391,8 @@ impl NodeStore {
             None => None,
         };
         if self.hovered != next {
-            self.interaction_states.moved();
+            self.interaction_moved_at(self.hovered);
+            self.interaction_moved_at(next);
         }
         self.hovered = next;
     }
@@ -3858,7 +3859,7 @@ impl NodeStore {
             }
         };
         if was != state.selected {
-            self.interaction_states.moved();
+            self.interaction_moved_at(Some(id));
         }
         self.mark_dirty(id, DirtyClass::SEMANTICS);
         if let Some(mark) = self.check_mark(id) {
@@ -6407,7 +6408,8 @@ impl NodeStore {
             other => {
                 let moved = self.focused != other;
                 if moved {
-                    self.interaction_states.moved();
+                    self.interaction_moved_at(self.focused);
+                    self.interaction_moved_at(other);
                     self.focus_from.get_or_insert(self.focused);
                     // The node the focus leaves takes its ring off.
                     if let Some(left) = self.focused

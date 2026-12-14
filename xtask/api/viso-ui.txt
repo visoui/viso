@@ -546,6 +546,8 @@ impl NodeStore :: pub fn input_time(&self) -> Option<Instant>
 impl NodeStore :: pub fn inspect_tree(&self, root: NodeId) -> InspectTree
 impl NodeStore :: pub fn instance_of(&self, id: NodeId) -> Option<u32>
 impl NodeStore :: pub fn interaction_cell(&mut self, states: &mut StateStore) -> StateId
+impl NodeStore :: pub fn interaction_cell_if_any(&self) -> Option<StateId>
+impl NodeStore :: pub fn interaction_reaches(&self, node: NodeId) -> bool
 impl NodeStore :: pub fn interaction_style(&self, id: NodeId) -> Option<InteractionStyle>
 impl NodeStore :: pub fn is_animating(&self, animation: AnimationId) -> bool
 impl NodeStore :: pub fn is_chrome(&self, id: NodeId) -> bool

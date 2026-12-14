@@ -39,6 +39,15 @@ pub(crate) struct InteractionStates {
     focus_visible: bool,
     /// Whether something the states derive from moved since the last settle.
     moved: bool,
+    /// The nodes, each with its ancestors, whose states the moves since the
+    /// last settle may have changed, unless `any`.
+    at: Vec<NodeId>,
+    /// Whether a move since the last settle may have changed any node's.
+    any: bool,
+    /// What the last settle that raised the cell published of `at`, sorted.
+    reach: Vec<NodeId>,
+    /// What it published of `any`.
+    reach_any: bool,
     cell: Option<StateId>,
 }
 
@@ -47,28 +56,15 @@ impl InteractionStates {
         *self = InteractionStates::default();
     }
 
-    /// Records that something the states derive from moved.
+    /// Records that something the states derive from moved, which may have
+    /// changed any node's.
     pub(crate) fn moved(&mut self) {
         self.moved = true;
-    }
-
-    pub(crate) fn set_pressed(&mut self, node: Option<NodeId>) {
-        if self.pressed != node {
-            self.pressed = node;
-            self.left.clear();
-            self.moved = true;
-        }
+        self.any = true;
     }
 
     pub(crate) fn pressed(&self) -> Option<NodeId> {
         self.pressed
-    }
-
-    pub(crate) fn set_focus_visible(&mut self, visible: bool) {
-        if self.focus_visible != visible {
-            self.focus_visible = visible;
-            self.moved = true;
-        }
     }
 }
 
@@ -88,6 +84,41 @@ impl NodeStore {
         let cell = states.alloc(StateValue::Int(0));
         self.interaction_states.cell = Some(cell);
         cell
+    }
+
+    /// The revision cell [`interaction_cell`](Self::interaction_cell)
+    /// allocated, `None` before anyone asked for it.
+    pub fn interaction_cell_if_any(&self) -> Option<StateId> {
+        self.interaction_states.cell
+    }
+
+    /// Records that the states of `node` and its ancestors may have changed:
+    /// hovered and pressed hold through descendants, so a move at a node
+    /// reaches the nodes it lies in.
+    pub(crate) fn interaction_moved_at(&mut self, node: Option<NodeId>) {
+        self.interaction_states.moved = true;
+        if self.interaction_states.any {
+            return;
+        }
+        let mut at = node;
+        while let Some(n) = at {
+            self.interaction_states.at.push(n);
+            at = self.parent(n);
+        }
+    }
+
+    /// Whether the interaction states of `node` may have changed in the last
+    /// settle that raised the [`interaction_cell`](Self::interaction_cell): a
+    /// reader woken by the cell restyles only the nodes this answers for.
+    pub fn interaction_reaches(&self, node: NodeId) -> bool {
+        let states = &self.interaction_states;
+        states.reach_any
+            || states
+                .reach
+                .binary_search_by_key(&(node.index(), node.generation()), |n| {
+                    (n.index(), n.generation())
+                })
+                .is_ok()
     }
 
     /// Whether `node` is in interaction state `state` now. An inert node is
@@ -117,10 +148,15 @@ impl NodeStore {
     /// Records the node the primary button went down on, `None` once it came
     /// up or the press was taken from it.
     pub fn set_pressed(&mut self, node: Option<NodeId>) {
-        if self.interaction_states.pressed != node {
-            self.release_ripples();
+        let was = self.interaction_states.pressed;
+        if was == node {
+            return;
         }
-        self.interaction_states.set_pressed(node);
+        self.release_ripples();
+        self.interaction_states.pressed = node;
+        self.interaction_states.left.clear();
+        self.interaction_moved_at(was);
+        self.interaction_moved_at(node);
     }
 
     /// Records that pointer `pointer` pressed `node`.
@@ -172,7 +208,7 @@ impl NodeStore {
             at = self.parent(n);
         }
         self.interaction_states.left = left;
-        self.interaction_states.moved();
+        self.interaction_moved_at(Some(pressed));
     }
 
     /// Records whether the focus came from the keyboard or an assistive
@@ -181,7 +217,8 @@ impl NodeStore {
         if self.interaction_states.focus_visible == visible {
             return;
         }
-        self.interaction_states.set_focus_visible(visible);
+        self.interaction_states.focus_visible = visible;
+        self.interaction_moved_at(self.focused());
         match self.focused() {
             Some(node) if !visible => self.mark_dirty(node, DirtyClass::PAINT),
             _ => self.ring_landed(),
@@ -195,6 +232,13 @@ impl NodeStore {
         if !std::mem::take(&mut interaction.moved) {
             return;
         }
+        std::mem::swap(&mut interaction.reach, &mut interaction.at);
+        interaction.at.clear();
+        interaction
+            .reach
+            .sort_unstable_by_key(|n| (n.index(), n.generation()));
+        interaction.reach.dedup();
+        interaction.reach_any = std::mem::take(&mut interaction.any);
         if let Some(cell) = interaction.cell {
             let revision = match states.get(cell) {
                 Some(StateValue::Int(n)) => n.wrapping_add(1),
@@ -289,6 +333,28 @@ mod tests {
             states.get(cell),
             Some(StateValue::Int(1)),
             "the same target"
+        );
+    }
+
+    #[test]
+    fn a_settle_publishes_the_nodes_a_move_reached_with_their_ancestors() {
+        let (mut store, root, a, b) = tree();
+        let mut states = StateStore::new();
+        let _ = store.interaction_cell(&mut states);
+        store.set_hovered(Some(a));
+        store.sync_interactions(&mut states);
+        assert!(store.interaction_reaches(a));
+        assert!(store.interaction_reaches(root), "a lies in the root");
+        assert!(!store.interaction_reaches(b));
+        store.set_hovered(Some(b));
+        store.sync_interactions(&mut states);
+        assert!(store.interaction_reaches(a), "a lost the hover");
+        assert!(store.interaction_reaches(b));
+        store.set_enabled(b, false);
+        store.sync_interactions(&mut states);
+        assert!(
+            store.interaction_reaches(a),
+            "a move with no nodes of its own reaches every node"
         );
     }
 }

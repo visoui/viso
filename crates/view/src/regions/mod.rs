@@ -412,6 +412,51 @@ struct Frag {
     routed: Vec<(NodeId, u32)>,
     /// Each node showing a value of the view.
     shown: Vec<Shown>,
+    /// What everything in it read at its last patch, [`Reach::ALL`] before
+    /// its first.
+    reach: Reach,
+    /// The node it was placed before at its last patch.
+    anchor: Option<NodeId>,
+}
+
+/// The cells a mounted part of a view reads, as a filter a patch tests the
+/// frame's changed cells against: a part none of them reaches is left as it
+/// is, nested parts and all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reach {
+    /// A bit per cell read, by its hash: two cells may share a bit.
+    cells: u64,
+    /// Whether a node in it styles itself by its interaction states.
+    styled: bool,
+}
+
+impl Reach {
+    const NONE: Reach = Reach {
+        cells: 0,
+        styled: false,
+    };
+    const ALL: Reach = Reach {
+        cells: u64::MAX,
+        styled: true,
+    };
+
+    /// The bit of cell `id`.
+    fn bit(id: StateId) -> u64 {
+        let mixed = (u64::from(id.index()) << 32 | u64::from(id.generation()))
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        1 << (mixed >> 58)
+    }
+
+    fn read(&mut self, id: StateId) {
+        self.cells |= Reach::bit(id);
+    }
+}
+
+impl std::ops::BitOrAssign for Reach {
+    fn bitor_assign(&mut self, other: Reach) {
+        self.cells |= other.cells;
+        self.styled |= other.styled;
+    }
 }
 
 impl Mount {
@@ -521,6 +566,12 @@ impl Mounted {
             scratch,
             names,
         } = self;
+        let interaction = cx.store.interaction_cell_if_any();
+        let interacted = interaction.is_some_and(|cell| changed.contains(&cell));
+        let bloom = changed
+            .iter()
+            .filter(|&&id| Some(id) != interaction)
+            .fold(0, |bloom, &id| bloom | Reach::bit(id));
         let mut patch = Patch {
             cx,
             me,
@@ -531,12 +582,14 @@ impl Mounted {
             pulse: *pulse,
             host,
             changed,
+            bloom,
+            interacted,
             scratch,
             names,
             freed: false,
         };
         for group in groups.iter_mut() {
-            patch.slots(&mut group.slots, &Scope::EMPTY, group.parent, None, false);
+            let _ = patch.slots(&mut group.slots, &Scope::EMPTY, group.parent, None, false);
         }
         let limit = match trim {
             Some(trim) if changed.contains(trim) => Some(0),
@@ -562,6 +615,10 @@ struct Patch<'p, 'c> {
     pulse: Option<StateId>,
     host: &'p Rc<RefCell<ViewHost>>,
     changed: &'p [StateId],
+    /// The [`Reach`] bits of `changed`, the interaction cell's left out.
+    bloom: u64,
+    /// Whether the interaction cell is among `changed`.
+    interacted: bool,
     scratch: &'p mut Vec<NodeId>,
     names: &'p [bool],
     freed: bool,
@@ -579,7 +636,8 @@ impl Patch<'_, '_> {
     }
 
     /// Brings `slots`, the children of `parent` that precede `anchor`, up to
-    /// date and into place. `force` re-evaluates every region among them.
+    /// date and into place, and returns what they read. `force` re-evaluates
+    /// every region among them.
     fn slots(
         &mut self,
         slots: &mut [Slot],
@@ -587,7 +645,8 @@ impl Patch<'_, '_> {
         parent: NodeId,
         mut anchor: Option<NodeId>,
         force: bool,
-    ) {
+    ) -> Reach {
+        let mut reach = Reach::NONE;
         for slot in slots.iter_mut().rev() {
             match slot {
                 Slot::Node(id) => {
@@ -595,13 +654,14 @@ impl Patch<'_, '_> {
                     anchor = Some(*id);
                 }
                 Slot::Region(mount) => {
-                    self.mount(mount, scope, parent, anchor, force);
+                    reach |= self.mount(mount, scope, parent, anchor, force);
                     if let Some(first) = mount.first() {
                         anchor = Some(first);
                     }
                 }
             }
         }
+        reach
     }
 
     /// Links `id` under `parent` right before `anchor` (last for `None`),
@@ -620,6 +680,8 @@ impl Patch<'_, '_> {
         self.cx.store.arena_insert_before(parent, id, anchor);
     }
 
+    /// Brings the region `mount` up to date and into place before `anchor`,
+    /// and returns what it reads.
     fn mount(
         &mut self,
         mount: &mut Mount,
@@ -627,9 +689,15 @@ impl Patch<'_, '_> {
         parent: NodeId,
         anchor: Option<NodeId>,
         force: bool,
-    ) {
+    ) -> Reach {
         let regions = self.regions;
         let template = &regions.regions[mount.region as usize];
+        let mut reach = Reach::NONE;
+        for &cell in template.deps.iter().chain(&template.item_deps) {
+            if let Some(id) = self.cell(cell, scope) {
+                reach.read(id);
+            }
+        }
         let reads_changed = |deps: &[CellRef]| {
             deps.iter().any(|&cell| {
                 self.cell(cell, scope)
@@ -660,7 +728,7 @@ impl Patch<'_, '_> {
                     live,
                     kept,
                 };
-                self.switch(arms, next, scope, None, parent, anchor, force);
+                reach |= self.switch(arms, next, scope, None, parent, anchor, force, !touched);
             }
             (
                 RegionKind::Match { scrutinee, select },
@@ -686,7 +754,16 @@ impl Patch<'_, '_> {
                     live,
                     kept,
                 };
-                self.switch(arms, next, scope, Some(subject), parent, anchor, force);
+                reach |= self.switch(
+                    arms,
+                    next,
+                    scope,
+                    Some(subject),
+                    parent,
+                    anchor,
+                    force,
+                    !touched,
+                );
             }
             (RegionKind::For { items: entry, key }, Content::List(items)) => {
                 if touched
@@ -697,13 +774,14 @@ impl Patch<'_, '_> {
                 }
                 let mut anchor = anchor;
                 for item in items.iter_mut().rev() {
-                    self.frag(
+                    reach |= self.frag(
                         &mut item.frag,
                         scope,
                         Some(&item.value),
                         parent,
                         anchor,
                         force,
+                        !touched,
                     );
                     if let Some(first) = first_of(&item.frag.roots) {
                         anchor = Some(first);
@@ -736,13 +814,18 @@ impl Patch<'_, '_> {
                     full,
                 };
                 self.rows(rows, list, scope, parent, touched, every_item, force);
+                // The list builds rows outside the patch: what they read is
+                // not known here.
+                reach = Reach::ALL;
             }
             _ => {}
         }
+        reach
     }
 
     /// Mounts arm `next` of an `if` or a `match` in place of the active one,
-    /// then brings the mounted arm up to date.
+    /// then brings the mounted arm up to date, and returns what it reads.
+    /// `still` says the subject is the one it was last patched with.
     #[allow(clippy::too_many_arguments)]
     fn switch(
         &mut self,
@@ -753,7 +836,8 @@ impl Patch<'_, '_> {
         parent: NodeId,
         anchor: Option<NodeId>,
         mut force: bool,
-    ) {
+        still: bool,
+    ) -> Reach {
         let Arms {
             region,
             template,
@@ -789,14 +873,19 @@ impl Patch<'_, '_> {
                 force = true;
             }
         }
+        let mut reach = Reach::NONE;
         if let Some(frag) = live {
-            self.frag(frag, scope, subject, parent, anchor, force);
+            reach = self.frag(frag, scope, subject, parent, anchor, force, still);
         }
         unpark_focus(self.cx.store, parked);
+        reach
     }
 
     /// Brings `frag` up to date under the bindings `scope` and `extra`, and into
-    /// place before `anchor`.
+    /// place before `anchor`, and returns what it reads. `still` says `scope`
+    /// and `extra` are what it was last patched with: then a fragment none of
+    /// the changed cells reach, placed before the same node, is left as it is.
+    #[allow(clippy::too_many_arguments)]
     fn frag(
         &mut self,
         frag: &mut Frag,
@@ -805,7 +894,16 @@ impl Patch<'_, '_> {
         parent: NodeId,
         anchor: Option<NodeId>,
         mut force: bool,
-    ) {
+        still: bool,
+    ) -> Reach {
+        if still
+            && !force
+            && frag.anchor == anchor
+            && frag.reach.cells & self.bloom == 0
+            && !(self.interacted && frag.reach.styled && self.reached(&frag.roots))
+        {
+            return frag.reach;
+        }
         let values = &frag.scope.values;
         let locals = &frag.scope.locals;
         let current = values.len() == scope.values.len() + usize::from(extra.is_some())
@@ -843,8 +941,18 @@ impl Patch<'_, '_> {
                 if !current {
                     shown.rescope(frag.scope.clone(), &host);
                 }
-                if force || shown.reads_any(self.changed) {
+                if force || shown.reads_any(self.changed, self.cx.store) {
                     shown.deliver(self.cx, &mut host);
+                }
+            }
+        }
+        let mut reach = Reach::NONE;
+        for shown in &frag.shown {
+            for &id in shown.cells() {
+                if Some(id) == shown.interaction() {
+                    reach.styled = true;
+                } else {
+                    reach.read(id);
                 }
             }
         }
@@ -854,10 +962,24 @@ impl Patch<'_, '_> {
             scope,
             ..
         } = frag;
-        self.slots(roots, scope, parent, anchor, force);
+        reach |= self.slots(roots, scope, parent, anchor, force);
         for group in groups.iter_mut() {
-            self.slots(&mut group.slots, scope, group.parent, None, force);
+            reach |= self.slots(&mut group.slots, scope, group.parent, None, force);
         }
+        frag.reach = reach;
+        frag.anchor = anchor;
+        reach
+    }
+
+    /// Whether the last interaction move may have reached a node of the
+    /// fragment whose top-level children are `roots`: the move reaches each
+    /// node with its ancestors, so one that reaches none of them reaches
+    /// nothing inside.
+    fn reached(&self, roots: &[Slot]) -> bool {
+        roots.iter().any(|slot| match slot {
+            Slot::Node(id) => self.cx.store.interaction_reaches(*id),
+            Slot::Region(_) => true,
+        })
     }
 
     /// Reorders `items` into the order of `keys`, keeping the nodes of every
@@ -1119,6 +1241,8 @@ impl Patch<'_, '_> {
             named,
             routed,
             shown,
+            reach: Reach::ALL,
+            anchor: None,
         }
     }
 

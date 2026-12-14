@@ -163,6 +163,9 @@ pub fn settle_states(
         // they run after the frame presents (`run_effects`).
         effects.adopt(store);
         effects.wake(changed);
+        // A state a hook or a projection set this round (a tab it selected)
+        // restyles its node in the next.
+        store.sync_interactions(states);
     }
     // The instances whose last node the round freed release their blocks,
     // and the projections of the nodes it freed go.

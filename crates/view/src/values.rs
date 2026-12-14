@@ -192,7 +192,7 @@ pub fn mount_values(
             };
             let mut shown = std::mem::take(&mut view.shown);
             for node in &mut shown {
-                if node.reads_any(changed) {
+                if node.reads_any(changed, cx.store) {
                     node.deliver(cx, &mut view);
                 }
             }
@@ -732,14 +732,28 @@ impl Shown {
         self.deps = deps.into();
     }
 
-    /// Whether a cell of `changed` is one its entries read.
-    pub(crate) fn reads_any(&self, changed: &[StateId]) -> bool {
-        changed.iter().any(|id| {
+    /// The cells its entries read, ascending, the interaction cell among
+    /// them when it has one.
+    pub(crate) fn cells(&self) -> &[StateId] {
+        &self.deps
+    }
+
+    /// The store's interaction cell, when its styles follow interaction
+    /// states.
+    pub(crate) fn interaction(&self) -> Option<StateId> {
+        self.interaction
+    }
+
+    /// Whether a cell of `changed` is one its entries read. The interaction
+    /// cell counts only when the move it stands for reached the node.
+    pub(crate) fn reads_any(&self, changed: &[StateId], store: &NodeStore) -> bool {
+        changed.iter().any(|&id| {
             self.deps
                 .binary_search_by_key(&(id.index(), id.generation()), |d| {
                     (d.index(), d.generation())
                 })
                 .is_ok()
+                && (self.interaction != Some(id) || store.interaction_reaches(self.node))
         })
     }
 

@@ -245,13 +245,14 @@ impl Patch<'_, '_> {
         // A row whose item is gone leaves the window at the list's next
         // reconcile; until then it shows what it showed.
         for row in mounted.iter_mut() {
-            self.frag(
+            let _ = self.frag(
                 &mut row.frag,
                 scope,
                 Some(&row.value),
                 row.host,
                 None,
                 force,
+                !touched,
             );
         }
     }
@@ -532,6 +533,8 @@ impl Mounted {
             pulse: *pulse,
             host: view,
             changed: &[],
+            bloom: 0,
+            interacted: false,
             scratch,
             names,
             freed: false,
@@ -553,7 +556,7 @@ impl Mounted {
         };
         let hash = hash(&key);
         let mut frag = patch.build(set.region, 0, &scope, Some(&value), host);
-        patch.frag(&mut frag, &scope, Some(&value), host, None, false);
+        let _ = patch.frag(&mut frag, &scope, Some(&value), host, None, false, false);
         set.rows.push(Row {
             host,
             at: logical,

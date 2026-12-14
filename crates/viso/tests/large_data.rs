@@ -868,3 +868,50 @@ fn dsl_virtual_list_at_scale() {
         mib(held)
     );
 }
+
+struct ManyRowsApp;
+
+impl Application for ManyRowsApp {
+    fn new(_cx: &mut AppCx) -> Self {
+        ManyRowsApp
+    }
+
+    fn window_config(&self) -> WindowConfig {
+        config()
+    }
+
+    fn build(&mut self, cx: &mut BuildCx<'_>) {
+        let build = viso::view!("fixtures/many_rows.vs");
+        let _ = build(cx);
+    }
+}
+
+#[test]
+#[ignore = "a probe: run in release with --nocapture"]
+fn dsl_for_rows_with_their_own_state() {
+    let mut app = drive_scripted::<ManyRowsApp>(vec![redraw(), redraw()], STEP);
+    let (tap, tap_a) = timed_allocs(&mut app, 10, || click(10.0, 10.0));
+    let (own, own_a) = timed_allocs(&mut app, 10, || click(10.0, 22.0));
+    let (hover, hover_a) = timed_allocs(&mut app, 20, || {
+        vec![
+            mouse(10.0, 100.0, PointerButtons::NONE, PointerPhase::Moved),
+            redraw(),
+            mouse(10.0, 140.0, PointerButtons::NONE, PointerPhase::Moved),
+            redraw(),
+        ]
+    });
+    let (outside, outside_a) = timed_allocs(&mut app, 20, || {
+        vec![
+            mouse(300.0, 100.0, PointerButtons::NONE, PointerPhase::Moved),
+            redraw(),
+            mouse(300.0, 140.0, PointerButtons::NONE, PointerPhase::Moved),
+            redraw(),
+        ]
+    });
+    println!(
+        "a for of 2000 instances with their own state: unrelated write {tap:.3} ms / \
+         {tap_a:.0} allocs; a row's own state {own:.3} ms / {own_a:.0}; \
+         hover from row to row {hover:.3} ms / {hover_a:.0}, beside the rows {outside:.3} ms / \
+         {outside_a:.0}"
+    );
+}
