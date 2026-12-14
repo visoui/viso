@@ -362,7 +362,7 @@ fn linker(_: &Machine) -> Option<Found> {
         return Some(
             match tool(
                 vswhere.as_os_str(),
-                &["-latest", "-property", "displayName"],
+                &["-latest", "-products", "*", "-property", "displayName"],
                 TOOL_TIMEOUT,
             ) {
                 Ok(name) if !name.trim().is_empty() => Found::ok(name.trim()),

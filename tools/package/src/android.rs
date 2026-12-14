@@ -424,9 +424,7 @@ impl Sdk {
     /// one Viso installed, else the default place; with the NDK at
     /// `$ANDROID_NDK_HOME` or its newest under the SDK.
     pub fn locate(viso: Option<&Path>) -> Result<Sdk, String> {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
+        let home = user_home().unwrap_or_default();
         let (root, origin) = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
             .into_iter()
             .find_map(|name| {
@@ -463,8 +461,8 @@ impl Sdk {
             ndk_bin: prebuilt.join("bin"),
             build_tools,
             platform_jar: platform.join("android.jar"),
-            adb: root.join("platform-tools/adb"),
-            emulator: root.join("emulator/emulator"),
+            adb: executable(&root.join("platform-tools"), "adb"),
+            emulator: executable(&root.join("emulator"), "emulator"),
             root,
             origin,
         })
@@ -474,9 +472,11 @@ impl Sdk {
     /// linker, C compiler and archiver, and the SDK, its platform and its
     /// build tools, for a dependency's build script that compiles Java.
     pub fn cargo_env(&self, abi: Abi) -> Vec<(String, PathBuf)> {
-        let clang = self
-            .ndk_bin
-            .join(format!("{}{MIN_API}-clang", abi.clang_target()));
+        let clang = wrapper(
+            &self.ndk_bin,
+            &format!("{}{MIN_API}-clang", abi.clang_target()),
+            "cmd",
+        );
         let target = abi.triple().replace('-', "_");
         let mut env = vec![
             (
@@ -484,7 +484,7 @@ impl Sdk {
                 clang.clone(),
             ),
             (format!("CC_{target}"), clang),
-            (format!("AR_{target}"), self.ndk_bin.join("llvm-ar")),
+            (format!("AR_{target}"), executable(&self.ndk_bin, "llvm-ar")),
             ("ANDROID_HOME".to_owned(), self.root.clone()),
         ];
         let named = |path: &Path| path.file_name().map(PathBuf::from);
@@ -519,7 +519,7 @@ impl Sdk {
         let bytes = archive::zip_bytes(&entries).map_err(|e| e.to_string())?;
         io(&unaligned, std::fs::write(&unaligned, bytes))?;
         let apk = dir.join(format!("{}.apk", packing.bin));
-        run(Command::new(self.build_tools.join("zipalign"))
+        run(Command::new(executable(&self.build_tools, "zipalign"))
             .args(["-P", "16", "-f", "4"])
             .arg(&unaligned)
             .arg(&apk))?;
@@ -571,7 +571,7 @@ impl Sdk {
 
     /// Signs the aligned APK `apk` with `key`, in place.
     pub fn sign_apk(&self, apk: &Path, key: &Key) -> Result<(), String> {
-        let mut apksigner = Command::new(self.build_tools.join("apksigner"));
+        let mut apksigner = Command::new(wrapper(&self.build_tools, "apksigner", "bat"));
         apksigner.arg("sign");
         match key {
             Key::Debug => {
@@ -601,7 +601,7 @@ impl Sdk {
     /// joined by `:`.
     pub fn certificates(&self, apk: &Path) -> Result<Vec<String>, String> {
         let printed = crate::output(
-            Command::new(self.build_tools.join("apksigner"))
+            Command::new(wrapper(&self.build_tools, "apksigner", "bat"))
                 .args(["verify", "--print-certs"])
                 .arg(apk),
         )?;
@@ -677,7 +677,7 @@ impl Sdk {
             .args(&sources))?;
         let mut class_files = Vec::new();
         files_under(&classes, "class", &mut class_files)?;
-        let mut d8 = Command::new(self.build_tools.join("d8"));
+        let mut d8 = Command::new(wrapper(&self.build_tools, "d8", "bat"));
         d8.args(["--min-api", &MIN_API.to_string()])
             .args((packing.flavor == Flavor::Release).then_some("--release"))
             .arg("--lib")
@@ -705,7 +705,7 @@ impl Sdk {
             let _ = std::fs::remove_dir_all(&out);
             io(&out, std::fs::create_dir_all(&out))?;
             if !jars.is_empty() {
-                run(Command::new(self.build_tools.join("d8"))
+                run(Command::new(wrapper(&self.build_tools, "d8", "bat"))
                     .args(["--min-api", &MIN_API.to_string()])
                     .args((packing.flavor == Flavor::Release).then_some("--release"))
                     .arg("--lib")
@@ -772,7 +772,7 @@ impl Sdk {
         let manifest_path = dir.join("AndroidManifest.xml");
         io(&manifest_path, std::fs::write(&manifest_path, &manifest))?;
         let _ = std::fs::remove_file(&base);
-        let aapt2 = self.build_tools.join("aapt2");
+        let aapt2 = executable(&self.build_tools, "aapt2");
 
         let compiled = dir.join("compiled");
         let _ = std::fs::remove_dir_all(&compiled);
@@ -869,7 +869,7 @@ impl Sdk {
             return Ok(zip);
         }
         let partial = zip.with_file_name(format!(".res.flat.{}.zip", std::process::id()));
-        run(Command::new(self.build_tools.join("aapt2"))
+        run(Command::new(executable(&self.build_tools, "aapt2"))
             .arg("compile")
             .arg("--dir")
             .arg(res)
@@ -1083,10 +1083,38 @@ fn password_vars() -> (&'static str, &'static str) {
     (KEYSTORE_PASSWORD_ENV, key)
 }
 
+/// The current user's home directory: `$HOME`, falling back to `%USERPROFILE%`.
+fn user_home() -> Option<PathBuf> {
+    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+fn home_from(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    home.filter(|v| !v.is_empty())
+        .or_else(|| userprofile.filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
+/// A native executable in `dir`: `<name>.exe` on Windows, `<name>` elsewhere.
+fn executable(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// A wrapper script in `dir`: `<name>.<win_ext>` on Windows, `<name>` elsewhere.
+fn wrapper(dir: &Path, name: &str, win_ext: &str) -> PathBuf {
+    if cfg!(windows) {
+        dir.join(format!("{name}.{win_ext}"))
+    } else {
+        dir.join(name)
+    }
+}
+
 /// A JDK tool: under `$JAVA_HOME`, else on `PATH`.
 fn jdk_tool(name: &str) -> PathBuf {
     std::env::var_os("JAVA_HOME")
-        .map(|home| PathBuf::from(home).join("bin").join(name))
+        .map(|home| executable(&PathBuf::from(home).join("bin"), name))
         .filter(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from(name))
 }
@@ -1357,9 +1385,7 @@ fn all_files_under(dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 
 /// The standard Android debug keystore, created if missing.
 pub fn debug_keystore() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or("HOME is not set")?;
+    let home = user_home().ok_or("HOME or USERPROFILE is not set")?;
     let dir = home.join(".android");
     let keystore = dir.join("debug.keystore");
     if keystore.exists() {
@@ -1799,10 +1825,20 @@ mod tests {
             env[0],
             (
                 "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER".to_string(),
-                PathBuf::from("/ndk/bin/aarch64-linux-android26-clang")
+                wrapper(
+                    Path::new("/ndk/bin"),
+                    "aarch64-linux-android26-clang",
+                    "cmd"
+                )
             )
         );
-        assert_eq!(env[2].0, "AR_aarch64_linux_android");
+        assert_eq!(
+            env[2],
+            (
+                "AR_aarch64_linux_android".to_string(),
+                executable(Path::new("/ndk/bin"), "llvm-ar")
+            )
+        );
         assert_eq!(
             env[3..],
             [
@@ -1816,14 +1852,63 @@ mod tests {
         );
         assert_eq!(
             sdk.cargo_env(Abi::Armv7)[1].1,
-            PathBuf::from("/ndk/bin/armv7a-linux-androideabi26-clang")
+            wrapper(
+                Path::new("/ndk/bin"),
+                "armv7a-linux-androideabi26-clang",
+                "cmd"
+            )
         );
         assert_eq!(
             sdk.cargo_env(Abi::X86_64)[1],
             (
                 "CC_x86_64_linux_android".to_string(),
-                PathBuf::from("/ndk/bin/x86_64-linux-android26-clang")
+                wrapper(Path::new("/ndk/bin"), "x86_64-linux-android26-clang", "cmd")
             )
         );
+    }
+
+    #[test]
+    fn user_home_falls_back_to_userprofile() {
+        use std::ffi::OsString;
+
+        assert_eq!(
+            home_from(
+                Some(OsString::from("/home/alice")),
+                Some(OsString::from("C:\\Users\\alice"))
+            ),
+            Some(PathBuf::from("/home/alice"))
+        );
+        assert_eq!(
+            home_from(None, Some(OsString::from("C:\\Users\\alice"))),
+            Some(PathBuf::from("C:\\Users\\alice"))
+        );
+        assert_eq!(
+            home_from(
+                Some(OsString::new()),
+                Some(OsString::from("C:\\Users\\alice"))
+            ),
+            Some(PathBuf::from("C:\\Users\\alice"))
+        );
+        assert_eq!(home_from(None, None), None);
+    }
+
+    #[test]
+    fn host_tool_paths_add_windows_extensions() {
+        let dir = Path::new("/sdk/build-tools/36.0.0");
+        if cfg!(windows) {
+            assert_eq!(executable(dir, "adb"), dir.join("adb.exe"));
+            assert_eq!(wrapper(dir, "d8", "bat"), dir.join("d8.bat"));
+            assert_eq!(
+                wrapper(dir, "aarch64-linux-android26-clang", "cmd"),
+                dir.join("aarch64-linux-android26-clang.cmd")
+            );
+        } else {
+            assert_eq!(executable(dir, "adb"), dir.join("adb"));
+            assert_eq!(wrapper(dir, "d8", "bat"), dir.join("d8"));
+            assert_eq!(
+                wrapper(dir, "aarch64-linux-android26-clang", "cmd"),
+                dir.join("aarch64-linux-android26-clang")
+            );
+        }
     }
 }

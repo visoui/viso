@@ -32,12 +32,31 @@ pub fn avd_name(id: &str) -> String {
 }
 
 /// Where AVDs live: `$ANDROID_AVD_HOME`, `$ANDROID_USER_HOME/avd` or
-/// `~/.android/avd`.
+/// `~/.android/avd` (`%USERPROFILE%\.android\avd` on Windows).
 fn avd_home() -> Option<PathBuf> {
-    std::env::var_os("ANDROID_AVD_HOME")
+    avd_home_from(
+        std::env::var_os("ANDROID_AVD_HOME"),
+        std::env::var_os("ANDROID_USER_HOME"),
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+    )
+}
+
+fn avd_home_from(
+    avd_home: Option<std::ffi::OsString>,
+    user_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let non_empty = |v: Option<std::ffi::OsString>| v.filter(|s| !s.is_empty());
+    non_empty(avd_home)
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("ANDROID_USER_HOME").map(|h| PathBuf::from(h).join("avd")))
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".android/avd")))
+        .or_else(|| non_empty(user_home).map(|h| PathBuf::from(h).join("avd")))
+        .or_else(|| {
+            non_empty(home)
+                .or_else(|| non_empty(userprofile))
+                .map(|h| PathBuf::from(h).join(".android/avd"))
+        })
 }
 
 /// An installed system image.
@@ -598,5 +617,42 @@ mod tests {
         assert_eq!(shell_word("127.0.0.1:4242"), "127.0.0.1:4242");
         assert_eq!(shell_word("a b"), "'a b'");
         assert_eq!(shell_word("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn avd_home_falls_back_to_userprofile() {
+        use std::ffi::OsString;
+
+        assert_eq!(
+            avd_home_from(
+                Some(OsString::from("/custom/avd")),
+                Some(OsString::from("/user")),
+                Some(OsString::from("/home")),
+                Some(OsString::from("C:\\Users\\alice")),
+            ),
+            Some(PathBuf::from("/custom/avd"))
+        );
+        assert_eq!(
+            avd_home_from(
+                None,
+                Some(OsString::from("/user")),
+                Some(OsString::from("/home")),
+                Some(OsString::from("C:\\Users\\alice")),
+            ),
+            Some(PathBuf::from("/user/avd"))
+        );
+        assert_eq!(
+            avd_home_from(None, None, None, Some(OsString::from("C:\\Users\\alice")),),
+            Some(PathBuf::from("C:\\Users\\alice").join(".android/avd"))
+        );
+        assert_eq!(
+            avd_home_from(
+                None,
+                None,
+                Some(OsString::new()),
+                Some(OsString::from("C:\\Users\\alice")),
+            ),
+            Some(PathBuf::from("C:\\Users\\alice").join(".android/avd"))
+        );
     }
 }
