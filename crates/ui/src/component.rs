@@ -1200,6 +1200,10 @@ pub struct NodeStore {
     /// Cold: the effects builds registered since the last flush, which the
     /// flush moves into its [`EffectStore`] and runs for the first time.
     pending_effects: crate::reactive::PendingEffects,
+    /// Cold: the nodes a build freed where it reached no [`EffectStore`] (a
+    /// list row rebuilt in place), whose effects the window's store cancels
+    /// before it runs or adopts any.
+    effect_orphans: Vec<NodeId>,
     /// Cold, transient: the semantic-state projections a build without the
     /// projector registry registered, waiting for the flush to adopt them.
     pending_projections: crate::reactive::PendingProjections,
@@ -1432,6 +1436,7 @@ impl NodeStore {
         self.notices.clear();
         self.lengths.clear();
         self.pending_effects.clear();
+        self.effect_orphans.clear();
         self.pending_projections.clear();
         self.suspend_hooks.clear();
         self.open_hooks.clear();
@@ -1477,6 +1482,22 @@ impl NodeStore {
 
     pub(crate) fn pending_effects_mut(&mut self) -> &mut crate::reactive::PendingEffects {
         &mut self.pending_effects
+    }
+
+    /// Keeps `nodes`, freed through a stand-in effect store, for the
+    /// window's store to cancel their effects.
+    pub(crate) fn orphan_effects(&mut self, nodes: Vec<NodeId>) {
+        if self.effect_orphans.is_empty() {
+            self.effect_orphans = nodes;
+        } else {
+            self.effect_orphans.extend(nodes);
+        }
+    }
+
+    /// The nodes freed through a stand-in effect store since the last call,
+    /// `None` when there are none.
+    pub(crate) fn take_effect_orphans(&mut self) -> Option<Vec<NodeId>> {
+        (!self.effect_orphans.is_empty()).then(|| std::mem::take(&mut self.effect_orphans))
     }
 
     /// Whether a semantic-state projection registered since the last flush
@@ -9734,10 +9755,12 @@ impl<'a> BuildCx<'a> {
     }
 
     /// Runs `f` over this build's stores as a [`StructureCx`], for a view that
-    /// mounts its control-flow regions under the nodes it just built. A mount
-    /// frees nothing, so the context's effect store is a fresh empty one; a
-    /// build without the virtual-list registry (a list row's body) lends an
-    /// empty one too, so a list it mounts is not registered.
+    /// mounts its control-flow regions under the nodes it just built. The
+    /// window's effect store is out of reach, so the context's stands in: the
+    /// nodes `f` frees (a list row built again in place) keep their effects
+    /// until the window's store cancels them, before it next runs or adopts
+    /// any. A build without the virtual-list registry (a list row's body)
+    /// lends an empty one too, so a list it mounts is not registered.
     /// Requires a [`BuildCx::with_reactive`] cx (see [`BuildCx::state`]).
     ///
     /// [`StructureCx`]: crate::structure::StructureCx
@@ -9745,7 +9768,7 @@ impl<'a> BuildCx<'a> {
         &mut self,
         f: impl FnOnce(&mut crate::structure::StructureCx<'_>) -> R,
     ) -> R {
-        let mut effects = crate::reactive::EffectStore::default();
+        let mut effects = crate::reactive::EffectStore::stand_in();
         let mut spare = crate::virtual_list::VirtualLists::new();
         let mut cx = crate::structure::StructureCx {
             store: &mut *self.store,
@@ -9763,7 +9786,12 @@ impl<'a> BuildCx<'a> {
                 None => &mut spare,
             },
         };
-        f(&mut cx)
+        let out = f(&mut cx);
+        let orphans = effects.take_orphans();
+        if !orphans.is_empty() {
+            self.store.orphan_effects(orphans);
+        }
+        out
     }
 
     /// Watches the node `handle` names for the notices `kinds` names (see

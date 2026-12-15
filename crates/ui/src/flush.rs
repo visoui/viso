@@ -199,6 +199,9 @@ pub fn run_effects(
     effects: &mut EffectStore,
 ) -> EffectsRan {
     let mut done = EffectsRan::default();
+    // The effects of nodes a build freed out of the store's reach go first,
+    // so none of them runs for a node that is gone.
+    effects.cancel_orphans(store);
     // Run even with nothing queued: an empty run ends the last frame's effect
     // chain.
     let queued = effects.has_queued();

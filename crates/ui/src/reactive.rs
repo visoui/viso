@@ -732,6 +732,13 @@ pub struct EffectStore {
     /// Reused dependency cursor for the effects' reads, so a run allocates
     /// nothing for it.
     cursor: DepCursor,
+    /// Whether this store stands in for the window's during a build that
+    /// reached no effect store: it holds no effects, and the nodes freed
+    /// through it are kept in `orphans` for the window's store to cancel.
+    stands_in: bool,
+    /// The nodes freed through a stand-in store, whose effects the window's
+    /// store has not cancelled yet.
+    orphans: Vec<NodeId>,
 }
 
 /// The end of a node's effect chain.
@@ -745,6 +752,35 @@ impl EffectStore {
     /// A fresh, empty store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A store standing in for the window's where a build reaches none: a
+    /// node freed through it keeps its effects until
+    /// [`take_orphans`](Self::take_orphans) hands it to the window's.
+    pub(crate) fn stand_in() -> Self {
+        Self {
+            stands_in: true,
+            ..Self::default()
+        }
+    }
+
+    /// The nodes freed through this stand-in store.
+    pub(crate) fn take_orphans(&mut self) -> Vec<NodeId> {
+        core::mem::take(&mut self.orphans)
+    }
+
+    /// Cancels the effects of the nodes a build freed through a stand-in
+    /// store ([`NodeStore::orphan_effects`](crate::NodeStore)), each running
+    /// its cleanup, before anything else runs or is added. Returns how many
+    /// it cancelled.
+    pub fn cancel_orphans(&mut self, store: &mut crate::NodeStore) -> u32 {
+        let Some(orphans) = store.take_effect_orphans() else {
+            return 0;
+        };
+        orphans
+            .into_iter()
+            .map(|node| self.cancel_for_node(node))
+            .sum()
     }
 
     /// Register an effect scoped to `node`. The `body` is stored but not run
@@ -781,6 +817,9 @@ impl EffectStore {
     /// effect whose node was freed meanwhile is dropped. Returns how many it
     /// queued.
     pub fn adopt(&mut self, store: &mut crate::NodeStore) -> u32 {
+        // Effects of nodes freed where no store reached go before any added:
+        // a new node may reuse a freed node's slot.
+        self.cancel_orphans(store);
         let pending = std::mem::take(&mut store.pending_effects_mut().0);
         let mut queued = 0;
         for effect in pending {
@@ -1079,6 +1118,10 @@ impl EffectStore {
     /// resources deterministically. Walks the node's own chain, so its cost is
     /// the node's effect count. Returns how many effects were cancelled.
     pub fn cancel_for_node(&mut self, node: NodeId) -> u32 {
+        if self.stands_in {
+            self.orphans.push(node);
+            return 0;
+        }
         if self.live == 0 {
             return 0;
         }
@@ -1090,15 +1133,17 @@ impl EffectStore {
         while cursor != NO_EFFECT {
             let slot = &self.slots[cursor as usize];
             let next = slot.next;
-            // A chain holds only the effects of the node now in this slot: a
-            // freed node's effects were cancelled with it.
-            debug_assert_eq!(slot.node, node, "effect chain crossed nodes");
-            let id = EffectId {
-                index: cursor,
-                generation: slot.generation,
-            };
-            self.release(id);
-            cancelled += 1;
+            // A chain holds the effects of the node now in this slot, and
+            // until they are cancelled those of a node freed through a
+            // stand-in store before it: only `node`'s go.
+            if slot.node == node {
+                let id = EffectId {
+                    index: cursor,
+                    generation: slot.generation,
+                };
+                self.release(id);
+                cancelled += 1;
+            }
             cursor = next;
         }
         cancelled
@@ -1813,6 +1858,38 @@ mod tests {
     }
 
     // --- Effect -------------------------------------------------------------
+
+    #[test]
+    fn a_node_freed_out_of_the_stores_reach_has_its_effects_cancelled_before_any_runs() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let mut effects = EffectStore::new();
+        let n = state(&mut states, StateValue::Int(0));
+        let owner = sink_node(&mut store);
+        let log: Rc<RefCell<Vec<&'static str>>> = Rc::new(RefCell::new(Vec::new()));
+        let body_log = Rc::clone(&log);
+        let e = effects.alloc(owner, move |cx| {
+            cx.get(n);
+            body_log.borrow_mut().push("run");
+            let cl = Rc::clone(&body_log);
+            let cleanup: Cleanup = Box::new(move || cl.borrow_mut().push("cleanup"));
+            Some(cleanup)
+        });
+        assert!(effects.run(e, &mut states));
+        // A list row built again in place frees the old row's nodes through
+        // the stand-in store a build lends.
+        let mut stand_in = EffectStore::stand_in();
+        store.free_tree(owner, &mut stand_in, &mut Vec::new());
+        store.orphan_effects(stand_in.take_orphans());
+        // A write it read wakes it, yet the frame's effects cancel it first.
+        states.set(n, StateValue::Int(1));
+        let mut changed = Vec::new();
+        states.take_pending(&mut changed);
+        effects.wake(&changed);
+        crate::flush::run_effects(&mut store, &mut states, &mut effects);
+        assert_eq!(*log.borrow(), ["run", "cleanup"], "cancelled, not run");
+        assert!(!effects.run(e, &mut states), "the effect is gone");
+    }
 
     #[test]
     fn effect_dep_change_runs_cleanup_then_reruns() {
