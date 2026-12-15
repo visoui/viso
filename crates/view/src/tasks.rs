@@ -5,7 +5,8 @@
 //! runs until the task awaits a native's work, and the UI task that awaits it
 //! hands the result back in a continuation at the frame boundary, where the
 //! fiber resumes. A task that returns runs its `success` / `error` handler as a
-//! new transaction in the scope it started in.
+//! new transaction in the scope it started in; one that faults ends with no
+//! value, running its `cancelled` handler, and the fault is reported.
 //!
 //! The UI tasks belong to the node of the component instance that started
 //! them — the view's root, or the instance's root in region content — so
@@ -207,6 +208,13 @@ impl ViewHost {
             Ok(step) => step,
             Err(fault) => {
                 self.fault = Some(fault);
+                if let Sink::Handlers {
+                    cancelled: Some(cancelled),
+                    ..
+                } = &sink
+                {
+                    self.transact(cancelled, &[], &scope, cells);
+                }
                 self.make_room(slot, cells);
                 return None;
             }
@@ -297,7 +305,8 @@ impl ViewHost {
     }
 
     /// Ends task `token`, running its `done` handler with the value it
-    /// returned, and starts what its slot held.
+    /// returned, or its `cancelled` handler when it faulted (`None`), and
+    /// starts what its slot held.
     fn finish(&mut self, token: u64, value: Option<Value>, cells: &mut dyn StateCells) {
         let Some(at) = self.tasks.live.iter().position(|l| l.token == token) else {
             return;
@@ -310,6 +319,13 @@ impl ViewHost {
                     done: Some(done), ..
                 },
             ) => self.transact(done, &[value], &live.scope, cells),
+            (
+                None,
+                Sink::Handlers {
+                    cancelled: Some(cancelled),
+                    ..
+                },
+            ) => self.transact(cancelled, &[], &live.scope, cells),
             (value, Sink::Resource(loading)) => {
                 self.settle(token, loading, value, live.owner, cells);
             }

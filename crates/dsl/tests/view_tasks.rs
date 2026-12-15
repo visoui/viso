@@ -344,6 +344,52 @@ fn a_slot_policy_decides_what_a_start_does_while_one_runs() {
 }
 
 #[test]
+fn a_task_that_faults_runs_its_cancelled_handler() {
+    let source = r#"
+import viso::time;
+
+export component Boom {
+    state done = 0;
+    state cancels = 0;
+    task late(n: I64) -> I64 { await time::sleep(1s); 10 / n }
+    task early(n: I64) -> I64 { let x = 10 / n; await time::sleep(1s); x }
+    view {
+        Column {
+            width: 100dp;
+            height: 40dp;
+            Text {
+                width: 20dp; height: 20dp;
+                on click { start late(done) { success(v) { done = v; } cancelled { cancels += 1; } }; }
+            }
+            Text {
+                width: 20dp; height: 20dp;
+                on click { start early(done) { success(v) { done = v; } cancelled { cancels += 1; } }; }
+            }
+        }
+    }
+}
+"#;
+    let mut rt = Rt::mount(source);
+    rt.click(0);
+    assert_eq!(rt.fault(), None, "it faults once it wakes");
+    rt.ring();
+    let fault = rt.fault().expect("the fault is reported");
+    assert_eq!(fault.kind, FaultKind::DivideByZero);
+    assert_eq!(rt.ints(["done", "cancels"]), [Some(0), Some(1)]);
+    assert_eq!(rt.store.task_count(), 0);
+
+    let mut rt = Rt::mount(source);
+    rt.click(1);
+    assert_eq!(
+        rt.fault().map(|f| f.kind),
+        Some(FaultKind::DivideByZero),
+        "before its first await"
+    );
+    assert_eq!(rt.ints(["done", "cancels"]), [Some(0), Some(1)]);
+    assert_eq!(rt.store.task_count(), 0);
+}
+
+#[test]
 fn a_task_reading_state_after_it_suspended_faults() {
     let source = r#"
 import viso::time;

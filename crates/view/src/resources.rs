@@ -6,7 +6,9 @@
 //! after the `debounce` delay when the policy sets one. The task's `Ok` value
 //! settles the state to `ready`, its `Err` to `error`, as one transaction, but
 //! only while the key is still the one it loaded: a stale result never
-//! overwrites the state of a newer key. `keep_latest` cancels the load in
+//! overwrites the state of a newer key. A loader that faults leaves the state
+//! where it stood before the load — `reloading(v)` goes back to `ready(v)`,
+//! `loading` to `idle` — and the fault is reported. `keep_latest` cancels the load in
 //! flight when the key changes; without it, that load finishes and fills the
 //! cache. `cache_for(d)` keeps a value under its key for `d` after it settled,
 //! and a key that comes back within it settles at once without loading;
@@ -38,6 +40,7 @@ use crate::host::{StateCells, ViewHost};
 use crate::tasks::Sink;
 
 /// The tags of the `ResourceState` variants.
+const IDLE: i64 = 0;
 const LOADING: i64 = 1;
 const READY: u32 = 2;
 const ERROR: u32 = 3;
@@ -261,6 +264,7 @@ impl Resource {
             None => self.owner,
         };
         let Some(start) = view.run_load(self.loader, scope, cells) else {
+            self.fall_back(&mut view, cells);
             return;
         };
         let sink = Sink::Resource(Loading {
@@ -268,13 +272,32 @@ impl Resource {
             load: self.load,
             key: key.clone(),
         });
-        if let Some(token) = view.run_start(start, None, sink, scope.clone(), owner, cells) {
-            self.store.borrow_mut().flights.push(Flight {
+        match view.run_start(start, None, sink, scope.clone(), owner, cells) {
+            Some(token) => self.store.borrow_mut().flights.push(Flight {
                 token,
                 key,
                 waiters: vec![Rc::downgrade(self)],
-            });
+            }),
+            None => self.fall_back(&mut view, cells),
         }
+    }
+
+    /// Takes the state back to where it stood before a load that ended with
+    /// no result: the value it held, else `idle`.
+    fn fall_back(&self, view: &mut ViewHost, cells: &mut dyn StateCells) {
+        let scope = &self.mount.scope;
+        let back = match view.evaluate(self.load.state, scope, None, &*cells) {
+            Ok(Value::Agg(agg)) if agg.tag == RELOADING => {
+                payload(READY, agg.fields.first().cloned().unwrap_or_default())
+            }
+            Ok(Value::Int(LOADING)) => Value::Int(IDLE),
+            Ok(_) => return,
+            Err(fault) => {
+                view.record_fault(fault);
+                return;
+            }
+        };
+        view.dispatch(self.load.write, back, scope, cells);
     }
 }
 
@@ -311,20 +334,30 @@ impl ViewHost {
                 None => Vec::new(),
             }
         };
-        let Some(value) = value else {
-            return;
+        let current = |resource: &Resource, epoch: u64| {
+            resource.mount.epoch() == epoch
+                && resource.run.borrow().key.as_ref() == Some(&loading.key)
         };
         let state = match &value {
-            Value::Agg(agg) if agg.tag <= 1 && agg.fields.len() == 1 => {
+            Some(Value::Agg(agg)) if agg.tag <= 1 && agg.fields.len() == 1 => {
                 let tag = if agg.tag == 0 { READY } else { ERROR };
                 payload(tag, agg.fields[0].clone())
             }
+            // A loader that faulted, or returned no `Result`, settles nothing:
+            // each resource waiting on it goes back to where it stood.
             _ => {
-                self.fault = Some(viso_behavior::Fault {
-                    kind: FaultKind::Internal,
-                    at: None,
-                    message: "a resource's loader returned no `Result`".to_owned(),
-                });
+                if value.is_some() {
+                    self.fault = Some(viso_behavior::Fault {
+                        kind: FaultKind::Internal,
+                        at: None,
+                        message: "a resource's loader returned no `Result`".to_owned(),
+                    });
+                }
+                for resource in waiters.iter().filter_map(Weak::upgrade) {
+                    if current(&resource, self.epoch) {
+                        resource.fall_back(self, cells);
+                    }
+                }
                 return;
             }
         };
@@ -374,9 +407,7 @@ impl ViewHost {
             }
         }
         for resource in waiters.iter().filter_map(Weak::upgrade) {
-            let current = resource.mount.epoch() == self.epoch
-                && resource.run.borrow().key.as_ref() == Some(&loading.key);
-            if current {
+            if current(&resource, self.epoch) {
                 self.dispatch(
                     resource.load.write,
                     state.clone(),

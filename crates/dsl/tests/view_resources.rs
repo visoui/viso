@@ -265,6 +265,67 @@ fn a_resource_loads_on_mount_and_settles_ready_or_error() {
     assert_eq!(rt.store.task_count(), 0);
 }
 
+/// A resource whose loader faults at `q == 2`, after its await or, with
+/// `early`, before it.
+fn faulting(early: bool) -> String {
+    let (before, after) = if early {
+        ("let x = 10 / (n - 2);", "Ok(x)")
+    } else {
+        ("", "Ok(10 / (n - 2))")
+    };
+    format!(
+        r#"
+import viso::time;
+
+export component Search {{
+    state q = 1;
+    resource r: Resource<I64, String> {{ load = fetch(q); key = q; }}
+    task fetch(n: I64) -> Result<I64, String> {{ {before} await time::sleep(1s); {after} }}
+    view {{
+        Column {{
+            width: 100dp;
+            height: 40dp;
+            Text {{ width: 20dp; height: 20dp; on click {{ q += 1; }} }}
+        }}
+    }}
+}}
+"#
+    )
+}
+
+#[test]
+fn a_loader_that_faults_leaves_the_state_where_it_stood() {
+    for early in [false, true] {
+        let mut rt = Rt::mount(&faulting(early));
+        rt.ring();
+        assert_eq!(state(&rt, "r"), "ready(-10)");
+        rt.click(0);
+        if !early {
+            assert_eq!(state(&rt, "r"), "reloading(-10)");
+            rt.ring();
+        }
+        assert_eq!(
+            state(&rt, "r"),
+            "ready(-10)",
+            "back to the value it held (early: {early})"
+        );
+        assert_eq!(
+            rt.fault().map(|f| f.kind),
+            Some(viso_behavior::FaultKind::DivideByZero)
+        );
+        rt.click(0);
+        rt.ring();
+        assert_eq!(state(&rt, "r"), "ready(10)", "the next key loads");
+    }
+    // With no value to go back to, `loading` goes back to `idle`.
+    let source = faulting(false).replace("state q = 1;", "state q = 2;");
+    let mut rt = Rt::mount(&source);
+    assert_eq!(state(&rt, "r"), "loading");
+    rt.ring();
+    assert_eq!(state(&rt, "r"), "idle");
+    assert_eq!(rt.store.task_count(), 0);
+}
+
 #[test]
 fn a_stale_load_never_overwrites_a_newer_key() {
     // keep_latest cancels the load in flight.
