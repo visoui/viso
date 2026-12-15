@@ -322,7 +322,9 @@ impl NodeStore {
             playhead: 0.0,
             length,
             rate: timeline.rate,
-            playing: !timeline.paused,
+            // At rate zero nothing moves: it waits as if paused, so it beats
+            // no frame.
+            playing: !timeline.paused && timeline.rate != 0.0,
             reduced: timeline.reduced,
             on_end: timeline.on_end,
         };
@@ -627,6 +629,18 @@ mod tests {
         assert!((opacity(&store, a) - 0.5).abs() < 1e-4);
         assert_eq!(opacity(&store, b), 0.0);
         assert_eq!(store.timeline_time(id), Some(MS(50)));
+    }
+
+    #[test]
+    fn a_timeline_at_rate_zero_waits_and_beats_nothing() {
+        let (mut store, nodes) = leaves(1);
+        let id = store.play_timeline(Timeline::new().track(nodes[0], fade_in()).rate(0.0));
+        assert!(
+            !store.is_transitioning(),
+            "nothing moves, so no frame is asked"
+        );
+        assert!(!store.is_timeline_playing(id));
+        assert_eq!(opacity(&store, nodes[0]), 0.0);
     }
 
     #[test]
