@@ -612,30 +612,28 @@ impl Value {
     }
 }
 
-/// Structural equality; floats compare by IEEE rules (`NaN != NaN`), closures
-/// and handles by identity.
 impl Value {
-    /// Whether `other` is this value unchanged: the same shared string or
-    /// list, or one equal to it. Unlike `==` it holds for a list
-    /// holding a NaN compared with itself, and it answers for a shared value
-    /// without comparing what it holds.
+    /// Whether `other` is this value unchanged: the same shared string, list
+    /// or aggregate, answered without comparing what it holds, or one equal
+    /// to it.
     pub fn same(&self, other: &Value) -> bool {
-        match (self, other) {
-            (Value::Str(a), Value::Str(b)) => Rc::ptr_eq(a, b) || a == b,
-            (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b) || a == b,
-            _ => self == other,
-        }
+        self == other
     }
 }
 
+/// Structural equality; floats compare by IEEE rules (`NaN != NaN`), closures
+/// and handles by identity, and a shared string, list or aggregate equals
+/// itself whatever it holds.
 impl PartialEq for Value {
     fn eq(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Nil, Value::Nil) => true,
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a == b,
-            (Value::Str(a), Value::Str(b)) => a == b,
-            (Value::List(a), Value::List(b)) => a == b,
+            // A shared string or list is itself without a look at what it
+            // holds, as an aggregate is.
+            (Value::Str(a), Value::Str(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b) || a == b,
             (Value::Agg(a), Value::Agg(b)) => a == b,
             (Value::Closure(a), Value::Closure(b)) => Rc::ptr_eq(a, b),
             (Value::Handle(a), Value::Handle(b)) => Rc::ptr_eq(a, b),
@@ -804,6 +802,15 @@ impl fmt::Display for Text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_list_equals_itself_without_a_look_inside() {
+        let list = Value::List(Rc::new(alloc::vec![Value::Float(f64::NAN)]));
+        assert!(list == list.clone(), "the same list, NaN and all");
+        let copy = Value::List(Rc::new(alloc::vec![Value::Float(f64::NAN)]));
+        assert!(list != copy, "another list compares what it holds");
+        assert!(list.same(&list.clone()));
+    }
 
     #[test]
     fn an_aggregate_is_one_allocation_sized_to_its_fields() {
