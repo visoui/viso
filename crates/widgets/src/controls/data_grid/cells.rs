@@ -470,7 +470,7 @@ fn build_in(
     place: usize,
 ) -> NodeId {
     let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, strip);
-    build_cell(grid, &mut cx, logical, place)
+    cx.owned(|cx| build_cell(grid, cx, logical, place))
 }
 
 /// The rows mounted, as `(logical, host)`.

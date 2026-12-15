@@ -471,7 +471,7 @@ impl Component for Document {
             };
             cx.flex(style, |cx| {
                 for top in &parsed.blocks {
-                    let node = env.block(cx, &top.block);
+                    let node = cx.owned(|cx| env.block(cx, &top.block));
                     hosts.push(Host::new(node, top, std::mem::take(&mut env.tasks)));
                 }
             })
@@ -629,7 +629,7 @@ impl Shown {
             let node = {
                 let mut b = BuildCx::with_parent(cx.store, cx.states, cx.bindings, root)
                     .with_lists(cx.lists);
-                env.block(&mut b, &top.block)
+                b.owned(|b| env.block(b, &top.block))
             };
             if anchor.is_some() {
                 cx.store.arena_detach(node);

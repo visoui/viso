@@ -464,6 +464,7 @@ pub trait GpuBackend: 'static :: fn destroy_surface(&mut self, id: SurfaceId)
 pub trait GpuBackend: 'static :: fn destroy_texture(&mut self, id: TextureId)
 pub trait GpuBackend: 'static :: fn encode(&mut self, list: &DrawList<'_>)
 pub trait GpuBackend: 'static :: fn finished_frame_times(&mut self, out: &mut Vec<(u64, u64)>)
+pub trait GpuBackend: 'static :: fn flush(&mut self)
 pub trait GpuBackend: 'static :: fn frame_age(&self, frame: Frame) -> u32
 pub trait GpuBackend: 'static :: fn frame_epoch(&self) -> u64
 pub trait GpuBackend: 'static :: fn import_external(&mut self, image: &ExternalImage) -> Option<TextureId>

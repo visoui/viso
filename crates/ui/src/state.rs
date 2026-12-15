@@ -477,6 +477,12 @@ impl StateStore {
         self.slots.len()
     }
 
+    /// How many cells are live. Cold: it counts them, for a test or an
+    /// inspector.
+    pub fn live_count(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.occupied).count()
+    }
+
     /// Attach a durable [`StateKey`] to a live cell, so a later hot reload can
     /// find it by identity. Cold path (build/reload only). A key already mapped
     /// is repointed to `id`; the id must be live for the mapping to land.

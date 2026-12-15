@@ -223,6 +223,7 @@ impl EffectStore :: pub fn alloc_when( &mut self, node: NodeId, when: impl FnMut
 impl EffectStore :: pub fn cancel(&mut self, id: EffectId) -> bool
 impl EffectStore :: pub fn cancel_all(&mut self) -> u32
 impl EffectStore :: pub fn cancel_for_node(&mut self, node: NodeId) -> u32
+impl EffectStore :: pub fn cancel_orphans(&mut self, store: &mut crate::NodeStore) -> u32
 impl EffectStore :: pub fn has_queued(&self) -> bool
 impl EffectStore :: pub fn is_live(&self, id: EffectId) -> bool
 impl EffectStore :: pub fn new() -> Self
@@ -1257,6 +1258,7 @@ impl StateStore :: pub fn has_pending(&self) -> bool
 impl StateStore :: pub fn id_for_key(&self, key: StateKey) -> Option<StateId>
 impl StateStore :: pub fn is_live(&self, id: StateId) -> bool
 impl StateStore :: pub fn key_of(&self, id: StateId) -> Option<StateKey>
+impl StateStore :: pub fn live_count(&self) -> usize
 impl StateStore :: pub fn live_id(&self, index: u32) -> Option<StateId>
 impl StateStore :: pub fn mark_adaptive_scope(&mut self, node: NodeId, basis: Option<f32>)
 impl StateStore :: pub fn mark_avoiding(&mut self, node: NodeId, avoid: Avoid, base: Inset)
@@ -1274,6 +1276,7 @@ impl StateStore :: pub fn slot_count(&self) -> usize
 impl StateStore :: pub fn take_color_scheme_ask(&mut self) -> Option<Option<ColorScheme>>
 impl StateStore :: pub fn take_pending(&mut self, out: &mut Vec<StateId>)
 impl StateStore :: pub fn take_window_title_ask(&mut self) -> Option<String>
+impl StateStore :: pub fn touch(&mut self, id: StateId) -> bool
 impl StateStore :: pub fn unmark_adaptive_scope(&mut self, node: NodeId) -> bool
 impl StateStore :: pub fn unmark_avoiding(&mut self, node: NodeId) -> bool
 impl StateStore :: pub fn update_env(&mut self, change: impl FnOnce(&mut Environment)) -> bool
@@ -1470,6 +1473,7 @@ impl<'a> BuildCx<'a> :: pub fn new(store: &'a mut NodeStore) -> Self
 impl<'a> BuildCx<'a> :: pub fn on_key( &mut self, handle: Handle, handler: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Handle
 impl<'a> BuildCx<'a> :: pub fn on_pointer( &mut self, handle: Handle, handler: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Handle
 impl<'a> BuildCx<'a> :: pub fn opacity(&mut self, handle: Handle, opacity: f32) -> Handle
+impl<'a> BuildCx<'a> :: pub fn owned<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R
 impl<'a> BuildCx<'a> :: pub fn padded_leaf(&mut self, style: LeafStyle, padding: Inset) -> Handle
 impl<'a> BuildCx<'a> :: pub fn page(&mut self, handle: Handle, page: Option<usize>) -> Handle
 impl<'a> BuildCx<'a> :: pub fn parent(&self) -> Option<NodeId>

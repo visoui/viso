@@ -22,7 +22,8 @@
 //!   instance.
 //! - **Absolute edges**, `(cell, node, classes)`: edges bound outside every
 //!   instance, and the edges of an instance that is not a regular instance of
-//!   its template. An instance's absolute edges die with it.
+//!   its template. An instance's absolute edges die with it; the others are
+//!   swept out once their node or cell is gone.
 //! - **Dynamic edges**, registered at runtime (by a dynamic script or a
 //!   `Computed` re-eval), stored apart so the dynamic fallback never defines
 //!   the cost of the static path.
@@ -186,6 +187,9 @@ pub struct BindingFootprint {
 
 const NONE: u32 = u32::MAX;
 
+/// The fewest nodes freed between two sweeps of the edges of gone nodes.
+const SWEEP_AFTER: u64 = 256;
+
 /// A template edge as stored: the target's offset and the classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Edge {
@@ -347,6 +351,9 @@ pub struct BindingTable {
     canon: Edges,
     external: Vec<u32>,
     freed: Vec<u32>,
+    /// The store's freed-node count when the edges of gone nodes and cells
+    /// were last swept out.
+    swept: u64,
     /// Reactive-path observability. Bumped at bind time (dynamic
     /// subscriptions / fallback nodes) and at evaluation time (static/dynamic
     /// edges walked). Strippable; never gates correctness.
@@ -639,6 +646,26 @@ impl BindingTable {
         store: &mut NodeStore,
         states: &mut StateStore,
     ) {
+        let sizes = self
+            .live_template(template)
+            .map(|t| &self.templates[t as usize])
+            .map(|t| (t.nodes, t.states));
+        self.open(sizes, store, states);
+    }
+
+    /// Start building a unit: an instance of no template, whose nodes and
+    /// cells are ordinary slots, freed one by one with it.
+    pub(crate) fn begin_unit(&mut self, store: &mut NodeStore, states: &mut StateStore) {
+        self.open(None, store, states);
+    }
+
+    /// Finish the unit the innermost [`begin_unit`](Self::begin_unit)
+    /// started.
+    pub(crate) fn end_unit(&mut self, store: &mut NodeStore, states: &mut StateStore) {
+        self.close(None, store, states);
+    }
+
+    fn open(&mut self, sizes: Option<(u32, u32)>, store: &mut NodeStore, states: &mut StateStore) {
         let instance = match self.instance_free.pop() {
             Some(instance) => instance,
             None => {
@@ -656,10 +683,6 @@ impl BindingTable {
                 self.bases.len() as u32 - 1
             }
         };
-        let sizes = self
-            .live_template(template)
-            .map(|t| &self.templates[t as usize])
-            .map(|t| (t.nodes, t.states));
         store.open_scope(instance, sizes.map(|(n, _)| n).filter(|&n| n > 0));
         states.open_scope(sizes.map(|(_, s)| s).filter(|&s| s > 0));
         self.scopes.push(BindScope {
@@ -679,6 +702,15 @@ impl BindingTable {
     pub fn end_instance(
         &mut self,
         template: &mut Template,
+        store: &mut NodeStore,
+        states: &mut StateStore,
+    ) {
+        self.close(Some(template), store, states);
+    }
+
+    fn close(
+        &mut self,
+        template: Option<&mut Template>,
         store: &mut NodeStore,
         states: &mut StateStore,
     ) {
@@ -720,7 +752,9 @@ impl BindingTable {
         }
 
         let mut regular = None;
-        if let (Some(node_block), Some(cell_block)) = (node_block, cell_block) {
+        if let (Some(template), Some(node_block), Some(cell_block)) =
+            (template, node_block, cell_block)
+        {
             canonical(
                 &self.bind_log[binds.clone()],
                 node_block,
@@ -832,7 +866,28 @@ impl BindingTable {
         }
         freed.clear();
         self.freed = freed;
+        let gone = store.freed_count().saturating_sub(self.swept);
+        if gone >= (self.abs_live as u64).max(SWEEP_AFTER) {
+            self.swept = store.freed_count();
+            self.sweep(store, states);
+        }
         dropped
+    }
+
+    /// Drop the absolute edges bound outside every instance whose node or
+    /// cell is gone, which no change can mark again. Run once as many nodes
+    /// were freed as there are edges, so it costs each freed node a constant.
+    fn sweep(&mut self, store: &NodeStore, states: &StateStore) {
+        for at in 0..self.abs.len() as u32 {
+            let edge = self.abs[at as usize];
+            if edge.linked
+                && edge.owner == NONE
+                && !(store.arena().is_live(edge.node) && states.is_live(edge.state))
+            {
+                self.unlink(at);
+                self.free_abs(at);
+            }
+        }
     }
 
     /// Drop instance `instance`, whose nodes are all freed.
@@ -1634,5 +1689,76 @@ mod instance_tests {
         };
         assert_eq!(w.states.get(cell), Some(StateValue::Int(3)));
         assert_eq!(w.bindings.footprint().instances, 0);
+    }
+
+    /// One owned build under the root: a cell of its own bound to its node,
+    /// and the shared cell bound to it too. Returns `(cell, node)`.
+    fn owned(w: &mut World) -> (StateId, NodeId) {
+        let shared = w.shared;
+        let mut cx = BuildCx::with_parent(&mut w.store, &mut w.states, &mut w.bindings, w.root);
+        cx.owned(|cx| {
+            let cell = cx.state(StateValue::Int(0));
+            let node = cx.leaf(LeafStyle::default());
+            cx.bind(cell, node, DirtyClass::PAINT);
+            cx.bind(shared, node, DirtyClass::PAINT);
+            (cell, node.id())
+        })
+    }
+
+    #[test]
+    fn an_owned_build_frees_its_cells_and_edges_with_its_nodes() {
+        let mut w = World::new();
+        let (cell, node) = owned(&mut w);
+        w.free(node);
+        assert!(!w.states.is_live(cell), "the cell goes with the node");
+        let left = w.bindings.footprint();
+        assert_eq!((left.instances, left.absolute_edges), (0, 0));
+        assert_eq!(w.bindings.for_state(w.shared).count(), 0);
+        // Built again and again, it holds no more than one build's worth.
+        let (cell, node) = owned(&mut w);
+        w.free(node);
+        let slots = (w.states.slot_count(), w.store.arena().slot_count());
+        for _ in 0..100 {
+            let (_, node) = owned(&mut w);
+            w.free(node);
+        }
+        assert_eq!((w.states.slot_count(), w.store.arena().slot_count()), slots);
+        assert!(!w.states.is_live(cell));
+    }
+
+    #[test]
+    fn the_edges_of_freed_nodes_are_swept_out() {
+        let mut w = World::new();
+        let shared = w.shared;
+        for _ in 0..4 * SWEEP_AFTER {
+            let node = {
+                let mut cx =
+                    BuildCx::with_parent(&mut w.store, &mut w.states, &mut w.bindings, w.root);
+                let node = cx.leaf(LeafStyle::default());
+                cx.bind(shared, node, DirtyClass::PAINT);
+                node.id()
+            };
+            w.free(node);
+        }
+        assert!(
+            w.bindings.footprint().absolute_edges <= SWEEP_AFTER as usize,
+            "{} edges left",
+            w.bindings.footprint().absolute_edges
+        );
+        // A live node keeps its edge through a sweep.
+        let kept = {
+            let mut cx = BuildCx::with_parent(&mut w.store, &mut w.states, &mut w.bindings, w.root);
+            let node = cx.leaf(LeafStyle::default());
+            cx.bind(shared, node, DirtyClass::PAINT);
+            node.id()
+        };
+        for _ in 0..2 * SWEEP_AFTER {
+            let node = BuildCx::with_parent(&mut w.store, &mut w.states, &mut w.bindings, w.root)
+                .leaf(LeafStyle::default())
+                .id();
+            w.free(node);
+        }
+        let marks: Vec<NodeId> = w.bindings.for_state(shared).map(|b| b.node).collect();
+        assert_eq!(marks, [kept]);
     }
 }

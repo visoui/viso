@@ -9682,8 +9682,11 @@ impl<'a> BuildCx<'a> {
     }
 
     /// Allocate a reactive state cell with an initial value, returning its id.
-    /// App-scoped: the app stashes the id and reads/writes it from handlers via
-    /// an event context. Cold, build-time — not a hot path. Requires a cx built
+    /// The app stashes the id and reads/writes it from handlers via an event
+    /// context. Built inside [`BuildCx::owned`] or an
+    /// [`instance`](BuildCx::instance), the cell is freed once every node that
+    /// unit built is; elsewhere it lives as long as the app. Cold, build-time —
+    /// not a hot path. Requires a cx built
     /// with [`BuildCx::with_reactive`]; a node-only cx has no state store and
     /// this panics (a facade-construction invariant — a user only ever receives
     /// a reactive cx, through `Application::build`).
@@ -9766,6 +9769,28 @@ impl<'a> BuildCx<'a> {
             (self.states.as_deref_mut(), self.bindings.as_deref_mut())
         {
             bindings.end_instance(template, self.store, states);
+        }
+        out
+    }
+
+    /// Builds `f` as one unit that owns the cells it allocates through
+    /// [`BuildCx::state`] and the edges it binds: once every node it built is
+    /// freed, they go too. For structure built again and again outside a
+    /// list or a region (rows a structure hook rebuilds, a closable tab), so
+    /// the cells of each build do not outlive it. Without a
+    /// [`BuildCx::with_reactive`] cx it just runs `f`.
+    pub fn owned<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let (Some(states), Some(bindings)) =
+            (self.states.as_deref_mut(), self.bindings.as_deref_mut())
+        else {
+            return f(self);
+        };
+        bindings.begin_unit(self.store, states);
+        let out = f(self);
+        if let (Some(states), Some(bindings)) =
+            (self.states.as_deref_mut(), self.bindings.as_deref_mut())
+        {
+            bindings.end_unit(self.store, states);
         }
         out
     }

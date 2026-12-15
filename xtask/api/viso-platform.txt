@@ -879,6 +879,7 @@ pub fn clipboard_shortcut(code: KeyCode, m: Modifiers) -> Option<ClipboardShortc
 pub fn create_app() -> Result<Box<dyn PlatformApp>, PlatformError>
 pub fn create_headless_app() -> Box<dyn PlatformApp>
 pub fn create_native() -> Result<Box<dyn PlatformApp>, PlatformError>
+pub fn crossed_resident_limit() -> bool
 pub fn dispatch()
 pub fn end_run()
 pub fn enter()

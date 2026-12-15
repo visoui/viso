@@ -368,6 +368,20 @@ fn closing_frees_the_tab_and_selects_the_one_before() {
 }
 
 #[test]
+fn a_closed_tab_frees_its_cells() {
+    let (p, start) = layout();
+    let at = start.store();
+    let open = start.states().live_count();
+    let close_two = click(middle(at, close_of(at, p.buttons[2])));
+    let close_three = click(middle(at, close_of(at, p.buttons[3])));
+    let app = run(&[close_two.clone()]);
+    let one = open - app.states().live_count();
+    assert!(one > 0, "closing a tab frees no cell");
+    let app = run(&[close_two, close_three]);
+    assert_eq!(open - app.states().live_count(), 2 * one);
+}
+
+#[test]
 fn a_tab_dragged_along_the_strip_takes_another_place() {
     let (p, start) = layout();
     let at = start.store();

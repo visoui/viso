@@ -176,21 +176,24 @@ impl Sides {
             };
             look.resting = resting(marked);
             let p = Rc::clone(sides);
-            let flat = flat_button(
-                &mut b,
-                &self.items[i],
-                look,
-                Role::ListItem,
-                action(move |ev| p.mark(ev, i)),
-            );
-            b.semantic_state(
-                flat.node,
-                SemanticState {
-                    selected: Some(marked),
-                    ..SemanticState::default()
-                },
-            );
-            self.rows.borrow_mut()[i] = Some(flat.node.id());
+            let node = b.owned(|b| {
+                let flat = flat_button(
+                    b,
+                    &self.items[i],
+                    look,
+                    Role::ListItem,
+                    action(move |ev| p.mark(ev, i)),
+                );
+                b.semantic_state(
+                    flat.node,
+                    SemanticState {
+                        selected: Some(marked),
+                        ..SemanticState::default()
+                    },
+                );
+                flat.node.id()
+            });
+            self.rows.borrow_mut()[i] = Some(node);
         }
         s.store.mark_dirty(
             host,

@@ -279,9 +279,11 @@ impl Component for TagField {
                     let p = Rc::clone(&parts);
                     let node = {
                         let mut b = BuildCx::with_parent(s.store, s.states, s.bindings, root);
-                        chip(tag.as_str())
-                            .on_remove(move |ev| p.remove(ev, i))
-                            .build(&mut b);
+                        b.owned(|b| {
+                            chip(tag.as_str())
+                                .on_remove(move |ev| p.remove(ev, i))
+                                .build(b);
+                        });
                         s.store.arena().children(root).last()
                     };
                     if let Some(node) = node {

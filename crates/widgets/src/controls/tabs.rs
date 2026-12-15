@@ -584,42 +584,46 @@ impl Component for Tabs {
                             },
                             |cx| {
                                 for (i, tab) in self.tabs.iter().enumerate() {
-                                    let closable = self.closable && !tab.permanent;
-                                    let mut close = None;
-                                    let button = cx.flex(
-                                        FlexStyle {
-                                            axis: Axis::Row,
-                                            gap: LengthToken::SpacingSmall.dp(),
-                                            padding: style.padding,
-                                            align: Align::Center,
-                                            justify: Justify::Start,
-                                            size: Sizing {
-                                                width: Length::Fit,
-                                                height: Length::Fit,
+                                    // A tab's cells go with its button when
+                                    // the tab is closed.
+                                    built.push(cx.owned(|cx| {
+                                        let closable = self.closable && !tab.permanent;
+                                        let mut close = None;
+                                        let button = cx.flex(
+                                            FlexStyle {
+                                                axis: Axis::Row,
+                                                gap: LengthToken::SpacingSmall.dp(),
+                                                padding: style.padding,
+                                                align: Align::Center,
+                                                justify: Justify::Start,
+                                                size: Sizing {
+                                                    width: Length::Fit,
+                                                    height: Length::Fit,
+                                                },
+                                                style: if initial == Some(i) {
+                                                    style.selected
+                                                } else {
+                                                    style.deselected
+                                                },
                                             },
-                                            style: if initial == Some(i) {
-                                                style.selected
-                                            } else {
-                                                style.deselected
+                                            |cx| {
+                                                label(tab.caption.clone())
+                                                    .color(style.caption)
+                                                    .build(cx);
+                                                if closable {
+                                                    close = Some(close_button(cx, style));
+                                                }
                                             },
-                                        },
-                                        |cx| {
-                                            label(tab.caption.clone())
-                                                .color(style.caption)
-                                                .build(cx);
-                                            if closable {
-                                                close = Some(close_button(cx, style));
-                                            }
-                                        },
-                                    );
-                                    let on = cx.state(StateValue::Bool(initial == Some(i)));
-                                    let hover = cx.state(StateValue::Bool(false));
-                                    built.push(Built {
-                                        button,
-                                        close,
-                                        on,
-                                        hover,
-                                    });
+                                        );
+                                        let on = cx.state(StateValue::Bool(initial == Some(i)));
+                                        let hover = cx.state(StateValue::Bool(false));
+                                        Built {
+                                            button,
+                                            close,
+                                            on,
+                                            hover,
+                                        }
+                                    }));
                                 }
                             },
                         ));
@@ -635,16 +639,18 @@ impl Component for Tabs {
                     },
                     |cx| {
                         for (i, tab) in self.tabs.iter().enumerate() {
-                            let panel = cx.flex(
-                                FlexStyle {
-                                    axis: Axis::Column,
-                                    align: Align::Stretch,
-                                    justify: Justify::Start,
-                                    size: Sizing::fill(),
-                                    ..FlexStyle::default()
-                                },
-                                |cx| (tab.panel)(cx),
-                            );
+                            let panel = cx.owned(|cx| {
+                                cx.flex(
+                                    FlexStyle {
+                                        axis: Axis::Column,
+                                        align: Align::Stretch,
+                                        justify: Justify::Start,
+                                        size: Sizing::fill(),
+                                        ..FlexStyle::default()
+                                    },
+                                    |cx| (tab.panel)(cx),
+                                )
+                            });
                             cx.set_hidden(panel, initial != Some(i));
                             cx.semantics(
                                 panel,
