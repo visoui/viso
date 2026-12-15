@@ -755,8 +755,9 @@ fn last_chain(writes: &[(u32, u8)], cell: u32) -> Option<u8> {
         .map(|i| writes[i].1)
 }
 
-/// How many frames in a row an effect may run only because effects wrote what
-/// it reads before it is cut as a cycle: the same bound one frame's flush has.
+/// How long a chain of effects, each woken a frame after the one before wrote
+/// what it reads, may grow before its last is cut as a cycle: the same bound
+/// one frame's flush has.
 const EFFECT_CHAIN: u8 = crate::flush::SETTLE_ROUNDS as u8;
 
 impl EffectStore {
