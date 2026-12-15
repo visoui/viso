@@ -4584,6 +4584,14 @@ impl GpuBackend for VulkanBackend {
         self.present_with_damage(frame, &[]);
     }
 
+    fn flush(&mut self) {
+        if self.lost.get() || self.acquired.is_some() {
+            return;
+        }
+        self.submit(None, None);
+        self.reclaim_completed();
+    }
+
     fn frame_age(&self, frame: Frame) -> u32 {
         let Some(s) = self.surfaces.get(frame.surface.into()) else {
             return 0;

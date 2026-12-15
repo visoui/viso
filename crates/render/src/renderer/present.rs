@@ -1313,6 +1313,8 @@ impl Renderer {
             p.stats.damage_px = 0;
             p.stats.damage_rects = 0;
             p.region = Region::Empty;
+            // What the frame wrote without changing what shows still goes.
+            backend.flush();
             return;
         }
         // The drawable can be momentarily unavailable (surface out of date after a
@@ -1320,6 +1322,7 @@ impl Renderer {
         // skip this frame; the next one diffs against the same presented frame, so
         // it redraws what this one would have.
         let Some(frame) = backend.begin_frame(surface) else {
+            backend.flush();
             return;
         };
         let bounds = Rect::new(0.0, 0.0, viewport[0], viewport[1]);

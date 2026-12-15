@@ -258,6 +258,10 @@ impl GpuBackend for WebBackend {
         each!(self, b => b.present(frame))
     }
 
+    fn flush(&mut self) {
+        each!(self, b => b.flush())
+    }
+
     fn frame_age(&self, frame: Frame) -> u32 {
         each!(self, b => b.frame_age(frame))
     }

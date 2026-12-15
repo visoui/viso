@@ -2255,6 +2255,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                                     self.profiler.count(count, value);
                                 }
                             }
+                        } else {
+                            // What a window not drawn wrote still goes to the
+                            // GPU, so its staging and what it holds are freed.
+                            gpu.backend.flush();
                         }
                     }
                 }

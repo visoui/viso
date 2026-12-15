@@ -716,6 +716,14 @@ pub trait GpuBackend: 'static {
     /// can reclaim anything that was awaiting this frame's completion.
     fn present(&mut self, frame: Frame);
 
+    /// Submit the writes recorded since the last submission when no frame
+    /// is begun: a surface not drawn (a hidden window) still writes buffers
+    /// and textures, and a backend that records them for the next present
+    /// would hold their staging, and what they keep alive, until it came.
+    /// Reclaims what finished work retired. A backend that writes at once
+    /// does nothing.
+    fn flush(&mut self) {}
+
     /// How many presents ago the drawable of `frame` was last presented — `1`
     /// when it holds the frame presented just before, `n` when it holds the
     /// one `n` presents ago — or `0` when its contents are undefined (a fresh
