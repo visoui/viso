@@ -114,6 +114,9 @@ pub const COALESCE: Duration = Duration::from_millis(5);
 /// How long a batch that keeps growing waits at most after its first change.
 pub const COALESCE_LIMIT: Duration = Duration::from_millis(50);
 
+/// How long an app may take to answer a patch before the wait is reported.
+const ANSWER_WAIT: Duration = Duration::from_secs(10);
+
 /// What a World Rebuild keeps of a running game: the player stays where the
 /// developer left them while the level around them is built again.
 const KEEP: Rebuild = Rebuild::KeepPlaces;
@@ -270,6 +273,8 @@ struct InFlight {
     compile_us: u64,
     /// What the connection had carried to the runtime before it.
     bytes_before: u64,
+    /// Whether the wait for its answer was reported as long.
+    overdue: bool,
 }
 
 /// An asset a patch carries.
@@ -989,12 +994,39 @@ impl DevSession {
     /// up.
     pub fn tick(&mut self, out: &mut dyn Reporter) {
         self.expire_profiles();
+        self.report_overdue(out);
         if self.batch_deadline().is_none_or(|due| due > Instant::now()) {
             return;
         }
         self.batch = None;
         self.ready = false;
         self.flush(out);
+    }
+
+    /// Reports once each patch an app has not answered in [`ANSWER_WAIT`]:
+    /// the edits after it wait for that answer, so a stalled app shows
+    /// rather than edits quietly going nowhere.
+    fn report_overdue(&mut self, out: &mut dyn Reporter) {
+        let now = Instant::now();
+        for runtime in &mut self.runtimes {
+            let Some(sent) = &mut runtime.in_flight else {
+                continue;
+            };
+            if sent.overdue || now.saturating_duration_since(sent.sent) < ANSWER_WAIT {
+                continue;
+            }
+            sent.overdue = true;
+            out.log(
+                "warn",
+                "tool",
+                &format!(
+                    "{} has not answered revision {} in {}s: later edits wait for its answer",
+                    runtime.id,
+                    sent.next.0,
+                    ANSWER_WAIT.as_secs()
+                ),
+            );
+        }
     }
 
     fn runtime_message(&mut self, at: usize, message: RuntimeMessage, out: &mut dyn Reporter) {
@@ -2355,6 +2387,7 @@ impl DevSession {
                 sent: Instant::now(),
                 compile_us,
                 bytes_before,
+                overdue: false,
             });
             out.log(
                 "warn",
@@ -2401,6 +2434,7 @@ impl DevSession {
             sent: Instant::now(),
             compile_us,
             bytes_before,
+            overdue: false,
         });
         self.status(at, out);
     }

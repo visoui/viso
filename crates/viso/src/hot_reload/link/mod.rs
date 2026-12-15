@@ -3,10 +3,12 @@
 //! accepts it carry patches in and ACKs, NACKs and reports out.
 //!
 //! Two threads own the socket. The link thread connects, shakes hands, starts
-//! the reader and then writes: it drains a bounded outgoing queue the loop
-//! only `try_send`s into, so when the queue is full a message is dropped and
-//! counted, and the count goes out as [`RuntimeMessage::Dropped`] once there
-//! is room. The reader decodes each host frame and hands it to the loop
+//! the reader and then writes: it drains an outgoing queue the loop never
+//! waits on. A log line or a diagnostic is dropped and counted while too many
+//! of them wait, and the count goes out as [`RuntimeMessage::Dropped`] once
+//! there is room; an answer the host waits for (an ACK, a NACK, the mounts, a
+//! snapshot) always goes. A write the host does not take within
+//! [`WRITE_TIMEOUT`] ends the link. The reader decodes each host frame and hands it to the loop
 //! through a bounded queue, waking it; a full queue stalls the reader, never
 //! the loop. The reader also assembles the blobs the host sends ahead of a
 //! patch and decodes the assets the patch names, so no asset decodes on the
@@ -29,7 +31,8 @@ use std::time::Duration;
 use std::{
     io::Write,
     net::TcpStream,
-    sync::mpsc::{self, Receiver, SyncSender, TrySendError},
+    sync::atomic::{AtomicUsize, Ordering},
+    sync::mpsc::{self, Receiver, Sender, SyncSender},
     thread::{self, JoinHandle},
 };
 
@@ -69,12 +72,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(not(target_arch = "wasm32"))]
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How many host frames wait for the loop, and how many messages wait for the
-/// writer.
+/// How many host frames wait for the loop, and how many log lines and
+/// diagnostics wait for the writer.
 #[cfg(not(target_arch = "wasm32"))]
 const INCOMING: usize = 8;
 #[cfg(not(target_arch = "wasm32"))]
 const OUTGOING: usize = 64;
+
+/// How long a write waits for the host to take it before the link ends: a
+/// host stopped in a debugger or a tunnel that stalled stops the writer, not
+/// the app.
+#[cfg(not(target_arch = "wasm32"))]
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the reader hands the loop.
 pub(crate) enum Incoming {
@@ -127,7 +136,10 @@ pub(crate) enum Incoming {
 
 /// What the loop hands the writer.
 enum Outgoing {
+    /// A message the host waits for.
     Message(RuntimeMessage),
+    /// A log line or a diagnostic, dropped while too many wait.
+    Note(RuntimeMessage),
     /// A snapshot's bytes, its windows and how long capturing them took,
     /// written as blob chunks and the message naming them.
     Snapshot(Vec<u8>, Vec<WindowGeometry>, u64),
@@ -277,7 +289,7 @@ fn write_outgoing<E>(
     mut write: impl FnMut(&RuntimeMessage) -> Result<(), E>,
 ) -> Result<(), E> {
     match outgoing {
-        Outgoing::Message(message) => write(&message),
+        Outgoing::Message(message) | Outgoing::Note(message) => write(&message),
         Outgoing::Snapshot(bytes, windows, capture_us) => {
             for chunk in blob_chunks(&bytes) {
                 write(&RuntimeMessage::Blob(chunk))?;
@@ -303,9 +315,11 @@ fn write_outgoing<E>(
 #[cfg(not(target_arch = "wasm32"))]
 /// The app's end of the dev channel.
 pub(crate) struct DevLink {
-    outgoing: Option<SyncSender<Outgoing>>,
+    outgoing: Option<Sender<Outgoing>>,
     incoming: Receiver<Incoming>,
-    /// Messages dropped since the last that went out.
+    /// How many [`Outgoing::Note`]s wait for the writer.
+    notes: Arc<AtomicUsize>,
+    /// Notes dropped since the last that went out.
     dropped: u32,
     /// The link thread, the writer once connected.
     link: Option<JoinHandle<()>>,
@@ -328,8 +342,10 @@ impl DevLink {
     /// Starts the reader, which connects to `addr` and introduces the launch
     /// with `hello`.
     pub(super) fn connect(addr: SocketAddr, hello: RuntimeHello, wake: LoopWaker) -> Self {
-        let (outgoing, to_send) = mpsc::sync_channel::<Outgoing>(OUTGOING);
+        let (outgoing, to_send) = mpsc::channel::<Outgoing>();
         let (deliver, incoming) = mpsc::sync_channel::<Incoming>(INCOMING);
+        let notes = Arc::new(AtomicUsize::new(0));
+        let written = Arc::clone(&notes);
         let link = thread::Builder::new()
             .name("viso-dev-link".into())
             .spawn(move || {
@@ -347,44 +363,55 @@ impl DevLink {
                     .name("viso-dev-read".into())
                     .spawn(move || read_all(read_half, &deliver, &wake));
                 if reader.is_ok() {
-                    write_all(stream, &to_send);
+                    write_all(stream, &to_send, &written);
                 }
             })
             .ok();
         Self {
             outgoing: Some(outgoing),
             incoming,
+            notes,
             dropped: 0,
             link,
         }
     }
 
-    /// Queues `message` for the host, or counts it dropped when the queue is
-    /// full.
+    /// Queues `message` for the host. A log line or a diagnostic is counted
+    /// dropped instead while [`OUTGOING`] of them wait; anything else always
+    /// goes.
     pub(crate) fn send(&mut self, message: RuntimeMessage) {
         let Some(outgoing) = &self.outgoing else {
             return;
         };
-        if self.dropped > 0 {
-            match outgoing.try_send(Outgoing::Message(RuntimeMessage::Dropped {
-                count: self.dropped,
-            })) {
-                Ok(()) => self.dropped = 0,
-                Err(TrySendError::Full(_)) => {
-                    self.dropped = self.dropped.saturating_add(1);
-                    return;
-                }
-                Err(TrySendError::Disconnected(_)) => return,
-            }
-        }
-        if let Err(TrySendError::Full(_)) = outgoing.try_send(Outgoing::Message(message)) {
+        let note = matches!(
+            message,
+            RuntimeMessage::Log { .. } | RuntimeMessage::Diagnostic(_)
+        );
+        if note && self.notes.load(Ordering::Acquire) >= OUTGOING {
             self.dropped = self.dropped.saturating_add(1);
+            return;
         }
+        if self.dropped > 0 {
+            let count = self.dropped;
+            if outgoing
+                .send(Outgoing::Message(RuntimeMessage::Dropped { count }))
+                .is_err()
+            {
+                return;
+            }
+            self.dropped = 0;
+        }
+        let outgoing_message = if note {
+            self.notes.fetch_add(1, Ordering::AcqRel);
+            Outgoing::Note(message)
+        } else {
+            Outgoing::Message(message)
+        };
+        let _ = outgoing.send(outgoing_message);
     }
 
     /// Hands the writer the snapshot `bytes` and the app's `windows`,
-    /// captured in `capture_us`: it is never dropped, so this waits while the
-    /// queue is full.
+    /// captured in `capture_us`: it is never dropped.
     pub(crate) fn send_snapshot(
         &mut self,
         bytes: Vec<u8>,
@@ -397,7 +424,7 @@ impl DevLink {
     }
 
     /// Hands the writer the inspection `bytes` answering the question `id`:
-    /// never dropped, so this waits while the queue is full.
+    /// never dropped.
     pub(crate) fn send_inspection(&mut self, id: u32, bytes: Vec<u8>) {
         if let Some(outgoing) = &self.outgoing {
             let _ = outgoing.send(Outgoing::Inspection(id, bytes));
@@ -420,7 +447,8 @@ impl DevLink {
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for DevLink {
     /// Closes the outgoing queue and waits for the writer to send what is
-    /// left; the reader ends when the host closes the connection.
+    /// left, each write bounded by [`WRITE_TIMEOUT`]; the reader ends when
+    /// the host closes the connection.
     fn drop(&mut self) {
         self.outgoing = None;
         if let Some(link) = self.link.take() {
@@ -456,6 +484,7 @@ fn handshake(addr: SocketAddr, hello: &RuntimeHello) -> Option<(TcpStream, Runti
         _ => return None,
     }
     stream.set_read_timeout(None).ok()?;
+    stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok()?;
     Some((stream, identity(hello)))
 }
 
@@ -529,16 +558,22 @@ fn load_assets(patch: &PatchBundle, blobs: &mut Blobs) -> Vec<LoadedAsset> {
 }
 
 /// Writes every queued message until the loop closes the queue or a write
-/// fails.
+/// fails, counting each note written off `notes`. A failed write closes both
+/// halves, so the reader ends too and the loop sees the link gone.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_all(mut stream: TcpStream, to_send: &Receiver<Outgoing>) {
+fn write_all(mut stream: TcpStream, to_send: &Receiver<Outgoing>, notes: &AtomicUsize) {
     // One encoder builds every frame.
     let mut enc = viso_ende::Encoder::new();
     for outgoing in to_send {
+        let note = matches!(outgoing, Outgoing::Note(_));
         let sent = write_outgoing(outgoing, |message| {
             write_frame_with(&mut stream, message, &mut enc)
         });
+        if note {
+            notes.fetch_sub(1, Ordering::AcqRel);
+        }
         if sent.is_err() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
             return;
         }
     }
@@ -776,7 +811,7 @@ mod tests {
     }
 
     #[test]
-    fn a_full_queue_drops_and_reports_the_count() {
+    fn a_full_queue_drops_notes_and_reports_the_count_but_never_an_answer() {
         let mut host = Host::bind();
         let (wake, _) = waker();
         let mut link = DevLink::connect(host.addr(), fake::hello(), wake);
@@ -786,15 +821,19 @@ mod tests {
             link.send(log(&n.to_string()));
         }
         assert_eq!(link.dropped, 5);
+        // An answer the host waits for goes however many notes wait, the
+        // count of those dropped ahead of it.
+        link.send(RuntimeMessage::Mounts(Vec::new()));
+        assert_eq!(link.dropped, 0);
         host.welcome();
         assert!(matches!(fake::next(&link), Incoming::Connected(_)));
         for n in 0..OUTGOING {
             assert_eq!(host.read(), Some(log(&n.to_string())));
         }
-        link.send(log("after"));
         assert_eq!(host.read(), Some(RuntimeMessage::Dropped { count: 5 }));
+        assert_eq!(host.read(), Some(RuntimeMessage::Mounts(Vec::new())));
+        link.send(log("after"));
         assert_eq!(host.read(), Some(log("after")));
-        assert_eq!(link.dropped, 0);
     }
 
     #[test]

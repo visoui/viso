@@ -265,7 +265,11 @@ mod tests {
             "a debounce asked now waits its time from now, not from the last frame"
         );
         sleeps.ring(rung + Duration::from_secs(5));
-        assert_eq!(sleeps.earliest(), Some(due), "a kick before it is due rings nothing");
+        assert_eq!(
+            sleeps.earliest(),
+            Some(due),
+            "a kick before it is due rings nothing"
+        );
     }
 
     #[test]
