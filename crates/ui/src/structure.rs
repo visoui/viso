@@ -75,6 +75,11 @@ pub(crate) struct StructureHooks {
     swept: u64,
     /// The hooks a run wakes, reused.
     woken: Vec<StructureHookId>,
+    /// How deep runs of the hooks nest: while one runs its hooks are out of
+    /// `hooks`, so a hook removed meanwhile is kept in `removed` and dropped
+    /// once the run puts them back.
+    running: u32,
+    removed: Vec<StructureHookId>,
 }
 
 impl StructureHooks {
@@ -140,13 +145,19 @@ impl NodeStore {
     }
 
     /// Drops hook `id`, as a view re-mounting what it registered does, and
-    /// returns whether it was registered. A hook removed while the hooks run is
-    /// not found.
+    /// returns whether it was registered. A hook removed while the hooks run,
+    /// itself or another, runs no more and is dropped once the run ends; the
+    /// answer then is whether it may have been.
     pub fn remove_structure_hook(&mut self, id: StructureHookId) -> bool {
         let hooks = self.structure_hooks_mut();
         match hooks.hooks.binary_search_by_key(&id, |hook| hook.id) {
             Ok(at) => {
                 hooks.hooks.remove(at);
+                hooks.deps.retain(|&(_, h)| h != id);
+                true
+            }
+            Err(_) if hooks.running > 0 && id.0 < hooks.next && !hooks.removed.contains(&id) => {
+                hooks.removed.push(id);
                 hooks.deps.retain(|&(_, h)| h != id);
                 true
             }
@@ -232,6 +243,7 @@ pub fn run_structure_hooks(
     woken.sort_unstable();
     woken.dedup();
     let mut hooks = std::mem::take(&mut registry.hooks);
+    registry.running += 1;
     let mut ran = 0;
     let mut from = 0;
     for &id in &woken {
@@ -240,7 +252,7 @@ pub fn run_structure_hooks(
         };
         from += at;
         let hook = &mut hooks[from];
-        if !store.arena().is_live(hook.owner) {
+        if !store.arena().is_live(hook.owner) || store.structure_hooks().removed.contains(&id) {
             continue;
         }
         let mut cx = StructureCx {
@@ -255,6 +267,14 @@ pub fn run_structure_hooks(
     }
     let freed = store.freed_count();
     let (arena, registry) = store.arena_and_structure_hooks();
+    registry.running -= 1;
+    if !registry.removed.is_empty() {
+        let removed = &registry.removed;
+        hooks.retain(|hook| !removed.contains(&hook.id));
+        if registry.running == 0 {
+            registry.removed.clear();
+        }
+    }
     let added = std::mem::replace(&mut registry.hooks, hooks);
     registry.hooks.extend(added);
     registry.woken = woken;
@@ -296,6 +316,67 @@ mod tests {
         assert_eq!(run(&[other]), 0);
         assert_eq!(run(&[other, read]), 1);
         assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn a_hook_removed_while_the_hooks_run_runs_no_more_and_is_gone_after() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let mut bindings = BindingTable::new();
+        let mut effects = EffectStore::default();
+        let read = states.alloc(StateValue::Int(0));
+        let owner = store.alloc_owner();
+        let later: Rc<Cell<Option<StructureHookId>>> = Rc::default();
+        let runs = Rc::new(Cell::new(0));
+        // The first hook re-registers itself each run, as a view re-mounting
+        // does, and removes the second before it runs.
+        let me: Rc<Cell<Option<StructureHookId>>> = Rc::default();
+        fn mount(
+            store: &mut NodeStore,
+            owner: NodeId,
+            read: StateId,
+            me: Rc<Cell<Option<StructureHookId>>>,
+            later: Rc<Cell<Option<StructureHookId>>>,
+        ) {
+            let again = (Rc::clone(&me), Rc::clone(&later));
+            let id = store.add_structure_hook(owner, [read], move |cx, _| {
+                if let Some(prior) = again.0.take() {
+                    cx.store.remove_structure_hook(prior);
+                }
+                if let Some(other) = again.1.take() {
+                    cx.store.remove_structure_hook(other);
+                }
+                mount(
+                    cx.store,
+                    owner,
+                    read,
+                    Rc::clone(&again.0),
+                    Rc::clone(&again.1),
+                );
+            });
+            me.set(Some(id));
+        }
+        mount(&mut store, owner, read, Rc::clone(&me), Rc::clone(&later));
+        let counted = Rc::clone(&runs);
+        later.set(Some(store.add_structure_hook(
+            owner,
+            [read],
+            move |_, _| {
+                counted.set(counted.get() + 1);
+            },
+        )));
+        for _ in 0..3 {
+            run_structure_hooks(
+                &mut store,
+                &mut states,
+                &mut bindings,
+                &mut effects,
+                &mut crate::virtual_list::VirtualLists::new(),
+                &[read],
+            );
+            assert_eq!(store.structure_hook_count(), 1, "one hook, re-mounted");
+        }
+        assert_eq!(runs.get(), 0, "removed before its turn, it never ran");
     }
 
     #[test]
