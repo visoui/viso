@@ -92,6 +92,32 @@ fn a_counter_increments_through_its_action() {
 }
 
 #[test]
+fn a_write_back_to_the_value_held_is_no_write() {
+    let (mut vm, mut c) = instance(
+        r#"
+component C {
+    state count = 0;
+    state items: List<I64> = [1, 2];
+    action same() {
+        count += 1;
+        count -= 1;
+        items = items;
+    }
+    action grow() { items.push(3); }
+    view { Text("{count}") }
+}
+"#,
+        "C",
+    );
+    call(&mut vm, &mut c, "same", &[]).expect("same");
+    assert_eq!(c.revision(), 0, "nothing changed");
+    assert_eq!(c.dirty().count(), 0);
+    call(&mut vm, &mut c, "grow", &[]).expect("grow");
+    assert_eq!(c.revision(), 1);
+    assert_eq!(c.dirty().collect::<Vec<_>>(), [1]);
+}
+
+#[test]
 fn a_faulting_action_rolls_back_its_writes_and_events() {
     let (mut vm, mut c) = instance(
         r#"

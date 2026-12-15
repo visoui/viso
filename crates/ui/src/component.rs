@@ -9620,9 +9620,10 @@ impl<'a> BuildCx<'a> {
 
     /// Mints the handle of a control built later in this build, so closures
     /// declared before it (its own included) can capture it. Give it to the
-    /// control's builder (`.handle(h)`); its `build` binds it. A build without
-    /// a state store (a layout-only build) mints a detached handle, whose calls
-    /// do nothing.
+    /// control's builder (`.handle(h)`); its `build` binds it. One no build
+    /// bound by the end of the next frame is taken back and goes stale. A
+    /// build without a state store (a layout-only build) mints a detached
+    /// handle, whose calls do nothing.
     pub fn handle<H: crate::ControlHandle>(&mut self) -> H {
         H::from_id(match self.states.as_deref_mut() {
             Some(states) => states.controls.reserve(),

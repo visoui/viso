@@ -614,6 +614,20 @@ impl Value {
 
 /// Structural equality; floats compare by IEEE rules (`NaN != NaN`), closures
 /// and handles by identity.
+impl Value {
+    /// Whether `other` is this value unchanged: the same shared string or
+    /// list, or one equal to it. Unlike `==` it holds for a list
+    /// holding a NaN compared with itself, and it answers for a shared value
+    /// without comparing what it holds.
+    pub fn same(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Str(a), Value::Str(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Value::List(a), Value::List(b)) => Rc::ptr_eq(a, b) || a == b,
+            _ => self == other,
+        }
+    }
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Value) -> bool {
         match (self, other) {

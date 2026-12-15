@@ -114,9 +114,9 @@ impl Locals {
             .map(|index| &self.env[index])
     }
 
-    /// Keeps `value` as the value of `slot` and raises its revision; returns
-    /// `false`, keeping nothing, for a slot this mount does not keep. An `env`
-    /// slot is read-only and keeps its value.
+    /// Keeps `value` as the value of `slot` and raises its revision, unless
+    /// it holds it already; returns `false`, keeping nothing, for a slot this
+    /// mount does not keep. An `env` slot is read-only and keeps its value.
     pub(crate) fn store(&self, slot: u32, value: Value, cells: &mut dyn StateCells) -> bool {
         let Some(at) = self.at(slot) else {
             return false;
@@ -124,7 +124,12 @@ impl Locals {
         if self.env_at(at).is_some() {
             return true;
         }
-        self.values.borrow_mut()[at] = value;
+        let mut values = self.values.borrow_mut();
+        if values[at].same(&value) {
+            return true;
+        }
+        values[at] = value;
+        drop(values);
         for id in [self.cells[at], self.pulse] {
             if let Some(StateValue::Int(revision)) = cells.get(id) {
                 cells.set(id, StateValue::Int(revision.wrapping_add(1)));

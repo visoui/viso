@@ -141,6 +141,9 @@ pub struct StateStore {
     /// at build/reload time, never on a frame path, so a hash map
     /// is fine.
     keys: HashMap<StateKey, StateId>,
+    /// The key each keyed cell is mapped from, by slot index: a freed cell
+    /// finds its mapping here instead of in a scan of `keys`.
+    key_at: HashMap<u32, StateKey>,
     /// The adaptive environment, published through revision cells of this
     /// store.
     pub(crate) env: AdaptiveEnv,
@@ -161,8 +164,8 @@ impl StateStore {
         Self::default()
     }
 
-    /// Mints the handle of a control built later against this store; see
-    /// [`BuildCx::handle`](crate::BuildCx::handle).
+    /// Mints the handle of a control built later against this store, before
+    /// the next frame ends; see [`BuildCx::handle`](crate::BuildCx::handle).
     pub fn handle<H: crate::ControlHandle>(&mut self) -> H {
         H::from_id(self.controls.reserve())
     }
@@ -341,10 +344,12 @@ impl StateStore {
                 if !slot.kept {
                     self.free.push(id.index);
                 }
-                // Drop any durable-key mapping to this exact cell, so a reused
-                // slot never resurrects a stale identity. Cold path.
-                if !self.keys.is_empty() {
-                    self.keys.retain(|_, mapped| *mapped != id);
+                // Drop the durable-key mapping to this exact cell, so a reused
+                // slot never resurrects a stale identity.
+                if let Some(key) = self.key_at.remove(&id.index)
+                    && self.keys.get(&key) == Some(&id)
+                {
+                    self.keys.remove(&key);
                 }
                 true
             }
@@ -371,12 +376,22 @@ impl StateStore {
     }
 
     /// The durable identity `id` carries, if it is a compiler-declared cell.
-    /// Cold path: it scans the identity map, for an inspector.
     pub fn key_of(&self, id: StateId) -> Option<StateKey> {
-        self.keys
-            .iter()
-            .find(|(_, cell)| **cell == id)
-            .map(|(key, _)| *key)
+        self.key_at
+            .get(&id.index)
+            .copied()
+            .filter(|key| self.keys.get(key) == Some(&id))
+    }
+
+    /// Maps `key` to `id`, unmapping the cell it named before.
+    fn map_key(&mut self, key: StateKey, id: StateId) {
+        if let Some(prior) = self.keys.insert(key, id)
+            && prior != id
+            && self.key_at.get(&prior.index) == Some(&key)
+        {
+            self.key_at.remove(&prior.index);
+        }
+        self.key_at.insert(id.index, key);
     }
 
     /// The current value of a live cell. `None` for a stale/out-of-range handle.
@@ -452,7 +467,7 @@ impl StateStore {
         if !self.is_live(id) {
             return false;
         }
-        self.keys.insert(key, id);
+        self.map_key(key, id);
         true
     }
 
@@ -512,7 +527,7 @@ impl StateStore {
         } else {
             // New state this build: allocate and map.
             let id = self.alloc(new_initial);
-            self.keys.insert(key, id);
+            self.map_key(key, id);
             (id, StateMigration::Reset)
         }
     }
@@ -634,6 +649,26 @@ mod tests {
         assert_eq!(store.id_for_key(key), Some(id));
         store.free(id);
         assert_eq!(store.id_for_key(key), None, "freed cell drops its key");
+    }
+
+    #[test]
+    fn a_key_repointed_stays_with_its_new_cell_when_the_old_one_goes() {
+        let mut store = StateStore::new();
+        let key = StateKey::from_parts(7, 8);
+        let old = store.alloc(StateValue::Int(1));
+        let new = store.alloc(StateValue::Int(2));
+        store.bind_key(old, key);
+        store.bind_key(new, key);
+        assert_eq!(store.key_of(old), None);
+        assert_eq!(store.key_of(new), Some(key));
+        store.free(old);
+        assert_eq!(
+            store.id_for_key(key),
+            Some(new),
+            "the old cell took nothing"
+        );
+        store.free(new);
+        assert_eq!(store.id_for_key(key), None);
     }
 
     #[test]

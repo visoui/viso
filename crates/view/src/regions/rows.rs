@@ -103,16 +103,6 @@ struct Splice {
 /// rather than edited a hash at a time.
 const RESORT: usize = 512;
 
-/// Whether `a` and `b` are the same item: a shared value by its sharing, or
-/// else by what it holds.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Str(x), Value::Str(y)) => Rc::ptr_eq(x, y) || x == y,
-        (Value::List(x), Value::List(y)) => Rc::ptr_eq(x, y) || x == y,
-        _ => a == b,
-    }
-}
-
 impl Rows {
     pub(super) fn new(region: u32) -> Rows {
         Rows {
@@ -282,9 +272,9 @@ impl Patch<'_, '_> {
                 return None;
             }
             let n = old.len().min(values.len());
-            let lead = (0..n).take_while(|&i| same(&old[i], &values[i])).count();
+            let lead = (0..n).take_while(|&i| old[i].same(&values[i])).count();
             let tail = (0..n - lead)
-                .take_while(|&k| same(&old[old.len() - 1 - k], &values[values.len() - 1 - k]))
+                .take_while(|&k| old[old.len() - 1 - k].same(&values[values.len() - 1 - k]))
                 .count();
             Splice {
                 at: lead,

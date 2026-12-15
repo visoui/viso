@@ -24,6 +24,10 @@ use crate::state::{StateId, StateStore, StateValue};
 
 pub use viso_schema::interaction::Interaction;
 
+/// The most nodes the moves between two settles record as reached; more
+/// reach every node.
+const MAX_REACHED: usize = 1024;
+
 /// What the interaction states derive from besides the hovered and focused
 /// nodes the store keeps, and the revision cell standing for them.
 #[derive(Debug, Default)]
@@ -96,8 +100,16 @@ impl NodeStore {
     /// hovered and pressed hold through descendants, so a move at a node
     /// reaches the nodes it lies in.
     pub(crate) fn interaction_moved_at(&mut self, node: Option<NodeId>) {
-        self.interaction_states.moved = true;
-        if self.interaction_states.any {
+        let states = &mut self.interaction_states;
+        states.moved = true;
+        // Nobody reads where a move reached before asking for the cell.
+        if states.any || states.cell.is_none() {
+            return;
+        }
+        // Moves no settle published: past a bound they reach every node.
+        if states.at.len() >= MAX_REACHED {
+            states.at.clear();
+            states.any = true;
             return;
         }
         let mut at = node;

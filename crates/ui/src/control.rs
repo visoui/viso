@@ -75,14 +75,25 @@ macro_rules! control_handle {
 struct Slot {
     parts: Option<Weak<dyn Any>>,
     generation: u32,
-    /// Minted and not yet bound: kept, however long the build takes.
+    /// Minted and not yet bound: kept while the build that minted it runs.
     reserved: bool,
+    /// The table's count of settled frames when it was minted.
+    minted: u32,
 }
 
+/// The settled frames a reservation outlives unbound before its slot is
+/// taken back: the frame it was minted in, and the next.
+const RESERVED_FRAMES: u32 = 2;
+
 impl Slot {
-    /// Whether the slot's control is gone, or its id was never handed out.
-    fn is_vacant(&self) -> bool {
-        !self.reserved && self.parts.as_ref().is_none_or(|p| p.strong_count() == 0)
+    /// Whether the slot's control is gone, its id was never handed out, or
+    /// it was minted for a control no build bound in time, `settled` frames
+    /// into the table's life.
+    fn is_vacant(&self, settled: u32) -> bool {
+        if self.reserved {
+            return settled.wrapping_sub(self.minted) >= RESERVED_FRAMES;
+        }
+        self.parts.as_ref().is_none_or(|p| p.strong_count() == 0)
     }
 }
 
@@ -95,6 +106,8 @@ pub struct ControlTable {
     /// How many slots the next growth sweeps at: the vacant ones then go back
     /// to the free list, so a table with live controls doubles at most.
     sweep_at: usize,
+    /// How many frames settled since the table was made.
+    settled: u32,
 }
 
 impl ControlTable {
@@ -106,6 +119,7 @@ impl ControlTable {
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             slot.reserved = true;
+            slot.minted = self.settled;
             return ControlId {
                 index,
                 generation: slot.generation,
@@ -116,6 +130,7 @@ impl ControlTable {
             parts: None,
             generation: 0,
             reserved: true,
+            minted: self.settled,
         });
         ControlId {
             index,
@@ -158,12 +173,22 @@ impl ControlTable {
             .filter(|slot| slot.generation == id.generation)
     }
 
+    /// Records that a frame settled: a reservation no build bound by the
+    /// end of the frame after the one that minted it is taken back at the
+    /// next sweep.
+    pub(crate) fn settle(&mut self) {
+        self.settled = self.settled.wrapping_add(1);
+    }
+
     /// Returns the vacant slots to the free list, bumping their generations
     /// so the ids they gave out go stale.
     fn sweep(&mut self) {
+        let settled = self.settled;
         for (index, slot) in self.slots.iter_mut().enumerate() {
-            if slot.is_vacant() && slot.parts.is_some() {
+            let held = slot.parts.is_some() || slot.reserved;
+            if held && slot.is_vacant(settled) {
                 slot.parts = None;
+                slot.reserved = false;
                 slot.generation = slot.generation.wrapping_add(1);
                 self.free.push(index as u32);
             }
@@ -237,5 +262,23 @@ mod tests {
         let parts = Rc::new(1u8);
         table.bind(early, &parts);
         assert_eq!(table.get::<u8>(early).as_deref(), Some(&1));
+    }
+
+    #[test]
+    fn a_reservation_never_bound_is_taken_back_two_frames_on() {
+        let mut table = ControlTable::default();
+        let unbound = table.reserve();
+        let kept: Vec<Rc<()>> = (0..15).map(|_| Rc::new(())).collect();
+        for parts in &kept {
+            let id = table.reserve();
+            table.bind(id, parts);
+        }
+        table.settle();
+        table.settle();
+        let grown = table.reserve();
+        assert_eq!(table.len(), 16, "the unbound slot went back and was reused");
+        assert_eq!(grown.index, unbound.index);
+        table.bind(unbound, &Rc::new(2u8));
+        assert!(table.get::<u8>(unbound).is_none(), "its id went stale");
     }
 }

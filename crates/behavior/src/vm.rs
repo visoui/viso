@@ -1382,15 +1382,20 @@ impl Vm {
         self.deferred.len()
     }
 
-    /// Commits the run: marks the written slots dirty and hands over its
+    /// Commits the run: marks the slots it changed dirty and hands over its
     /// events and starts with `value`.
     fn commit(&mut self, instance: &mut Instance, value: Value) -> Outcome {
-        if !self.undo.is_empty() {
+        // A slot written back to the value it held is not written.
+        let mut wrote = false;
+        for (slot, prior) in self.undo.drain(..) {
+            if !instance.states[slot as usize].same(&prior) {
+                instance.dirty[slot as usize / 64] |= 1 << (slot % 64);
+                wrote = true;
+            }
+        }
+        if wrote {
             instance.revision += 1;
             instance.changes += 1;
-            for (slot, _) in self.undo.drain(..) {
-                instance.dirty[slot as usize / 64] |= 1 << (slot % 64);
-            }
         }
         for request in &self.nodes {
             let Some(id) = animation_of(request) else {

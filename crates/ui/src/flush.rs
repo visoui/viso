@@ -171,6 +171,7 @@ pub fn settle_states(
     // and the projections of the nodes it freed go.
     bindings.collect(store, states);
     projectors.sweep(store);
+    states.controls.settle();
     changed.clear();
     Ok(rounds)
 }
