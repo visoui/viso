@@ -160,12 +160,12 @@ component ChatRow {
                     gap: 5dp
                     Row {
                         width: fill
-                        gap: 8dp
+                        gap: 6dp
                         align: center
                         Text(chat.title) {
                             width: fill
-                            font_size: 15sp
-                            font_weight: medium
+                            font_size: 13sp
+                            font_weight: regular
                             max_lines: 1
                             overflow: ellipsis
                         }

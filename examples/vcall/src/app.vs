@@ -283,17 +283,17 @@ export component Vcall {
                 height: fill
                 if !compact {
                     Column {
-                        width: 68dp
+                        width: 56dp
                         height: fill
-                        gap: 6dp
+                        gap: 2dp
                         padding: { top: 18dp, bottom: 14dp }
                         align: center
                         background: RAIL
                         semantics.role: tab_list
                         Avatar {
                             name: me
-                            width: 38dp
-                            height: 38dp
+                            width: 32dp
+                            height: 32dp
                             corner_radius: 8dp
                             tint: ACCENT
                             margin: { bottom: 14dp }

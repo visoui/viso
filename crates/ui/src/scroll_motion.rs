@@ -820,6 +820,10 @@ impl NodeStore {
                 Axis::Column => glide.target.y += raw,
             }
         }
+        // The end the viewport stood at moved with what it shows.
+        for tail in self.motions.tails.iter_mut().filter(|t| t.viewport == id) {
+            tail.end += raw;
+        }
     }
 
     /// Make viewport `id` follow the end of its content while it stands

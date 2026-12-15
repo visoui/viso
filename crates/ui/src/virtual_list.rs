@@ -4012,6 +4012,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tailing_list_stays_at_its_end_as_its_rows_measure_taller() {
+        // Estimated 30 but 50 tall: rows measured above the start shift the
+        // scroll to hold what shows, and the end moves with them.
+        let mut h = ListHarness::new_with_body(40, 30.0, 50.0, 2, 200.0);
+        h.store.set_scroll_tail(h.viewport, true);
+        for _ in 0..90 {
+            h.frame();
+            h.store
+                .tick_scroll_motion(std::time::Duration::from_millis(16));
+        }
+        h.frame();
+        let (_, end) = h.store.scroll_span(h.viewport, Axis::Column);
+        assert_eq!(h.store.scroll_distance(h.viewport, Axis::Column), end);
+        assert_eq!(end, 40.0 * 50.0 - 200.0, "every row it shows measured");
+        assert!(h.host_of(39).is_some(), "the last row shows");
+    }
+
+    #[test]
     fn a_list_past_f32_keeps_its_rows_exact_as_it_scrolls_far_down() {
         let n = 10_000_000;
         let mut h = ListHarness::new(n, 30.0, 2, 300.0);
