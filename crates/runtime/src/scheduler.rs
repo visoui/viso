@@ -401,12 +401,13 @@ impl<D: FrameDriver, C: FrameClock> AppHandler for Loop<D, C> {
             return ControlFlow::Wait;
         }
         // Any open window's beat runs the frame every window draws in.
-        let beat = !self.reasons.is_idle()
-            && let Some(window) = self.heard
-            && {
+        let beat = match self.heard {
+            Some(window) if !self.reasons.is_idle() => {
                 app.request_redraw(window);
                 true
-            };
+            }
+            _ => false,
+        };
         match self.driver.next_timer_deadline() {
             // A deadline passed while a beat is coming is met by that beat's
             // frame: waiting until it would wake the loop at once, and again
