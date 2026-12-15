@@ -190,11 +190,12 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
             .map(|prev| now.saturating_duration_since(prev))
             .unwrap_or(Duration::ZERO);
         self.last_frame = Some(now);
-        let (created, state_dirty, posted) = {
+        let (created, redraw, state_dirty, posted) = {
             let mut cx = RuntimeCx::new(app, delta, now).with_timing(timing);
             run_frame(&mut self.driver, &mut cx);
             (
                 cx.windows_created(),
+                cx.redraw_requested(),
                 cx.state_dirty_requested(),
                 cx.take_posted(),
             )
@@ -205,6 +206,12 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
         // the reason forward so that frame actually runs.
         if state_dirty {
             self.reasons.add(RedrawReason::StateDirty);
+        }
+        // A frame the frame asked for (an effect's writes, an edit it settled,
+        // a renderer rebuilt) runs on the beat it asked: the beat alone finds
+        // no reason and is dropped.
+        if redraw {
+            self.reasons.add(RedrawReason::AnimationActive);
         }
         self.deliver(app, posted);
     }
@@ -248,11 +255,21 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
     /// Hand a lifecycle transition to the driver with a live context, so it can
     /// request redraws for its windows on resume.
     fn lifecycle(&mut self, app: &mut dyn PlatformApp, event: Lifecycle) {
-        let state_dirty = {
+        let asked = {
             let mut cx = RuntimeCx::new(app, Duration::ZERO, self.clock.now());
             self.driver.on_lifecycle(&mut cx, event);
-            cx.state_dirty_requested()
+            (cx.redraw_requested(), cx.state_dirty_requested())
         };
+        self.add_asked(asked);
+    }
+
+    /// Adds the reasons a callback outside a frame asked for, `(redraw,
+    /// state_dirty)`: a redraw it asked (a trim on low memory, a frame on
+    /// resume) runs on the beat it asked for.
+    fn add_asked(&mut self, (redraw, state_dirty): (bool, bool)) {
+        if redraw {
+            self.reasons.add(RedrawReason::AsyncCompletion);
+        }
         if state_dirty {
             self.reasons.add(RedrawReason::StateDirty);
         }
@@ -301,14 +318,12 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
     /// Hand a window's surface loss or return to the driver with a live
     /// context.
     fn surface(&mut self, app: &mut dyn PlatformApp, window: WindowId, available: bool) {
-        let state_dirty = {
+        let asked = {
             let mut cx = RuntimeCx::new(app, Duration::ZERO, self.clock.now());
             self.driver.on_surface(&mut cx, window, available);
-            cx.state_dirty_requested()
+            (cx.redraw_requested(), cx.state_dirty_requested())
         };
-        if state_dirty {
-            self.reasons.add(RedrawReason::StateDirty);
-        }
+        self.add_asked(asked);
     }
 
     /// `window` moved, resized or changed mode: the driver reads where it is
@@ -1514,5 +1529,43 @@ mod tests {
             window: WindowId(1),
         });
         assert_eq!(sched.state.driver.frames, 2);
+    }
+
+    /// A driver whose first frame asks for another, as an effect's writes do.
+    #[derive(Default)]
+    struct AgainDriver {
+        frames: u32,
+    }
+
+    impl FrameDriver for AgainDriver {
+        fn on_launch(&mut self, _cx: &mut RuntimeCx<'_>) {}
+        fn on_geometry(&mut self, _window: WindowId, _scale: f64, _width: u32, _height: u32) {}
+        fn on_input(&mut self, _sample: InputSample, _at: Instant) {}
+        fn run_phase(&mut self, phase: FramePhase, cx: &mut RuntimeCx<'_>) {
+            if phase == FramePhase::RunEffects {
+                self.frames += 1;
+                if self.frames == 1 {
+                    cx.request_redraw(WindowId(1));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_redraw_a_frame_asks_for_runs_on_the_next_beat_and_then_the_loop_idles() {
+        let app = Box::new(HeadlessApp::scripted(vec![]));
+        let mut sched = Scheduler::new(app, AgainDriver::default());
+        sched.state.launched = true;
+        sched.state.open_windows = 1;
+        sched.state.reasons.add(RedrawReason::FirstFrame);
+        let beat = || RawEvent::RedrawRequested {
+            window: WindowId(1),
+        };
+        let _ = sched.handle(beat());
+        assert_eq!(sched.state.driver.frames, 1);
+        let _ = sched.handle(beat());
+        assert_eq!(sched.state.driver.frames, 2, "the frame asked for runs");
+        assert_eq!(sched.handle(beat()), ControlFlow::Wait);
+        assert_eq!(sched.state.driver.frames, 2, "nothing more asked, nothing runs");
     }
 }
