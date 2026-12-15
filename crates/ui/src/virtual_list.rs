@@ -814,7 +814,10 @@ impl VirtualListState {
         let anchor =
             (self.item_count > 0 && scroll > 0.0).then(|| self.flow.visible(scroll, extent).0);
         self.flow.set_lanes(lanes);
-        self.flow.settle();
+        self.flow.settle(scroll + REACH * extent);
+        if let Some(anchor) = anchor {
+            self.flow.place_through(anchor);
+        }
         cx.store
             .set_absolute_rows_lanes(self.canvas, lanes, grid.cross_gap);
         if let Some(anchor) = anchor {
@@ -1030,7 +1033,8 @@ impl VirtualListState {
 
     /// The offset that shows row `index` at the viewport's start: under its
     /// section's pinned header, unless it heads the section itself.
-    fn reveal_offset(&self, index: usize) -> f32 {
+    fn reveal_offset(&mut self, index: usize) -> f32 {
+        self.flow.place_through(index);
         let top = self.flow.top(index);
         match self.header_of(index) {
             Some((header, _)) if header != index => top - self.flow.extent(header),
@@ -1692,6 +1696,10 @@ pub fn reconcile(
     bound
 }
 
+/// How far past the viewport's start a masonry places its items, in
+/// viewport extents: what it shows and as much again.
+const REACH: f32 = 2.0;
+
 /// The passes one reconcile makes at most: lists nest no deeper in a frame.
 const MAX_NESTING: usize = 8;
 
@@ -1702,7 +1710,9 @@ fn reconcile_one(viewport: NodeId, state: &mut VirtualListState, cx: &mut Struct
     // A seek scrolls its row to the start edge, as near as the end of the list
     // allows, on the extent the height model holds now.
     state.take_headers();
-    state.flow.settle();
+    let reach =
+        cx.store.scroll_distance(viewport, axis) + REACH * cx.store.bounds_main(viewport, axis);
+    state.flow.settle(reach);
     state.tell_across(viewport, cx);
     state.fit_lanes(viewport, cx);
     if state.pages {
@@ -1955,7 +1965,9 @@ pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32 {
         {
             any = true;
         }
-        state.flow.settle();
+        state
+            .flow
+            .settle(scroll + REACH * store.bounds_main(*viewport, axis));
         if any {
             if let Some((first, top)) = anchor {
                 state.scroll_shift += state.flow.top(first) - top;

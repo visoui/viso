@@ -241,6 +241,12 @@ impl LineFlow {
 
 /// Items laid as masonry: each on the lane that ends soonest, an item that
 /// spans the line under the longest lane.
+///
+/// The items are placed in order up to a reach past what the list shows,
+/// and placed again from the first one a measurement or an estimate moved;
+/// the items past them take their estimates evenly over the lanes. A frame
+/// that measures the rows it shows places those and the items to its reach,
+/// however many follow.
 #[derive(Debug, Clone)]
 pub(crate) struct LaneFlow {
     cells: Cells,
@@ -250,13 +256,16 @@ pub(crate) struct LaneFlow {
     /// Whether an item keeps its lane: it has been measured on it.
     kept: Vec<bool>,
     top: Vec<f32>,
-    /// Each lane's items in order, an item that spans the line in every one.
+    /// Each lane's placed items in order, an item that spans the line in
+    /// every one.
     lane_items: Vec<Vec<u32>>,
-    /// Reused: each lane's end while placing.
+    /// Each lane's end after the placed items.
     ends: Vec<f32>,
+    /// How many items, from the first, are placed.
+    placed: usize,
     total: f32,
-    /// The first item placed out of date, `usize::MAX` for none.
-    stale_from: usize,
+    /// No item before this one is unmeasured.
+    first_unmeasured: usize,
 }
 
 impl LaneFlow {
@@ -270,75 +279,135 @@ impl LaneFlow {
             kept: vec![false; n],
             top: vec![0.0; n],
             lane_items: vec![Vec::new(); lanes as usize],
-            ends: Vec::new(),
+            ends: vec![0.0; lanes as usize],
+            placed: 0,
             total: 0.0,
-            stale_from: 0,
+            first_unmeasured: 0,
         };
-        flow.settle();
+        flow.sum_up();
         flow
     }
 
+    /// Takes the placement of the items from `from` on back.
     fn stale(&mut self, from: usize) {
-        self.stale_from = self.stale_from.min(from);
-    }
-
-    /// Place the items from the first out of date on. O(n) from there, once a
-    /// frame at most.
-    fn settle(&mut self) {
-        let from = std::mem::replace(&mut self.stale_from, usize::MAX);
-        let n = self.cells.count();
-        if from == usize::MAX {
+        if from >= self.placed {
             return;
         }
-        let from = from.min(n);
-        let lanes = self.lanes as usize;
-        let mut ends = std::mem::take(&mut self.ends);
-        ends.clear();
-        for list in &mut self.lane_items {
+        self.placed = from;
+        for (list, end) in self.lane_items.iter_mut().zip(&mut self.ends) {
             let keep = list.partition_point(|&j| (j as usize) < from);
             list.truncate(keep);
-            ends.push(match list.last() {
+            *end = match list.last() {
                 Some(&j) => self.top[j as usize] + self.cells.heights[j as usize] + self.gap,
                 None => 0.0,
-            });
+            };
         }
-        for i in from..n {
+        self.sum_up();
+    }
+
+    /// The extent an item not placed yet takes on its lane.
+    fn step(&self) -> f32 {
+        self.cells.default + self.gap
+    }
+
+    /// The whole extent: the longest lane of the placed items, or the items
+    /// left spread evenly over the lanes when that is longer.
+    fn sum_up(&mut self) {
+        let n = self.cells.count();
+        if n == 0 {
+            self.total = 0.0;
+            return;
+        }
+        let longest = self.ends.iter().fold(0.0f32, |m, &e| m.max(e));
+        let rest = (n - self.placed) as f32 * self.step();
+        let even = (self.ends.iter().sum::<f32>() + rest) / f32::from(self.lanes.max(1));
+        self.total = (longest.max(even) - self.gap).max(0.0);
+    }
+
+    /// Places the items until every lane ends past `reach` and item
+    /// `through` is placed.
+    fn place(&mut self, reach: f32, through: usize) {
+        let n = self.cells.count();
+        let lanes = self.lanes as usize;
+        let start = self.placed;
+        while self.placed < n {
+            let i = self.placed;
+            let soonest = (0..lanes).fold(0, |best, k| {
+                if self.ends[k] < self.ends[best] {
+                    k
+                } else {
+                    best
+                }
+            });
+            if i > through && self.ends[soonest] >= reach {
+                break;
+            }
             let h = self.cells.heights[i];
             if self.cells.full(i) {
-                let top = ends.iter().fold(0.0f32, |m, &e| m.max(e));
+                let top = self.ends.iter().fold(0.0f32, |m, &e| m.max(e));
                 self.top[i] = top;
                 self.lane[i] = FULL_LANE;
-                for (end, list) in ends.iter_mut().zip(&mut self.lane_items) {
+                for (end, list) in self.ends.iter_mut().zip(&mut self.lane_items) {
                     *end = top + h + self.gap;
                     list.push(i as u32);
                 }
-                continue;
-            }
-            let lane = if self.kept[i] && (self.lane[i] as usize) < lanes {
-                self.lane[i] as usize
             } else {
-                // The lane that ends soonest, the first of a tie.
-                let mut best = 0;
-                for (k, &e) in ends.iter().enumerate() {
-                    if e < ends[best] {
-                        best = k;
-                    }
-                }
-                best
-            };
-            self.kept[i] = self.cells.measured[i];
-            self.lane[i] = lane as u16;
-            self.top[i] = ends[lane];
-            ends[lane] += h + self.gap;
-            self.lane_items[lane].push(i as u32);
+                let lane = if self.kept[i] && (self.lane[i] as usize) < lanes {
+                    self.lane[i] as usize
+                } else {
+                    soonest
+                };
+                self.kept[i] = self.cells.measured[i];
+                self.lane[i] = lane as u16;
+                self.top[i] = self.ends[lane];
+                self.ends[lane] += h + self.gap;
+                self.lane_items[lane].push(i as u32);
+            }
+            self.placed += 1;
         }
-        let end = ends.iter().fold(0.0f32, |m, &e| m.max(e));
-        self.total = if n == 0 {
-            0.0
-        } else {
-            (end - self.gap).max(0.0)
-        };
-        self.ends = ends;
+        if self.placed != start {
+            self.sum_up();
+        }
+    }
+
+    /// Where item `i` starts: placed, or past the placed items on the lane
+    /// it would come to with every item before it at its estimate.
+    fn top_of(&self, i: usize) -> f32 {
+        if i < self.placed {
+            return self.top[i];
+        }
+        if i >= self.cells.count() {
+            return self.total;
+        }
+        let soonest = self.ends.iter().fold(f32::INFINITY, |m, &e| m.min(e));
+        let lines = (i - self.placed) / self.lanes.max(1) as usize;
+        soonest + lines as f32 * self.step()
+    }
+
+    /// Item `i` measured `h` long: the items from it on are placed again
+    /// when that moved it, or it was not on its lane yet.
+    fn update(&mut self, i: usize, h: f32) -> bool {
+        let changed = self.cells.update(i, h);
+        while self.first_unmeasured < self.cells.count()
+            && self.cells.measured[self.first_unmeasured]
+        {
+            self.first_unmeasured += 1;
+        }
+        if changed || !self.kept.get(i).copied().unwrap_or(true) {
+            self.stale(i);
+        }
+        changed
+    }
+
+    /// Re-estimates every item not measured yet at `estimate`: the items
+    /// from the first of them on are placed again.
+    fn update_default(&mut self, estimate: f32) -> bool {
+        let changed = self.cells.update_default(estimate);
+        if changed {
+            self.stale(self.first_unmeasured);
+            self.sum_up();
+        }
+        changed
     }
 
     fn resize(&mut self, n: usize) {
@@ -347,8 +416,19 @@ impl LaneFlow {
         self.lane.resize(n, 0);
         self.kept.resize(n, false);
         self.top.resize(n, 0.0);
+        self.first_unmeasured = self.first_unmeasured.min(n);
         self.stale(was.min(n));
-        self.settle();
+        self.sum_up();
+    }
+
+    /// Lays the items on `lanes` lanes, each anew.
+    fn set_lanes(&mut self, lanes: u16) {
+        self.lanes = lanes;
+        self.kept.fill(false);
+        self.lane_items = vec![Vec::new(); lanes as usize];
+        self.ends = vec![0.0; lanes as usize];
+        self.placed = 0;
+        self.sum_up();
     }
 
     /// The items a stretch from `from` to `to` shows, first and last; for
@@ -406,7 +486,7 @@ impl Flow {
         match self {
             Flow::List(t) => t.prefix_sum(i),
             Flow::Lines(f) => f.top(i),
-            Flow::Lanes(f) => f.top.get(i).copied().unwrap_or(f.total),
+            Flow::Lanes(f) => f.top_of(i),
         }
     }
 
@@ -424,7 +504,8 @@ impl Flow {
         match self {
             Flow::List(_) => FULL_LANE,
             Flow::Lines(f) => f.lane.get(i).copied().unwrap_or(FULL_LANE),
-            Flow::Lanes(f) => f.lane.get(i).copied().unwrap_or(FULL_LANE),
+            Flow::Lanes(f) if i < f.placed => f.lane[i],
+            Flow::Lanes(f) => (i % f.lanes.max(1) as usize) as u16,
         }
     }
 
@@ -461,13 +542,7 @@ impl Flow {
         match self {
             Flow::List(t) => t.update(i, h),
             Flow::Lines(f) => f.update(i, h),
-            Flow::Lanes(f) => {
-                let changed = f.cells.update(i, h);
-                if changed || !f.kept.get(i).copied().unwrap_or(true) {
-                    f.stale(i);
-                }
-                changed
-            }
+            Flow::Lanes(f) => f.update(i, h),
         }
     }
 
@@ -482,13 +557,7 @@ impl Flow {
                 }
                 changed
             }
-            Flow::Lanes(f) => {
-                let changed = f.cells.update_default(estimate);
-                if changed {
-                    f.stale(0);
-                }
-                changed
-            }
+            Flow::Lanes(f) => f.update_default(estimate),
         }
     }
 
@@ -552,19 +621,24 @@ impl Flow {
                 if f.lanes == lanes {
                     return false;
                 }
-                f.lanes = lanes;
-                f.kept.fill(false);
-                f.lane_items = vec![Vec::new(); lanes as usize];
-                f.stale(0);
+                f.set_lanes(lanes);
                 true
             }
         }
     }
 
-    /// Bring a masonry's places up to date.
-    pub(crate) fn settle(&mut self) {
+    /// Bring a masonry's places up to date as far as `reach` along the axis:
+    /// every lane is placed past it.
+    pub(crate) fn settle(&mut self, reach: f32) {
         if let Flow::Lanes(f) = self {
-            f.settle();
+            f.place(reach, 0);
+        }
+    }
+
+    /// Places the items through item `i`, for its exact place.
+    pub(crate) fn place_through(&mut self, i: usize) {
+        if let Flow::Lanes(f) = self {
+            f.place(f32::NEG_INFINITY, i);
         }
     }
 
@@ -736,7 +810,7 @@ mod tests {
         for (i, h) in [(0, 30.0), (1, 10.0), (2, 10.0), (3, 10.0), (4, 10.0)] {
             f.update(i, h);
         }
-        f.settle();
+        f.settle(f32::INFINITY);
         // 0 on lane 0 (0..30); 1, 2, 3 stack on lane 1 (0, 11, 22); 4 back
         // on lane 0 at 31, as lane 1 ends at 33.
         assert_eq!(
@@ -753,16 +827,49 @@ mod tests {
     }
 
     #[test]
+    fn a_masonry_places_to_its_reach_and_the_same_as_placing_all() {
+        let height = |i: usize| 10.0 + (i % 7) as f32 * 5.0;
+        let mut all = Flow::new(10_000, 20.0, grid(3, 2.0, true), 3);
+        let mut near = all.clone();
+        for i in 0..200 {
+            all.update(i, height(i));
+            near.update(i, height(i));
+        }
+        all.settle(f32::INFINITY);
+        near.settle(300.0);
+        let Flow::Lanes(lanes) = &near else {
+            unreachable!()
+        };
+        assert!(lanes.placed < 100, "placed {} to reach 300", lanes.placed);
+        for i in 0..lanes.placed {
+            assert_eq!((near.top(i), near.lane(i)), (all.top(i), all.lane(i)));
+        }
+        // The items past the reach take their estimates over the lanes.
+        let off = (near.total() - all.total()).abs() / all.total();
+        assert!(off < 0.01, "{} against {}", near.total(), all.total());
+        near.place_through(5_000);
+        assert_eq!(near.top(5_000), all.top(5_000));
+        assert_eq!(near.lane(5_000), all.lane(5_000));
+        // A new estimate places from the first item not measured.
+        all.update_default_height(30.0);
+        near.update_default_height(30.0);
+        all.settle(f32::INFINITY);
+        near.settle(f32::INFINITY);
+        assert_eq!(near.top(9_999), all.top(9_999));
+        assert_eq!(near.total(), all.total());
+    }
+
+    #[test]
     fn a_measured_masonry_item_keeps_its_lane() {
         let mut f = Flow::new(3, 10.0, grid(2, 0.0, true), 2);
         for i in 0..3 {
             f.update(i, 10.0);
         }
-        f.settle();
+        f.settle(f32::INFINITY);
         assert_eq!((0..3).map(|i| f.lane(i)).collect::<Vec<_>>(), [0, 1, 0]);
         // Item 0 grows: item 2 would now pack under lane 1, but stays.
         f.update(0, 40.0);
-        f.settle();
+        f.settle(f32::INFINITY);
         assert_eq!(f.lane(2), 0);
         assert_eq!(f.top(2), 40.0);
         assert_eq!(f.total(), 50.0);
@@ -773,7 +880,7 @@ mod tests {
         let mut f = Flow::new(4, 10.0, grid(2, 0.0, true), 2);
         f.set_full(vec![false, false, true, false]);
         f.update(0, 25.0);
-        f.settle();
+        f.settle(f32::INFINITY);
         assert_eq!(f.lane(2), FULL_LANE);
         assert_eq!(f.top(2), 25.0);
         assert_eq!((f.lane(3), f.top(3)), (0, 35.0));

@@ -175,6 +175,15 @@ struct Seam {
 
 impl Seam {
     fn build(count: usize, estimate: f32, height: fn(usize) -> f32) -> Self {
+        Seam::build_in(count, estimate, height, None)
+    }
+
+    fn build_in(
+        count: usize,
+        estimate: f32,
+        height: fn(usize) -> f32,
+        grid: Option<viso::ui::ListGrid>,
+    ) -> Self {
         let mut store = NodeStore::new();
         let mut states = StateStore::new();
         let mut bindings = BindingTable::new();
@@ -200,6 +209,7 @@ impl Seam {
                     overscan: 4,
                     estimated_row: estimate,
                     style: BoxStyle::NONE,
+                    grid,
                     ..Default::default()
                 },
                 count,
@@ -951,5 +961,50 @@ fn view_instances_at_scale() {
         "1000 view! instances: {ms:.2} ms, {:.0} allocs and {:.1} KiB held each",
         (allocs() - a) as f64 / 1000.0,
         (live() - before) as f64 / 1024.0 / 1000.0
+    );
+}
+
+#[test]
+#[ignore = "a probe: run in release with --nocapture"]
+fn masonry_scrolling_at_scale() {
+    let grid = viso::ui::ListGrid {
+        columns: viso::ui::Columns::Fixed(3),
+        gap: 4.0,
+        cross_gap: 4.0,
+        masonry: true,
+    };
+    let mut seam = Seam::build_in(100_000, 40.0, varied, Some(grid));
+    seam.frame();
+    seam.frame();
+    let t = Instant::now();
+    let frames = 200;
+    for _ in 0..frames {
+        seam.store
+            .scroll_by(seam.viewport, Vec2 { x: 0.0, y: 60.0 });
+        seam.frame();
+    }
+    let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
+    let rows = seam.tops();
+    let scroll = seam.store.scroll(seam.viewport).y;
+    assert!(scroll > 10_000.0, "scrolled {scroll}");
+    assert!(rows.first().is_some_and(|r| r.0 > 300), "rows {rows:?}");
+    // On each lane the rows follow one another without overlap.
+    let mut lanes: Vec<Vec<(f64, f64)>> = vec![Vec::new(); 3];
+    for (i, host) in seam.lists.get(seam.viewport).unwrap().mounted_rows() {
+        let at = seam.store.world(host);
+        let lane = ((at.x / 66.0) as usize).min(2);
+        lanes[lane].push((f64::from(at.y), f64::from(at.y + varied(i))));
+    }
+    for lane in &mut lanes {
+        lane.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for pair in lane.windows(2) {
+            assert!(pair[1].0 >= pair[0].1 - 0.5, "overlap {pair:?}");
+        }
+    }
+    println!(
+        "masonry of 100 000 items, 3 lanes: a scroll frame measuring new items {ms:.3} ms \
+         ({} rows mounted from {})",
+        rows.len(),
+        rows[0].0
     );
 }
