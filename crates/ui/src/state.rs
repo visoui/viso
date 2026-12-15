@@ -414,7 +414,7 @@ impl StateStore {
         if !slot.occupied || slot.generation != id.generation {
             return false;
         }
-        if slot.value == value {
+        if same(slot.value, value) {
             // No change: nothing to invalidate, nothing to flush.
             return true;
         }
@@ -551,9 +551,33 @@ impl StateStore {
     }
 }
 
+/// Whether a cell holding `a` holds `b`: equal, or both a float that is no
+/// number, which a write of again (a 0/0 each frame) changes nothing.
+#[inline]
+fn same(a: StateValue, b: StateValue) -> bool {
+    match (a, b) {
+        (StateValue::Float(x), StateValue::Float(y)) => x == y || (x.is_nan() && y.is_nan()),
+        _ => a == b,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writing_no_number_again_changes_nothing() {
+        let mut states = StateStore::new();
+        let id = states.alloc(StateValue::Float(0.0));
+        states.set(id, StateValue::Float(f32::NAN));
+        let mut changed = Vec::new();
+        states.take_pending(&mut changed);
+        assert_eq!(changed, [id]);
+        changed.clear();
+        states.set(id, StateValue::Float(f32::NAN));
+        states.take_pending(&mut changed);
+        assert!(changed.is_empty(), "a NaN written over a NaN wakes no reader");
+    }
 
     #[test]
     fn alloc_get_set_roundtrips() {
