@@ -644,17 +644,14 @@ impl Sync<'_> {
                 if !store.scrolls_on(row.id, axis) || store.scroll_range(row.id, axis) <= 0.0 {
                     continue;
                 }
-                let (least, most) = store.scroll_span(row.id, axis);
-                let offset = store.scroll(row.id);
-                let offset = if axis == Axis::Row {
-                    offset.x
-                } else {
-                    offset.y
-                };
+                // Over the whole content: a virtual list's canvas holds a
+                // stretch of its rows.
+                let (offset, least, most) = store.whole_scroll(row.id, axis);
+                let scale = f64::from(self.scale);
                 scroll[at] = Some(SemanticsScroll {
-                    at: offset * self.scale,
-                    least: least * self.scale,
-                    most: most * self.scale,
+                    at: (offset * scale) as f32,
+                    least: (least * scale) as f32,
+                    most: (most * scale) as f32,
                 });
                 if live && store.can_scroll(row.id, axis, false) {
                     actions = actions.with(back);

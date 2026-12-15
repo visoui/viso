@@ -208,18 +208,18 @@ impl LineFlow {
             + self.gap
     }
 
-    fn top(&self, i: usize) -> f32 {
+    fn top(&self, i: usize) -> f64 {
         match self.item_line.get(i) {
-            Some(&l) => self.lines.prefix_sum(l as usize),
+            Some(&l) => self.lines.prefix(l as usize),
             None => self.total(),
         }
     }
 
-    fn total(&self) -> f32 {
+    fn total(&self) -> f64 {
         if self.line_count() == 0 {
             0.0
         } else {
-            (self.lines.total() - self.gap).max(0.0)
+            (self.lines.sum() - f64::from(self.gap)).max(0.0)
         }
     }
 
@@ -232,9 +232,9 @@ impl LineFlow {
     }
 
     /// The lines `[first, last]` a stretch from `from` to `to` crosses.
-    fn line_span(&self, from: f32, to: f32) -> (usize, usize) {
-        let first = self.lines.find_position(from).0;
-        let last = self.lines.find_position(to).0.max(first);
+    fn line_span(&self, from: f64, to: f64) -> (usize, usize) {
+        let first = self.lines.find(from).0;
+        let last = self.lines.find(to).0.max(first);
         (first, last)
     }
 }
@@ -255,15 +255,15 @@ pub(crate) struct LaneFlow {
     lane: Vec<u16>,
     /// Whether an item keeps its lane: it has been measured on it.
     kept: Vec<bool>,
-    top: Vec<f32>,
+    top: Vec<f64>,
     /// Each lane's placed items in order, an item that spans the line in
     /// every one.
     lane_items: Vec<Vec<u32>>,
     /// Each lane's end after the placed items.
-    ends: Vec<f32>,
+    ends: Vec<f64>,
     /// How many items, from the first, are placed.
     placed: usize,
-    total: f32,
+    total: f64,
     /// No item before this one is unmeasured.
     first_unmeasured: usize,
 }
@@ -298,7 +298,11 @@ impl LaneFlow {
             let keep = list.partition_point(|&j| (j as usize) < from);
             list.truncate(keep);
             *end = match list.last() {
-                Some(&j) => self.top[j as usize] + self.cells.heights[j as usize] + self.gap,
+                Some(&j) => {
+                    self.top[j as usize]
+                        + f64::from(self.cells.heights[j as usize])
+                        + f64::from(self.gap)
+                }
                 None => 0.0,
             };
         }
@@ -306,8 +310,8 @@ impl LaneFlow {
     }
 
     /// The extent an item not placed yet takes on its lane.
-    fn step(&self) -> f32 {
-        self.cells.default + self.gap
+    fn step(&self) -> f64 {
+        f64::from(self.cells.default) + f64::from(self.gap)
     }
 
     /// The whole extent: the longest lane of the placed items, or the items
@@ -318,15 +322,15 @@ impl LaneFlow {
             self.total = 0.0;
             return;
         }
-        let longest = self.ends.iter().fold(0.0f32, |m, &e| m.max(e));
-        let rest = (n - self.placed) as f32 * self.step();
-        let even = (self.ends.iter().sum::<f32>() + rest) / f32::from(self.lanes.max(1));
-        self.total = (longest.max(even) - self.gap).max(0.0);
+        let longest = self.ends.iter().fold(0.0f64, |m, &e| m.max(e));
+        let rest = (n - self.placed) as f64 * self.step();
+        let even = (self.ends.iter().sum::<f64>() + rest) / f64::from(self.lanes.max(1));
+        self.total = (longest.max(even) - f64::from(self.gap)).max(0.0);
     }
 
     /// Places the items until every lane ends past `reach` and item
     /// `through` is placed.
-    fn place(&mut self, reach: f32, through: usize) {
+    fn place(&mut self, reach: f64, through: usize) {
         let n = self.cells.count();
         let lanes = self.lanes as usize;
         let start = self.placed;
@@ -342,13 +346,14 @@ impl LaneFlow {
             if i > through && self.ends[soonest] >= reach {
                 break;
             }
-            let h = self.cells.heights[i];
+            let h = f64::from(self.cells.heights[i]);
+            let gap = f64::from(self.gap);
             if self.cells.full(i) {
-                let top = self.ends.iter().fold(0.0f32, |m, &e| m.max(e));
+                let top = self.ends.iter().fold(0.0f64, |m, &e| m.max(e));
                 self.top[i] = top;
                 self.lane[i] = FULL_LANE;
                 for (end, list) in self.ends.iter_mut().zip(&mut self.lane_items) {
-                    *end = top + h + self.gap;
+                    *end = top + h + gap;
                     list.push(i as u32);
                 }
             } else {
@@ -360,7 +365,7 @@ impl LaneFlow {
                 self.kept[i] = self.cells.measured[i];
                 self.lane[i] = lane as u16;
                 self.top[i] = self.ends[lane];
-                self.ends[lane] += h + self.gap;
+                self.ends[lane] += h + gap;
                 self.lane_items[lane].push(i as u32);
             }
             self.placed += 1;
@@ -372,16 +377,16 @@ impl LaneFlow {
 
     /// Where item `i` starts: placed, or past the placed items on the lane
     /// it would come to with every item before it at its estimate.
-    fn top_of(&self, i: usize) -> f32 {
+    fn top_of(&self, i: usize) -> f64 {
         if i < self.placed {
             return self.top[i];
         }
         if i >= self.cells.count() {
             return self.total;
         }
-        let soonest = self.ends.iter().fold(f32::INFINITY, |m, &e| m.min(e));
+        let soonest = self.ends.iter().fold(f64::INFINITY, |m, &e| m.min(e));
         let lines = (i - self.placed) / self.lanes.max(1) as usize;
-        soonest + lines as f32 * self.step()
+        soonest + lines as f64 * self.step()
     }
 
     /// Item `i` measured `h` long: the items from it on are placed again
@@ -434,11 +439,11 @@ impl LaneFlow {
     /// The items a stretch from `from` to `to` shows, first and last; for
     /// each lane, the first item ending past `from` and the last starting
     /// before `to`.
-    fn span(&self, from: f32, to: f32) -> (usize, usize) {
+    fn span(&self, from: f64, to: f64) -> (usize, usize) {
         let mut first = usize::MAX;
         let mut last = 0;
         for list in &self.lane_items {
-            let ends = |j: u32| self.top[j as usize] + self.cells.heights[j as usize];
+            let ends = |j: u32| self.top[j as usize] + f64::from(self.cells.heights[j as usize]);
             let q = list.partition_point(|&j| ends(j) <= from);
             if let Some(&j) = list.get(q) {
                 first = first.min(j as usize);
@@ -456,8 +461,19 @@ impl LaneFlow {
 }
 
 /// Where a virtual list's items sit along its axis and across it.
+///
+/// The places are kept in `f64` over the whole collection; the list's canvas
+/// holds a stretch of it from [`origin`](Self::origin) on, and every place
+/// given or taken as `f32` is on the canvas: small enough near the viewport
+/// to be exact however far down it is.
 #[derive(Debug, Clone)]
-pub(crate) enum Flow {
+pub(crate) struct Flow {
+    lay: Lay,
+    origin: f64,
+}
+
+#[derive(Debug, Clone)]
+enum Lay {
     /// One item a line, the whole cross extent each.
     List(HeightTree),
     Lines(LineFlow),
@@ -466,112 +482,151 @@ pub(crate) enum Flow {
 
 impl Flow {
     /// `count` items estimated `estimate` long, laid as `grid` says (a plain
-    /// list without) on `lanes` lanes.
+    /// list without) on `lanes` lanes, the canvas from the first on.
     pub(crate) fn new(count: usize, estimate: f32, grid: Option<ListGrid>, lanes: u16) -> Self {
-        match grid {
-            None => Flow::List(HeightTree::new(count, estimate)),
+        let lay = match grid {
+            None => Lay::List(HeightTree::new(count, estimate)),
             Some(g) => {
                 let cells = Cells::new(count, estimate);
                 if g.masonry {
-                    Flow::Lanes(LaneFlow::new(cells, lanes, g.gap))
+                    Lay::Lanes(LaneFlow::new(cells, lanes, g.gap))
                 } else {
-                    Flow::Lines(LineFlow::new(cells, lanes, g.gap))
+                    Lay::Lines(LineFlow::new(cells, lanes, g.gap))
                 }
             }
+        };
+        Flow { lay, origin: 0.0 }
+    }
+
+    /// A plain list's heights.
+    pub(crate) fn tree_mut(&mut self) -> Option<&mut HeightTree> {
+        match &mut self.lay {
+            Lay::List(t) => Some(t),
+            _ => None,
         }
     }
 
-    /// Where item `i` starts along the axis.
-    pub(crate) fn top(&self, i: usize) -> f32 {
-        match self {
-            Flow::List(t) => t.prefix_sum(i),
-            Flow::Lines(f) => f.top(i),
-            Flow::Lanes(f) => f.top_of(i),
+    /// How far along the axis the canvas starts.
+    pub(crate) fn origin(&self) -> f64 {
+        self.origin
+    }
+
+    /// Start the canvas `origin` along the axis.
+    pub(crate) fn set_origin(&mut self, origin: f64) {
+        self.origin = origin;
+    }
+
+    /// Where item `i` starts along the axis, from the first item.
+    pub(crate) fn whole_top(&self, i: usize) -> f64 {
+        match &self.lay {
+            Lay::List(t) => t.prefix(i),
+            Lay::Lines(f) => f.top(i),
+            Lay::Lanes(f) => f.top_of(i),
         }
+    }
+
+    /// The whole extent along the axis.
+    pub(crate) fn whole(&self) -> f64 {
+        match &self.lay {
+            Lay::List(t) => t.sum(),
+            Lay::Lines(f) => f.total(),
+            Lay::Lanes(f) => f.total,
+        }
+    }
+
+    /// A place along the axis, on the canvas.
+    fn local(&self, at: f64) -> f32 {
+        (at - self.origin) as f32
+    }
+
+    /// A place on the canvas, along the axis.
+    fn whole_at(&self, at: f32) -> f64 {
+        self.origin + f64::from(at)
+    }
+
+    /// Where item `i` starts on the canvas.
+    pub(crate) fn top(&self, i: usize) -> f32 {
+        self.local(self.whole_top(i))
     }
 
     /// Item `i`'s own extent along the axis.
     pub(crate) fn extent(&self, i: usize) -> f32 {
-        match self {
-            Flow::List(t) => t.point_query(i),
-            Flow::Lines(f) => f.cells.heights.get(i).copied().unwrap_or(0.0),
-            Flow::Lanes(f) => f.cells.heights.get(i).copied().unwrap_or(0.0),
+        match &self.lay {
+            Lay::List(t) => t.point_query(i),
+            Lay::Lines(f) => f.cells.heights.get(i).copied().unwrap_or(0.0),
+            Lay::Lanes(f) => f.cells.heights.get(i).copied().unwrap_or(0.0),
         }
     }
 
     /// The lane item `i` is on, [`FULL_LANE`] across a whole line.
     pub(crate) fn lane(&self, i: usize) -> u16 {
-        match self {
-            Flow::List(_) => FULL_LANE,
-            Flow::Lines(f) => f.lane.get(i).copied().unwrap_or(FULL_LANE),
-            Flow::Lanes(f) if i < f.placed => f.lane[i],
-            Flow::Lanes(f) => (i % f.lanes.max(1) as usize) as u16,
+        match &self.lay {
+            Lay::List(_) => FULL_LANE,
+            Lay::Lines(f) => f.lane.get(i).copied().unwrap_or(FULL_LANE),
+            Lay::Lanes(f) if i < f.placed => f.lane[i],
+            Lay::Lanes(f) => (i % f.lanes.max(1) as usize) as u16,
         }
     }
 
     /// How many lanes it lays its items on.
     pub(crate) fn lanes(&self) -> u16 {
-        match self {
-            Flow::List(_) => 1,
-            Flow::Lines(f) => f.lanes,
-            Flow::Lanes(f) => f.lanes,
+        match &self.lay {
+            Lay::List(_) => 1,
+            Lay::Lines(f) => f.lanes,
+            Lay::Lanes(f) => f.lanes,
         }
     }
 
-    /// The whole extent along the axis.
+    /// The canvas's extent along the axis: the rest of the items.
     pub(crate) fn total(&self) -> f32 {
-        match self {
-            Flow::List(t) => t.total(),
-            Flow::Lines(f) => f.total(),
-            Flow::Lanes(f) => f.total,
-        }
+        self.local(self.whole()).max(0.0)
     }
 
     /// The estimate an item not measured yet takes.
     pub(crate) fn default_height(&self) -> f32 {
-        match self {
-            Flow::List(t) => t.default_height(),
-            Flow::Lines(f) => f.cells.default,
-            Flow::Lanes(f) => f.cells.default,
+        match &self.lay {
+            Lay::List(t) => t.default_height(),
+            Lay::Lines(f) => f.cells.default,
+            Lay::Lanes(f) => f.cells.default,
         }
     }
 
     /// Item `i` measured `h` long; whether that moved anything. A masonry
     /// places the items after it at the next [`settle`](Self::settle).
     pub(crate) fn update(&mut self, i: usize, h: f32) -> bool {
-        match self {
-            Flow::List(t) => t.update(i, h),
-            Flow::Lines(f) => f.update(i, h),
-            Flow::Lanes(f) => f.update(i, h),
+        match &mut self.lay {
+            Lay::List(t) => t.update(i, h),
+            Lay::Lines(f) => f.update(i, h),
+            Lay::Lanes(f) => f.update(i, h),
         }
     }
 
     /// Re-estimate every item not measured yet at `estimate`.
     pub(crate) fn update_default_height(&mut self, estimate: f32) -> bool {
-        match self {
-            Flow::List(t) => t.update_default_height(estimate),
-            Flow::Lines(f) => {
+        match &mut self.lay {
+            Lay::List(t) => t.update_default_height(estimate),
+            Lay::Lines(f) => {
                 let changed = f.cells.update_default(estimate);
                 if changed {
                     f.relay();
                 }
                 changed
             }
-            Flow::Lanes(f) => f.update_default(estimate),
+            Lay::Lanes(f) => f.update_default(estimate),
         }
     }
 
     /// Grow or shrink to `n` items.
     pub(crate) fn resize(&mut self, n: usize) {
-        match self {
-            Flow::List(t) => t.resize(n),
-            Flow::Lines(f) => {
+        match &mut self.lay {
+            Lay::List(t) => t.resize(n),
+            Lay::Lines(f) => {
                 if n != f.cells.count() {
                     f.cells.resize(n);
                     f.relay();
                 }
             }
-            Flow::Lanes(f) => {
+            Lay::Lanes(f) => {
                 if n != f.cells.count() {
                     f.resize(n);
                 }
@@ -581,15 +636,15 @@ impl Flow {
 
     /// Say which items span the line; `full` is empty for none.
     pub(crate) fn set_full(&mut self, full: Vec<bool>) {
-        match self {
-            Flow::List(_) => {}
-            Flow::Lines(f) => {
+        match &mut self.lay {
+            Lay::List(_) => {}
+            Lay::Lines(f) => {
                 if f.cells.full != full {
                     f.cells.full = full;
                     f.relay();
                 }
             }
-            Flow::Lanes(f) => {
+            Lay::Lanes(f) => {
                 if f.cells.full != full {
                     let from = f
                         .cells
@@ -607,9 +662,9 @@ impl Flow {
 
     /// Lay the items on `lanes` lanes; whether that is a change.
     pub(crate) fn set_lanes(&mut self, lanes: u16) -> bool {
-        match self {
-            Flow::List(_) => false,
-            Flow::Lines(f) => {
+        match &mut self.lay {
+            Lay::List(_) => false,
+            Lay::Lines(f) => {
                 if f.lanes == lanes {
                     return false;
                 }
@@ -617,7 +672,7 @@ impl Flow {
                 f.relay();
                 true
             }
-            Flow::Lanes(f) => {
+            Lay::Lanes(f) => {
                 if f.lanes == lanes {
                     return false;
                 }
@@ -627,38 +682,41 @@ impl Flow {
         }
     }
 
-    /// Bring a masonry's places up to date as far as `reach` along the axis:
+    /// Bring a masonry's places up to date as far as `reach` on the canvas:
     /// every lane is placed past it.
     pub(crate) fn settle(&mut self, reach: f32) {
-        if let Flow::Lanes(f) = self {
+        let reach = self.whole_at(reach);
+        if let Lay::Lanes(f) = &mut self.lay {
             f.place(reach, 0);
         }
     }
 
     /// Places the items through item `i`, for its exact place.
     pub(crate) fn place_through(&mut self, i: usize) {
-        if let Flow::Lanes(f) = self {
-            f.place(f32::NEG_INFINITY, i);
+        if let Lay::Lanes(f) = &mut self.lay {
+            f.place(f64::NEG_INFINITY, i);
         }
     }
 
     /// The items `[start, end)` to mount for a viewport `extent` long
-    /// `scroll` from the start: those it shows and `overscan` lines more
+    /// `scroll` along the canvas: those it shows and `overscan` lines more
     /// past either end.
     pub(crate) fn window(&self, scroll: f32, extent: f32, overscan: usize) -> (usize, usize) {
-        match self {
-            Flow::List(t) => {
+        let scroll = self.whole_at(scroll);
+        let to = scroll + f64::from(extent);
+        match &self.lay {
+            Lay::List(t) => {
                 let n = t.count();
-                let first = t.find_position(scroll).0;
-                let last = t.find_position(scroll + extent).0;
+                let first = t.find(scroll).0;
+                let last = t.find(to).0;
                 (first.saturating_sub(overscan), (last + overscan + 1).min(n))
             }
-            Flow::Lines(f) => {
+            Lay::Lines(f) => {
                 let lines = f.line_count();
                 if lines == 0 {
                     return (0, 0);
                 }
-                let (first, last) = f.line_span(scroll, scroll + extent);
+                let (first, last) = f.line_span(scroll, to);
                 let first = first.saturating_sub(overscan);
                 let last = (last + overscan).min(lines - 1);
                 (
@@ -666,78 +724,83 @@ impl Flow {
                     f.line_start[last + 1] as usize,
                 )
             }
-            Flow::Lanes(f) => {
+            Lay::Lanes(f) => {
                 let n = f.cells.count();
                 if n == 0 {
                     return (0, 0);
                 }
-                let (first, last) = f.span(scroll, scroll + extent);
+                let (first, last) = f.span(scroll, to);
                 let more = overscan * f.lanes as usize;
                 (first.saturating_sub(more), (last + more + 1).min(n))
             }
         }
     }
 
-    /// The items a viewport `extent` long `scroll` from the start shows,
+    /// The items a viewport `extent` long `scroll` along the canvas shows,
     /// first and last inclusive. The list must not be empty.
     pub(crate) fn visible(&self, scroll: f32, extent: f32) -> (usize, usize) {
-        let end = (scroll + extent - 0.5).max(scroll);
-        match self {
-            Flow::List(t) => {
+        let scroll = self.whole_at(scroll);
+        let end = (scroll + f64::from(extent) - 0.5).max(scroll);
+        match &self.lay {
+            Lay::List(t) => {
                 let last_row = t.count() - 1;
-                let first = t.find_position(scroll).0.min(last_row);
-                (first, t.find_position(end).0.clamp(first, last_row))
+                let first = t.find(scroll).0.min(last_row);
+                (first, t.find(end).0.clamp(first, last_row))
             }
-            Flow::Lines(f) => {
+            Lay::Lines(f) => {
                 let (first, last) = f.line_span(scroll, end);
                 (
                     f.line_start[first] as usize,
                     f.line_start[last + 1] as usize - 1,
                 )
             }
-            Flow::Lanes(f) => f.span(scroll, end),
+            Lay::Lanes(f) => f.span(scroll, end),
         }
     }
 
     /// Push onto `out` the stretches a snapping viewport may rest on about
-    /// offset `at`, each `(start, length, item)`: the rows of a list, the
-    /// lines of a grid, none of a masonry.
+    /// offset `at` on the canvas, each `(start, length, item)`: the rows of a
+    /// list, the lines of a grid, none of a masonry.
     pub(crate) fn snap_spans(&self, at: f32, out: &mut Vec<(f32, f32, usize)>) {
-        match self {
-            Flow::List(t) => {
+        let at = self.whole_at(at).max(0.0);
+        match &self.lay {
+            Lay::List(t) => {
                 if t.count() == 0 {
                     return;
                 }
-                let (row, _) = t.find_position(at.max(0.0));
+                let (row, _) = t.find(at);
                 for r in row.saturating_sub(1)..=(row + 1).min(t.count() - 1) {
-                    out.push((t.prefix_sum(r), t.point_query(r), r));
+                    out.push((self.local(t.prefix(r)), t.point_query(r), r));
                 }
             }
-            Flow::Lines(f) => {
+            Lay::Lines(f) => {
                 let lines = f.line_count();
                 if lines == 0 {
                     return;
                 }
-                let (line, _) = f.lines.find_position(at.max(0.0));
+                let (line, _) = f.lines.find(at);
                 for l in line.saturating_sub(1)..=(line + 1).min(lines - 1) {
                     out.push((
-                        f.lines.prefix_sum(l),
+                        self.local(f.lines.prefix(l)),
                         f.lines.point_query(l) - f.gap,
                         f.line_start[l] as usize,
                     ));
                 }
             }
-            Flow::Lanes(_) => {}
+            Lay::Lanes(_) => {}
         }
     }
 
-    /// The stretch a snapping viewport rests on to show item `i`: its row,
-    /// its line, or itself.
+    /// The stretch on the canvas a snapping viewport rests on to show item
+    /// `i`: its row, its line, or itself.
     pub(crate) fn snap_span(&self, i: usize) -> (f32, f32) {
-        match self {
-            Flow::Lines(f) if i < f.item_line.len() => {
+        match &self.lay {
+            Lay::Lines(f) if i < f.item_line.len() => {
                 let l = f.item_line[i] as usize;
-                (f.lines.prefix_sum(l), f.lines.point_query(l) - f.gap)
+                (
+                    self.local(f.lines.prefix(l)),
+                    f.lines.point_query(l) - f.gap,
+                )
             }
             _ => (self.top(i), self.extent(i)),
         }
@@ -837,7 +900,7 @@ mod tests {
         }
         all.settle(f32::INFINITY);
         near.settle(300.0);
-        let Flow::Lanes(lanes) = &near else {
+        let Lay::Lanes(lanes) = &near.lay else {
             unreachable!()
         };
         assert!(lanes.placed < 100, "placed {} to reach 300", lanes.placed);

@@ -229,7 +229,7 @@ struct Bar {
     /// placed; `None` while there is nothing to scroll.
     place: Option<(f32, f32)>,
     /// The offset (and pull) the thumb was last placed for.
-    seen: f32,
+    seen: f64,
     /// Whether the bar shows.
     shown: bool,
     hovered: bool,
@@ -340,7 +340,7 @@ impl BuildCx<'_> {
             thumb,
             axis,
             place: None,
-            seen: f32::NAN,
+            seen: f64::NAN,
             shown: false,
             hovered: false,
             grip: None,
@@ -476,7 +476,7 @@ impl NodeStore {
             self.transition(bar.thumb, thickness_of(bar.axis, style.thumb), INSTANT);
             self.transition(bar.thumb, LookValue::Fill(style.color), INSTANT);
             self.bars.bars[i].place = None;
-            self.bars.bars[i].seen = f32::NAN;
+            self.bars.bars[i].seen = f64::NAN;
             if !style.overlay || !style.interactive {
                 self.bars.bars[i].hovered = false;
             }
@@ -544,14 +544,16 @@ impl NodeStore {
         }
         let style = self.bars.style;
         let axis = bar.axis;
-        let range = self.scroll_range(bar.viewport, axis);
+        // A virtual list's canvas holds a stretch of its rows; the bar shows
+        // the whole.
+        let range = self.whole_range(bar.viewport, axis);
         // A pull shows along the viewport's own axis.
         let pull = if self.scroll_axis(bar.viewport) == Some(axis) {
             self.overscroll(bar.viewport)
         } else {
             0.0
         };
-        let offset = self.scroll(bar.viewport).on(axis);
+        let (offset, least, _) = self.whole_scroll(bar.viewport, axis);
         let track = self.bounds(bar.track);
         let room = match axis {
             Axis::Column => track.h,
@@ -569,11 +571,11 @@ impl NodeStore {
             Axis::Column => self.bounds(bar.viewport).h - gutter.y,
             Axis::Row => self.bounds(bar.viewport).w - gutter.x,
         };
-        let full = (room * view / (view + range)).clamp(style.min_thumb.min(room), room);
+        let full = (f64::from(room) * f64::from(view) / (f64::from(view) + range)) as f32;
+        let full = full.clamp(style.min_thumb.min(room), room);
         // A pull past the end squeezes the thumb against it.
         let len = (full - pull.abs()).max(style.thumb.min(full));
-        let (least, _) = self.scroll_span(bar.viewport, axis);
-        let share = ((offset - least) / range).clamp(0.0, 1.0);
+        let share = ((offset - least) / range).clamp(0.0, 1.0) as f32;
         let start = if pull > 0.0 {
             room - len
         } else if pull < 0.0 {
@@ -605,7 +607,7 @@ impl NodeStore {
         if self.translate(bar.thumb) != translate {
             self.set_translate(bar.thumb, translate);
         }
-        let seen = offset + pull;
+        let seen = offset + f64::from(pull);
         let moved = !bar.seen.is_nan() && seen != bar.seen;
         self.bars.bars[i].seen = seen;
         if !style.overlay {
@@ -765,6 +767,19 @@ impl NodeStore {
         let travel = (room - len).max(f32::EPSILON);
         let share = ((along - grab - style.inset) / travel).clamp(0.0, 1.0);
         let range = self.scroll_range(bar.viewport, bar.axis);
+        if self.is_far(bar.viewport, bar.axis) {
+            // The whole list, from its start: a row read right to left
+            // starts at the track's far end.
+            let whole = self.whole_range(bar.viewport, bar.axis);
+            let share = f64::from(share);
+            let share = if self.scrolls_back(bar.viewport, bar.axis) {
+                1.0 - share
+            } else {
+                share
+            };
+            self.seek_far(bar.viewport, bar.axis, share * whole);
+            return;
+        }
         let (least, _) = self.scroll_span(bar.viewport, bar.axis);
         let mut offset = self.scroll(bar.viewport);
         match bar.axis {

@@ -106,6 +106,13 @@ impl NodeStore {
         let Some((id, axis)) = self.key_viewport(from, root, axis) else {
             return false;
         };
+        // A virtual list's canvas holds a stretch of its rows: either end
+        // may lie past it.
+        if let Step::End(end) = step
+            && self.seek_far(id, axis, if end { f64::INFINITY } else { 0.0 })
+        {
+            return true;
+        }
         if self.snaps(id) {
             self.snap_by_key(id, axis, step);
         } else {

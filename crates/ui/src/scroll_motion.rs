@@ -511,6 +511,21 @@ pub(crate) struct ScrollMotions {
     /// The viewports along rows that a wheel turning up and down scrolls,
     /// ascending by index.
     across: Vec<NodeId>,
+    /// The viewports whose canvas holds a stretch of their content.
+    fars: Vec<Far>,
+}
+
+/// A viewport whose canvas holds a stretch of its content along its axis,
+/// from `origin` on, of the `whole` it is long: a virtual list too long for
+/// `f32` to place its rows exactly. `seek` is a place on the whole content,
+/// from its start, the list scrolls to as it next reconciles.
+#[derive(Debug, Clone, Copy)]
+struct Far {
+    viewport: NodeId,
+    axis: Axis,
+    origin: f64,
+    whole: f64,
+    seek: Option<f64>,
 }
 
 impl ScrollMotions {
@@ -528,6 +543,158 @@ impl ScrollMotions {
 }
 
 impl NodeStore {
+    /// How far along `axis` viewport `id`'s content starts before its
+    /// canvas: a virtual list's canvas holds its rows from there on. Zero
+    /// for any other viewport.
+    pub fn scroll_origin(&self, id: NodeId, axis: Axis) -> f64 {
+        self.far(id, axis).map_or(0.0, |f| f.origin)
+    }
+
+    /// Viewport `id`'s offset along `axis` and the least and greatest it
+    /// takes, over the whole of its content: past a virtual list's canvas
+    /// too.
+    pub fn whole_scroll(&self, id: NodeId, axis: Axis) -> (f64, f64, f64) {
+        let (least, most) = self.scroll_span(id, axis);
+        let (at, least, most) = (
+            f64::from(self.scroll(id).on(axis)),
+            f64::from(least),
+            f64::from(most),
+        );
+        let Some(far) = self.far(id, axis) else {
+            return (at, least, most);
+        };
+        let range = self.whole_range(id, axis);
+        if self.scrolls_back(id, axis) {
+            (at - far.origin, -range, most)
+        } else {
+            (at + far.origin, least, range)
+        }
+    }
+
+    /// How long viewport `id`'s content is along `axis`, the whole of it.
+    pub(crate) fn whole_content(&self, id: NodeId, axis: Axis) -> f64 {
+        match self.far(id, axis) {
+            Some(far) => far.whole,
+            None => f64::from(self.content(id).on(axis)),
+        }
+    }
+
+    /// The scrollable range of viewport `id` along `axis` over its whole
+    /// content: [`scroll_range`](Self::scroll_range) past its canvas too.
+    pub(crate) fn whole_range(&self, id: NodeId, axis: Axis) -> f64 {
+        let Some(far) = self.far(id, axis) else {
+            return f64::from(self.scroll_range(id, axis));
+        };
+        let (b, gutter) = (self.bounds(id), self.scroll_gutter(id));
+        let view = match axis {
+            Axis::Row => b.w - gutter.x,
+            Axis::Column => b.h - gutter.y,
+        };
+        (far.whole - f64::from(view)).max(0.0)
+    }
+
+    /// Whether viewport `id` takes negative offsets along `axis`: a row read
+    /// right to left.
+    pub(crate) fn scrolls_back(&self, id: NodeId, axis: Axis) -> bool {
+        axis == Axis::Row
+            && self.scrolls_on(id, Axis::Row)
+            && self.direction_at(id.index()) == crate::adaptive::LayoutDirection::Rtl
+    }
+
+    fn far(&self, id: NodeId, axis: Axis) -> Option<&Far> {
+        self.motions
+            .fars
+            .iter()
+            .find(|f| f.viewport == id && f.axis == axis)
+    }
+
+    /// Whether viewport `id`'s canvas holds a stretch of its content along
+    /// `axis`.
+    pub(crate) fn is_far(&self, id: NodeId, axis: Axis) -> bool {
+        self.far(id, axis).is_some()
+    }
+
+    /// Make viewport `id`'s canvas hold its content along `axis` from
+    /// `origin` on, of the whole it is long, or, for `None`, all of it.
+    pub(crate) fn set_far(&mut self, id: NodeId, axis: Axis, far: Option<(f64, f64)>) {
+        let fars = &mut self.motions.fars;
+        let at = fars.iter().position(|f| f.viewport == id);
+        match (at, far) {
+            (Some(at), Some((origin, whole))) => {
+                let far = &mut fars[at];
+                (far.axis, far.origin, far.whole) = (axis, origin, whole);
+            }
+            (Some(at), None) => {
+                fars.swap_remove(at);
+            }
+            (None, Some((origin, whole))) => fars.push(Far {
+                viewport: id,
+                axis,
+                origin,
+                whole,
+                seek: None,
+            }),
+            (None, None) => {}
+        }
+    }
+
+    /// Where far viewport `id`'s canvas starts and how long its whole
+    /// content is along `axis`, as it was told last.
+    pub(crate) fn far_told(&self, id: NodeId, axis: Axis) -> Option<(f64, f64)> {
+        self.far(id, axis).map(|f| (f.origin, f.whole))
+    }
+
+    /// Scroll far viewport `id` to `distance` from its whole content's start
+    /// along `axis`, at once, as its list next reconciles; whether it is far.
+    pub(crate) fn seek_far(&mut self, id: NodeId, axis: Axis, distance: f64) -> bool {
+        let Some(far) = self
+            .motions
+            .fars
+            .iter_mut()
+            .find(|f| f.viewport == id && f.axis == axis)
+        else {
+            return false;
+        };
+        far.seek = Some(distance.max(0.0));
+        self.stop_coast(id);
+        self.mark_dirty(id, DirtyClass::TRANSFORM);
+        true
+    }
+
+    /// Scroll far viewport `id` to `offset` over its whole content along its
+    /// axis, as [`seek_far`](Self::seek_far); whether it is far.
+    pub(crate) fn seek_far_to(&mut self, id: NodeId, offset: Vec2) -> bool {
+        let Some(axis) = self
+            .motions
+            .fars
+            .iter()
+            .find(|f| f.viewport == id)
+            .map(|f| f.axis)
+        else {
+            return false;
+        };
+        let at = f64::from(offset.on(axis));
+        let distance = if self.scrolls_back(id, axis) { -at } else { at };
+        self.seek_far(id, axis, distance)
+    }
+
+    /// The seek far viewport `id` waits on, taken.
+    pub(crate) fn take_far_seek(&mut self, id: NodeId) -> Option<f64> {
+        self.motions
+            .fars
+            .iter_mut()
+            .find(|f| f.viewport == id)
+            .and_then(|f| f.seek.take())
+    }
+
+    /// Whether far viewport `id` waits on a seek.
+    pub(crate) fn far_seek_pending(&self, id: NodeId) -> bool {
+        self.motions
+            .fars
+            .iter()
+            .any(|f| f.viewport == id && f.seek.is_some())
+    }
+
     /// Let a wheel turning up and down scroll viewport `id`, which scrolls
     /// along rows, as one turning across does — a strip of tabs a mouse
     /// with one wheel scrolls — or no longer.

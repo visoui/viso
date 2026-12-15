@@ -241,11 +241,21 @@ pub fn deliver_notices(
         // The subject's state, as the node's own is read for a watch of it.
         let node = subject;
         if kinds.contains(NoticeKinds::SCROLL) && store.is_scroll(node) {
-            let now = (
-                store.scroll(node),
-                store.bounds_size(node),
-                store.content(node),
-            );
+            let (mut offset, mut content) = (store.scroll(node), store.content(node));
+            // A virtual list's canvas holds a stretch of its rows: told over
+            // the whole.
+            if let Some(axis) = store.scroll_axis(node) {
+                let origin = store.scroll_origin(node, axis);
+                if origin != 0.0 {
+                    let at = store.whole_scroll(node, axis).0 as f32;
+                    let whole = store.whole_content(node, axis) as f32;
+                    match axis {
+                        Axis::Row => (offset.x, content.x) = (at, whole),
+                        Axis::Column => (offset.y, content.y) = (at, whole),
+                    }
+                }
+            }
+            let now = (offset, store.bounds_size(node), content);
             let watch = &mut store.notices_mut().watches[at];
             if watch.scroll.is_some_and(|seen| seen != now) {
                 due[0] = Some(Notice::Scroll {

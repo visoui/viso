@@ -16,8 +16,12 @@
 //! reconcile scrolls by as much, so what the viewport shows holds still.
 //!
 //! The height model sums in `f64`, but a scroll offset and a row's place are
-//! `f32` like all geometry: past 2^24 px (16.7M, some 560k rows of 30 px) they
-//! land on whole multiples of 2 px, and a scroll step finer than that is lost.
+//! `f32` like all geometry, whose steps grow with the distance: 2 px past
+//! 2^24 px. So the canvas of a list longer than 2^19 px holds its rows from an
+//! origin on, which moves on under the viewport as it scrolls far along the
+//! canvas and back as it nears its start; the places about the viewport stay
+//! within it, exact to 1/32 px however far down the list. The scroll bars,
+//! the keys to either end and assistive technologies read and seek the whole.
 
 /// A Fenwick (binary-indexed) tree over per-item heights.
 ///
@@ -135,7 +139,8 @@ impl HeightTree {
         i < self.count && self.measured[i / 64] & (1 << (i % 64)) != 0
     }
 
-    fn prefix(&self, i: usize) -> f64 {
+    /// [`prefix_sum`](Self::prefix_sum), unrounded.
+    pub(crate) fn prefix(&self, i: usize) -> f64 {
         let mut i = i.min(self.count);
         let mut sum = 0.0;
         while i > 0 {
@@ -180,6 +185,12 @@ impl HeightTree {
         self.prefix_sum(self.count)
     }
 
+    /// [`total`](Self::total), unrounded.
+    #[inline]
+    pub(crate) fn sum(&self) -> f64 {
+        self.prefix(self.count)
+    }
+
     /// Set item `i`'s height to `h`, marking the row measured. Returns `true`
     /// only when the height actually changed (so callers can skip a no-op
     /// invalidation). O(log n).
@@ -210,6 +221,12 @@ impl HeightTree {
     /// `(0, 0.0)` when the list is empty). A negative `target` clamps to the
     /// first item.
     pub fn find_position(&self, target: f32) -> (usize, f32) {
+        let (row, into) = self.find(f64::from(target));
+        (row, into as f32)
+    }
+
+    /// [`find_position`](Self::find_position), unrounded.
+    pub(crate) fn find(&self, target: f64) -> (usize, f64) {
         if self.count == 0 {
             return (0, 0.0);
         }
@@ -223,7 +240,7 @@ impl HeightTree {
         // `pos` (offset = leftover). `<=` (not `<`) is what makes an exact
         // boundary hit resolve to the row starting there, at offset 0.
         let mut pos: usize = 0;
-        let mut remaining = f64::from(target);
+        let mut remaining = target;
         let mut step = (self.count + 1).next_power_of_two() >> 1;
         while step > 0 {
             let next = pos + step;
@@ -237,9 +254,9 @@ impl HeightTree {
         // index `pos` contains it. Clamp to the last row when target >= total.
         if pos >= self.count {
             let last = self.count - 1;
-            return (last, self.point_query(last).max(0.0));
+            return (last, self.height(last).max(0.0));
         }
-        (pos, remaining as f32)
+        (pos, remaining)
     }
 
     /// Grow or shrink to `n` items. New rows are seeded with the current
@@ -821,9 +838,8 @@ impl VirtualListState {
         cx.store
             .set_absolute_rows_lanes(self.canvas, lanes, grid.cross_gap);
         if let Some(anchor) = anchor {
-            let room = (self.flow.total() - extent).max(0.0);
-            cx.store
-                .seek_scroll(viewport, axis, self.flow.top(anchor).min(room));
+            let to = self.flow.whole_top(anchor);
+            self.reorigin(viewport, Some(to), cx);
         }
         self.dirty_data = true;
     }
@@ -842,13 +858,16 @@ impl VirtualListState {
             return;
         }
         let page = if self.page_extent > 0.0 {
-            (cx.store.scroll_distance(viewport, axis) / self.page_extent).round()
+            let at = self.flow.origin() + f64::from(cx.store.scroll_distance(viewport, axis));
+            (at / f64::from(self.page_extent)).round()
         } else {
             0.0
         };
         let was = self.page_extent;
         self.page_extent = extent;
-        self.flow = Flow::List(HeightTree::new(self.item_count, extent));
+        let origin = self.flow.origin();
+        self.flow = Flow::new(self.item_count, extent, None, 1);
+        self.flow.set_origin(origin);
         self.height_cache = HeightCache::with_fallback(extent);
         let size = self.page_size();
         for row in self
@@ -862,7 +881,7 @@ impl VirtualListState {
             cx.store.set_row_offset(row.host, row.item_top);
         }
         if was > 0.0 {
-            cx.store.seek_scroll(viewport, axis, page * extent);
+            self.reorigin(viewport, Some(page * f64::from(extent)), cx);
         }
         self.dirty_data = true;
     }
@@ -1031,14 +1050,69 @@ impl VirtualListState {
         Some((header, self.headers.get(at).copied()))
     }
 
-    /// The offset that shows row `index` at the viewport's start: under its
-    /// section's pinned header, unless it heads the section itself.
-    fn reveal_offset(&mut self, index: usize) -> f32 {
+    /// The distance from the whole content's start that shows row `index` at
+    /// the viewport's start: under its section's pinned header, unless it
+    /// heads the section itself.
+    fn reveal_at(&mut self, index: usize) -> f64 {
         self.flow.place_through(index);
-        let top = self.flow.top(index);
+        let top = self.flow.whole_top(index);
         match self.header_of(index) {
-            Some((header, _)) if header != index => top - self.flow.extent(header),
+            Some((header, _)) if header != index => top - f64::from(self.flow.extent(header)),
             _ => top,
+        }
+    }
+
+    /// Keep the places about the viewport small: move the canvas on under a
+    /// viewport scrolled [`FAR`] along it, or back under one near its start,
+    /// and the viewport and the rows mounted by as much, so nothing on screen
+    /// moves; or, given `seek`, a distance from the whole content's start,
+    /// scroll there at once.
+    fn reorigin(&mut self, viewport: NodeId, seek: Option<f64>, cx: &mut StructureCx<'_>) {
+        let axis = self.axis;
+        let origin = self.flow.origin();
+        let whole = self.flow.whole();
+        let far = whole > FAR;
+        let room = (whole - f64::from(cx.store.bounds_main(viewport, axis))).max(0.0);
+        let seek = seek.map(|at| at.min(room).max(0.0));
+        let at =
+            seek.unwrap_or_else(|| origin + f64::from(cx.store.scroll_distance(viewport, axis)));
+        let along = at - origin;
+        let to = if !far {
+            0.0
+        } else if along > FAR || (origin > 0.0 && along < FAR / 4.0) {
+            (at - FAR / 2.0).floor().max(0.0)
+        } else {
+            origin
+        };
+        let told = far.then_some((to, whole));
+        if cx.store.far_told(viewport, axis) != told {
+            cx.store.set_far(viewport, axis, told);
+        }
+        if to != origin {
+            self.flow.set_origin(to);
+            if seek.is_none() {
+                cx.store.shift_scroll(viewport, axis, (origin - to) as f32);
+            }
+            for row in self
+                .mounted
+                .iter_mut()
+                .chain(self.pinned.as_mut())
+                .chain(self.held.as_mut())
+            {
+                row.item_top = self.flow.top(row.logical_index);
+                cx.store.set_row_offset(row.host, row.item_top);
+                cx.store
+                    .mark_dirty(row.host, DirtyClass::LAYOUT | DirtyClass::PAINT);
+            }
+            let total = self.flow.total();
+            cx.store.set_absolute_rows_extent(self.canvas, axis, total);
+            cx.store
+                .mark_dirty(self.canvas, DirtyClass::MEASURE | DirtyClass::LAYOUT);
+            self.committed_extent = total;
+            self.last_reconciled_scroll = f32::NAN;
+        }
+        if let Some(at) = seek {
+            cx.store.seek_scroll(viewport, axis, (at - to) as f32);
         }
     }
 
@@ -1148,7 +1222,7 @@ impl VirtualListState {
     /// The current total logical extent along the scroll axis.
     #[inline]
     pub fn total_extent(&self) -> f32 {
-        self.flow.total()
+        self.flow.whole() as f32
     }
 
     /// How many rows are currently mounted (≈ visible + 2·overscan, not the
@@ -1467,7 +1541,7 @@ impl VirtualListState {
         self.item_count
     }
 
-    /// The rows a viewport `extent` long scrolled `scroll` from its start
+    /// The rows a viewport `extent` long scrolled `scroll` along the canvas
     /// shows, first and last inclusive, with the item count; `(0, 0, 0)` for
     /// an empty list.
     pub fn visible(&self, scroll: f32, extent: f32) -> (usize, usize, usize) {
@@ -1599,6 +1673,7 @@ impl VirtualLists {
         if slot.as_ref().is_some_and(|(id, _)| *id == viewport)
             && let Some((_, mut state)) = slot.take()
         {
+            store.set_far(viewport, state.axis, None);
             state.free_pool(store, effects);
         }
     }
@@ -1673,6 +1748,7 @@ pub fn reconcile(
             if !store.arena().is_live(viewport) {
                 // The viewport was freed with its tree: drop the list and the
                 // hosts it parked outside the tree.
+                store.set_far(viewport, state.axis, None);
                 state.free_pool(store, effects);
                 i += 1;
                 continue;
@@ -1700,6 +1776,12 @@ pub fn reconcile(
 /// viewport extents: what it shows and as much again.
 const REACH: f32 = 2.0;
 
+/// How far along its canvas a long list's viewport scrolls before the canvas
+/// moves on under it, which keeps the places about the viewport within
+/// 2^19 px: `f32` to 1/32 px. A list no longer than this keeps its canvas
+/// from its first row.
+pub(crate) const FAR: f64 = 524_288.0;
+
 /// The passes one reconcile makes at most: lists nest no deeper in a frame.
 const MAX_NESTING: usize = 8;
 
@@ -1707,6 +1789,11 @@ const MAX_NESTING: usize = 8;
 /// can register lists of their own.
 fn reconcile_one(viewport: NodeId, state: &mut VirtualListState, cx: &mut StructureCx<'_>) -> u32 {
     let axis = state.axis;
+    // A scroll bar or a key sought a place on the whole content.
+    if let Some(at) = cx.store.take_far_seek(viewport) {
+        state.gliding_to = None;
+        state.reorigin(viewport, Some(at), cx);
+    }
     // A seek scrolls its row to the start edge, as near as the end of the list
     // allows, on the extent the height model holds now.
     state.take_headers();
@@ -1728,7 +1815,6 @@ fn reconcile_one(viewport: NodeId, state: &mut VirtualListState, cx: &mut Struct
     if shift != 0.0 && state.reveal.is_none() && cx.store.scroll_distance(viewport, axis) > 0.0 {
         cx.store.shift_scroll(viewport, axis, shift);
     }
-    let room = (state.flow.total() - cx.store.bounds_main(viewport, axis)).max(0.0);
     let mut started = false;
     if let Some((index, smooth)) = state.reveal.take() {
         if smooth && !cx.store.reduced_motion() {
@@ -1736,7 +1822,7 @@ fn reconcile_one(viewport: NodeId, state: &mut VirtualListState, cx: &mut Struct
             started = true;
         } else {
             state.gliding_to = None;
-            let mut to = state.reveal_offset(index);
+            let mut to = state.reveal_at(index);
             if std::mem::take(&mut state.reveal_least) {
                 let gutter = cx.store.scroll_gutter(viewport);
                 let room_after = match axis {
@@ -1744,21 +1830,27 @@ fn reconcile_one(viewport: NodeId, state: &mut VirtualListState, cx: &mut Struct
                     Axis::Column => gutter.y,
                 };
                 let shown = (cx.store.bounds_main(viewport, axis) - room_after).max(0.0);
-                let end = state.flow.top(index) + state.flow.extent(index) - shown;
-                to = cx.store.scroll_distance(viewport, axis).max(end).min(to);
+                let end = state.flow.whole_top(index) + f64::from(state.flow.extent(index))
+                    - f64::from(shown);
+                let at = state.flow.origin() + f64::from(cx.store.scroll_distance(viewport, axis));
+                to = at.max(end).min(to);
             }
-            cx.store.seek_scroll(viewport, axis, to.min(room));
+            state.reorigin(viewport, Some(to), cx);
         }
     }
     // A glide the finger or the wheel stopped, or that arrived, aims no more.
     if let Some(index) = state.gliding_to {
         if started || cx.store.is_gliding(viewport) {
-            let to = state.reveal_offset(index).min(room);
-            cx.store.glide_along(viewport, axis, to);
+            let room =
+                (state.flow.whole() - f64::from(cx.store.bounds_main(viewport, axis))).max(0.0);
+            let to = state.reveal_at(index).min(room) - state.flow.origin();
+            cx.store.glide_along(viewport, axis, to as f32);
         } else {
             state.gliding_to = None;
         }
     }
+    // The canvas moves on under a viewport scrolled far along it.
+    state.reorigin(viewport, None, cx);
     // How far the viewport is scrolled from its start: a row read right to
     // left takes negative offsets.
     let scroll_main = cx.store.scroll_distance(viewport, axis);
@@ -1893,7 +1985,8 @@ pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool {
             || (store.arena().is_live(*viewport)
                 && (store.bounds_main(*viewport, state.axis) != state.last_reconciled_extent
                     || store.scroll_distance(*viewport, state.axis)
-                        != state.last_reconciled_scroll))
+                        != state.last_reconciled_scroll
+                    || store.far_seek_pending(*viewport)))
     })
 }
 
@@ -2088,9 +2181,9 @@ pub fn splice_items(
     let at = at.min(state.item_count);
     let removed = removed.min(state.item_count - at);
     let count = state.item_count - removed + extents.len();
-    match &mut state.flow {
-        crate::virtual_grid::Flow::List(tree) => tree.splice(at, removed, extents),
-        flow => flow.resize(count),
+    match state.flow.tree_mut() {
+        Some(tree) => tree.splice(at, removed, extents),
+        None => state.flow.resize(count),
     }
     state.item_count = count;
     state.dirty_data = true;
@@ -2115,9 +2208,9 @@ pub fn splice_estimated(
     let at = at.min(state.item_count);
     let removed = removed.min(state.item_count - at);
     let count = state.item_count - removed + inserted;
-    match &mut state.flow {
-        crate::virtual_grid::Flow::List(tree) => tree.splice_estimated(at, removed, inserted),
-        flow => flow.resize(count),
+    match state.flow.tree_mut() {
+        Some(tree) => tree.splice_estimated(at, removed, inserted),
+        None => state.flow.resize(count),
     }
     state.item_count = count;
     state.dirty_data = true;
@@ -2136,7 +2229,7 @@ pub fn follow_reorders(store: &NodeStore, lists: &mut VirtualLists) {
         let Some(state) = lists.get_mut(node) else {
             continue;
         };
-        if let crate::virtual_grid::Flow::List(tree) = &mut state.flow {
+        if let Some(tree) = state.flow.tree_mut() {
             tree.move_row(from, to);
             state.dirty_data = true;
         }
@@ -3902,5 +3995,80 @@ mod tests {
             }
         );
         assert_eq!((b(&h, 6).x, b(&h, 6).y), (0.0, 240.0));
+    }
+
+    /// How far the worst mounted row of a list of 30 px rows lies on screen
+    /// from where the whole list puts it: `30·i` less the whole scroll.
+    fn far_error(h: &ListHarness) -> f64 {
+        let at = h.store.whole_scroll(h.viewport, Axis::Column).0;
+        h.state()
+            .mounted
+            .iter()
+            .map(|m| {
+                let y = f64::from(h.store.world(m.host).y);
+                (y - (30.0 * m.logical_index as f64 - at)).abs()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_list_past_f32_keeps_its_rows_exact_as_it_scrolls_far_down() {
+        let n = 10_000_000;
+        let mut h = ListHarness::new(n, 30.0, 2, 300.0);
+        h.frame();
+        assert!(h.store.is_far(h.viewport, Axis::Column));
+        h.state_mut().scroll_to_index(n / 2 + 7);
+        h.frame();
+        h.frame();
+        let whole = |h: &ListHarness| h.store.whole_scroll(h.viewport, Axis::Column).0;
+        assert_eq!(whole(&h), 30.0 * (n / 2 + 7) as f64);
+        assert!(h.store.scroll(h.viewport).y <= FAR as f32);
+        assert_eq!(far_error(&h), 0.0);
+        // On and back across where the canvas moves on.
+        for step in [97_001.0f32, -131_003.0] {
+            for _ in 0..12 {
+                let before = whole(&h);
+                h.store.scroll_by(h.viewport, Vec2 { x: 0.0, y: step });
+                h.frame();
+                assert_eq!(whole(&h) - before, f64::from(step));
+                assert!(h.store.scroll(h.viewport).y <= FAR as f32 + step.abs());
+                assert_eq!(far_error(&h), 0.0, "at {}", whole(&h));
+            }
+        }
+    }
+
+    #[test]
+    fn a_seek_reaches_past_the_canvas_to_either_end() {
+        let n = 10_000_000;
+        let mut h = ListHarness::new(n, 30.0, 2, 300.0);
+        h.frame();
+        let whole = |h: &ListHarness| h.store.whole_scroll(h.viewport, Axis::Column);
+        // As a thumb dragged to the middle seeks.
+        assert!(h.store.seek_far(h.viewport, Axis::Column, 150_000_015.0));
+        h.frame();
+        assert_eq!(whole(&h).0, 150_000_015.0);
+        assert_eq!(far_error(&h), 0.0);
+        assert!(
+            h.state()
+                .mounted
+                .iter()
+                .any(|m| m.logical_index == 5_000_000)
+        );
+        let end = 30.0 * n as f64 - 300.0;
+        assert_eq!(whole(&h).2, end, "the whole list's range");
+        assert!(h.store.seek_far(h.viewport, Axis::Column, f64::INFINITY));
+        h.frame();
+        assert_eq!(whole(&h).0, end);
+        assert_eq!(far_error(&h), 0.0);
+        assert_eq!(h.state().range_end, n);
+        assert!(h.store.seek_far(h.viewport, Axis::Column, 0.0));
+        h.frame();
+        assert_eq!(whole(&h).0, 0.0);
+        assert_eq!(h.store.scroll_origin(h.viewport, Axis::Column), 0.0);
+        assert_eq!(h.state().range_start, 0);
+        // A list no longer than the canvas reaches is not far.
+        let mut short = ListHarness::new(1000, 30.0, 2, 300.0);
+        short.frame();
+        assert!(!short.store.is_far(short.viewport, Axis::Column));
     }
 }

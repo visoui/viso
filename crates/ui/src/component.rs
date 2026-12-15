@@ -3535,6 +3535,9 @@ impl NodeStore {
         for (id, request, behavior) in std::mem::take(&mut self.scroll_requests) {
             let smooth = behavior == ScrollBehavior::Smooth;
             match request {
+                // A virtual list's canvas holds a stretch of its rows: it
+                // seeks a place past it at once.
+                ScrollRequest::To(offset) if self.seek_far_to(id, offset) => {}
                 ScrollRequest::To(offset) if smooth => self.glide_to(id, offset),
                 ScrollRequest::To(offset) => self.set_scroll(id, offset),
                 ScrollRequest::By(delta) if smooth => {

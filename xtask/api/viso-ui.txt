@@ -710,6 +710,7 @@ impl NodeStore :: pub fn scroll_bar_style(&self) -> ScrollBarStyle
 impl NodeStore :: pub fn scroll_by(&mut self, id: NodeId, delta: Vec2)
 impl NodeStore :: pub fn scroll_by_key(&mut self, root: NodeId, ev: &KeyEvent, apple: bool) -> bool
 impl NodeStore :: pub fn scroll_field(&mut self, id: NodeId, delta: Vec2) -> Vec2
+impl NodeStore :: pub fn scroll_origin(&self, id: NodeId, axis: Axis) -> f64
 impl NodeStore :: pub fn scroll_page(&mut self, from: NodeId, axis: Axis, forward: bool) -> Option<NodeId>
 impl NodeStore :: pub fn scroll_physics(&self) -> ScrollPhysics
 impl NodeStore :: pub fn scroll_range(&self, id: NodeId, axis: Axis) -> f32
@@ -1026,6 +1027,7 @@ impl NodeStore :: pub fn watch_on( &mut self, id: NodeId, subject: NodeId, kinds
 impl NodeStore :: pub fn wears_focus_ring(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn wheel_across(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn wheel_sample(&self) -> Option<WheelSample>
+impl NodeStore :: pub fn whole_scroll(&self, id: NodeId, axis: Axis) -> (f64, f64, f64)
 impl NodeStore :: pub fn window_chrome(&self) -> ChromeContext
 impl NodeStore :: pub fn window_fullscreen(&self) -> bool
 impl NodeStore :: pub fn window_fullscreen_changed(&mut self, on: bool)

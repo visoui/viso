@@ -57,8 +57,9 @@ use viso_ui::shader::BrushProgram;
 use viso_ui::state::{StateKey, StateMigration};
 use viso_ui::virtual_list::VirtualLists;
 use viso_ui::{
-    BindingTable, Buffer, BuildCx, DirtyClass, EffectStore, LookTransition, NodeId, NodeStore,
-    Selection, SemanticProjector, StateId, StateStore, StateValue, StructureCx, TextEdits, Vec2,
+    Axis, BindingTable, Buffer, BuildCx, DirtyClass, EffectStore, LookTransition, NodeId,
+    NodeStore, Selection, SemanticProjector, StateId, StateStore, StateValue, StructureCx,
+    TextEdits, Vec2,
 };
 
 use super::snapshot::ViewSnapshot;
@@ -831,7 +832,18 @@ fn lift(
     path: Option<Vec<ItemKey>>,
 ) -> Option<Carried> {
     let carries = |state| carry.carries.contains(state);
-    let offset = rt.store.scroll(old);
+    let mut offset = rt.store.scroll(old);
+    // A virtual list's canvas holds a stretch of its rows: its place over
+    // the whole carries.
+    if let Some(axis) = rt.store.scroll_axis(old)
+        && rt.store.scroll_origin(old, axis) != 0.0
+    {
+        let at = rt.store.whole_scroll(old, axis).0 as f32;
+        match axis {
+            Axis::Row => offset.x = at,
+            Axis::Column => offset.y = at,
+        }
+    }
     let mut moving = Vec::new();
     if carries(MigratableState::ANIMATION) {
         rt.store.lift_transitions(old, &mut moving);
