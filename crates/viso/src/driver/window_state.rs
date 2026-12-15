@@ -1159,9 +1159,9 @@ impl WindowState {
             return false;
         }
         gpu.renderer.damage_all();
-        if let Some(root) = self.root {
-            self.store.mark_dirty(root, DirtyClass::PAINT);
-        }
+        // Painted whole by the next frame: a mark made here may be cleared
+        // by the end of the frame it is made in.
+        self.paint_whole = true;
         true
     }
 
@@ -1216,9 +1216,9 @@ impl WindowState {
         gpu.renderer.damage_all();
         self.shaders = shaders::InstalledShaders::default();
         self.store.scenes_mut().forget_renderer();
-        if let Some(root) = self.root {
-            self.store.mark_dirty(root, DirtyClass::PAINT);
-        }
+        // The new renderer holds no draws: the next frame paints whole, as
+        // a mark made here is cleared by the end of the frame it is made in.
+        self.paint_whole = true;
         true
     }
 
