@@ -451,18 +451,16 @@ impl WindowState {
     /// in it. Two rounds: the layouts, then the glyphs their placing found
     /// missing. A worker on the loop thread runs in the commit instead, and a
     /// headless build already finished it all where it was sent.
-    pub(crate) fn join_text_work(
-        &mut self,
-        pace: &mut super::pace::FramePace,
-        started: viso_platform::Instant,
-    ) {
+    pub(crate) fn join_text_work(&mut self, pace: &mut super::pace::FramePace) {
         if cfg!(feature = "headless") {
             return;
         }
         // Half the frame from its start: what comes back by then draws in
         // this frame and still leaves the rest of the frame its time. A
-        // dispatch not all back by then draws whole in the next.
-        let deadline = started + pace.interval() / 2;
+        // dispatch not all back by then draws whole in the next. The start is
+        // the wall clock's, not the frame's instant: that is the display's
+        // present, and a deadline from it would hold the loop past the frame.
+        let deadline = pace.began() + pace.interval() / 2;
         for _ in 0..2 {
             let Some(text) = self.text.as_mut() else {
                 return;

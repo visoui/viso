@@ -28,6 +28,9 @@ pub(crate) struct FramePace {
     /// What inline work may still spend, in nanoseconds; below zero after a
     /// job ran past the slice it started in, a debt the next frames repay.
     credit: i64,
+    /// When the current frame began, on the wall clock: the frame's own
+    /// instant is the display's present, a refresh or more ahead.
+    began: Instant,
 }
 
 impl Default for FramePace {
@@ -36,6 +39,7 @@ impl Default for FramePace {
             interval: DEFAULT_FRAME_INTERVAL,
             refresh: None,
             credit: 0,
+            began: Instant::now(),
         };
         pace.credit = pace.cap();
         pace
@@ -47,6 +51,7 @@ impl FramePace {
     /// the interval and earn its share, up to one interval's worth. A display
     /// that reports its `refresh` interval sets the interval outright.
     pub(crate) fn begin_frame(&mut self, delta: Duration, refresh: Option<Duration>) {
+        self.began = Instant::now();
         self.refresh = refresh.filter(|r| !r.is_zero() && *r <= IDLE_GAP);
         match self.refresh {
             Some(refresh) => self.interval = refresh,
@@ -62,6 +67,11 @@ impl FramePace {
     /// The measured interval between frames.
     pub(crate) fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// When the current frame began, on the wall clock.
+    pub(crate) fn began(&self) -> Instant {
+        self.began
     }
 
     /// The display's refresh interval, when it reports one. Unlike the

@@ -1947,7 +1947,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                         ws.shape_pending_text();
                         // What that asked of the worker comes back within
                         // the frame's deadline and draws in this frame.
-                        ws.join_text_work(&mut self.pace, cx.frame_now());
+                        ws.join_text_work(&mut self.pace);
                     }
                     // Incrementally re-place invalidated subtrees; a clean frame
                     // touches nothing.
