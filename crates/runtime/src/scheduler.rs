@@ -396,14 +396,21 @@ impl<D: FrameDriver, C: FrameClock> AppHandler for Loop<D, C> {
             return ControlFlow::Wait;
         }
         // Any open window's beat runs the frame every window draws in.
-        if !self.reasons.is_idle()
+        let beat = !self.reasons.is_idle()
             && let Some(window) = self.heard
-        {
-            app.request_redraw(window);
-        }
+            && {
+                app.request_redraw(window);
+                true
+            };
         match self.driver.next_timer_deadline() {
-            Some(deadline) => ControlFlow::WaitUntil(deadline),
-            None => ControlFlow::Wait,
+            // A deadline passed while a beat is coming is met by that beat's
+            // frame: waiting until it would wake the loop at once, and again
+            // after each wake, until the beat came — for as long as a
+            // compositor holds it back.
+            Some(deadline) if !beat || deadline > self.clock.peek() => {
+                ControlFlow::WaitUntil(deadline)
+            }
+            _ => ControlFlow::Wait,
         }
     }
 }
@@ -987,6 +994,24 @@ mod tests {
         );
         let mut sched = idle_scheduler(false, None);
         assert_eq!(sched.state.idle(sched.app.as_mut()), ControlFlow::Wait);
+    }
+
+    #[test]
+    fn a_deadline_passed_while_a_beat_is_coming_waits_for_the_beat() {
+        // Waiting until a deadline already past wakes the loop at once; while
+        // a beat is asked for, its frame meets the deadline, so the loop
+        // blocks for it instead of spinning until it comes.
+        let passed = Instant::now() - Duration::from_millis(5);
+        let mut sched = idle_scheduler(false, Some(passed));
+        sched.state.reasons.add(RedrawReason::StateDirty);
+        sched.state.heard = Some(WindowId(1));
+        assert_eq!(sched.state.idle(sched.app.as_mut()), ControlFlow::Wait);
+        // With no beat asked, the passed deadline wakes the loop to fire it.
+        let mut sched = idle_scheduler(false, Some(passed));
+        assert_eq!(
+            sched.state.idle(sched.app.as_mut()),
+            ControlFlow::WaitUntil(passed)
+        );
     }
 
     #[test]
