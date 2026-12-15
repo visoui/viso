@@ -19,6 +19,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use x11rb::xcb_ffi::XCBConnection;
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use super::atoms::Atoms;
 use crate::clipboard::{ClipboardData, ClipboardImage, ClipboardKinds};
@@ -84,7 +85,13 @@ struct Incoming {
     data: ClipboardData,
     /// The owner sends the data in chunks; they accumulate here.
     incr: Option<Vec<u8>>,
+    /// When the owner was last asked or last sent a chunk.
+    heard: Instant,
 }
+
+/// How long the owner may leave a conversion unanswered before the paste
+/// waiting on it is given up, with what it read so far, for the next.
+const PASTE_WAIT: Duration = Duration::from_secs(2);
 
 impl Clipboard {
     pub(super) fn new(conn: &XCBConnection, root: Window) -> Result<Self, ReplyOrIdError> {
@@ -229,7 +236,39 @@ impl Clipboard {
                 next: Vec::new(),
                 data: ClipboardData::default(),
                 incr: None,
+                heard: Instant::now(),
             },
+        )
+    }
+
+    /// Gives up the paste whose owner has not answered in [`PASTE_WAIT`]
+    /// (an owner hung or gone mid-transfer), with what it read so far, and
+    /// starts the next waiting: an owner that never answers stalls one
+    /// paste, not every later one.
+    pub(super) fn give_up_stale(
+        &mut self,
+        conn: &XCBConnection,
+        atoms: &Atoms,
+    ) -> Result<Option<Pasted>, ConnectionError> {
+        if self
+            .incoming
+            .as_ref()
+            .is_none_or(|i| i.heard.elapsed() < PASTE_WAIT)
+        {
+            return Ok(None);
+        }
+        let Some(Incoming { paste, data, .. }) = self.incoming.take() else {
+            return Ok(None);
+        };
+        if let Some(next) = self.waiting.pop_front() {
+            self.start(conn, atoms, next)?;
+        }
+        Ok(
+            (paste.token.is_some() || !data.is_empty()).then_some((
+                paste.window,
+                data,
+                paste.token,
+            )),
         )
     }
 
@@ -237,8 +276,9 @@ impl Clipboard {
         &mut self,
         conn: &XCBConnection,
         atoms: &Atoms,
-        incoming: Incoming,
+        mut incoming: Incoming,
     ) -> Result<(), ConnectionError> {
+        incoming.heard = Instant::now();
         conn.delete_property(self.window, atoms.VISO_SELECTION)?;
         conn.convert_selection(
             self.window,
@@ -367,6 +407,7 @@ impl Clipboard {
             // Deleting the property (done above) asks for the first chunk.
             self.incoming = Some(Incoming {
                 incr: Some(Vec::new()),
+                heard: Instant::now(),
                 ..incoming
             });
             return Ok(None);
@@ -406,6 +447,7 @@ impl Clipboard {
             .reply()?;
         if !reply.value.is_empty() {
             buf.extend_from_slice(&reply.value);
+            incoming.heard = Instant::now();
             return Ok(None);
         }
         let mut done = self.incoming.take().expect("checked above");

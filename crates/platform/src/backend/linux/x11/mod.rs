@@ -1071,6 +1071,9 @@ impl X11 {
                 kinds,
                 token,
             } => {
+                if let Ok(Some(stale)) = self.clipboard.give_up_stale(&self.conn, &self.atoms) {
+                    self.pasted(stale);
+                }
                 let read = self.clipboard.request(
                     &self.conn,
                     &self.atoms,
