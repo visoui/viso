@@ -118,6 +118,8 @@ homepage = "https://viso.im"
 # states the invariant it relies on in a `SAFETY:` comment.
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
+# `!(a > b)` is the comparison that holds for a NaN too, on purpose.
+neg_cmp_op_on_partial_ord = "allow"
 
 [workspace.dependencies]
 viso = { path = "crates/viso", version = "0.1.0" }
