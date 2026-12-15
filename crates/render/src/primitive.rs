@@ -4654,6 +4654,9 @@ const DEFAULT_MITER_LIMIT: f32 = 4.0;
 /// caps and joins into a triangle fan.
 const ROUND_STEP: f32 = 0.5;
 
+/// The most steps a round cap or join takes along a half turn.
+const MAX_ARC_STEPS: u32 = 256;
+
 impl Path {
     /// Tessellate this path's **geometry** — colorless local-space vertices and
     /// indices. Fill vertices are emitted first (span `[0, fill_vert_end)`),
@@ -5154,27 +5157,57 @@ fn flatten_into(
     end(&out[n], n, drawn, dots)
 }
 
+/// How deep a curve is halved at most: 65 536 pieces, finer than any curve
+/// a finite tolerance asks of finite points. A curve with points so large
+/// that halving no longer moves them, or with points not finite, stops there
+/// instead of recursing until the stack runs out.
+const MAX_FLATTEN_DEPTH: u32 = 16;
+
 /// Recursively subdivide a quadratic Bézier until it is flat within tolerance,
 /// appending the flattened points (excluding the start) to `out`.
 fn flatten_quad(p0: Point, p1: Point, p2: Point, tolerance: f32, out: &mut Vec<Point>) {
+    flatten_quad_to(p0, p1, p2, tolerance, out, 0);
+}
+
+fn flatten_quad_to(
+    p0: Point,
+    p1: Point,
+    p2: Point,
+    tolerance: f32,
+    out: &mut Vec<Point>,
+    depth: u32,
+) {
     // Distance from the control point to the chord; a good flatness proxy.
+    // One not above the tolerance (or not a number) is flat.
     let d = point_line_dist(p1, p0, p2);
-    if d <= tolerance {
+    if !(d > tolerance) || depth == MAX_FLATTEN_DEPTH {
         out.push(p2);
         return;
     }
     let p01 = midpoint(p0, p1);
     let p12 = midpoint(p1, p2);
     let mid = midpoint(p01, p12);
-    flatten_quad(p0, p01, mid, tolerance, out);
-    flatten_quad(mid, p12, p2, tolerance, out);
+    flatten_quad_to(p0, p01, mid, tolerance, out, depth + 1);
+    flatten_quad_to(mid, p12, p2, tolerance, out, depth + 1);
 }
 
 /// Recursively subdivide a cubic Bézier until it is flat within tolerance,
 /// appending the flattened points (excluding the start) to `out`.
 fn flatten_cubic(p0: Point, p1: Point, p2: Point, p3: Point, tolerance: f32, out: &mut Vec<Point>) {
+    flatten_cubic_to(p0, p1, p2, p3, tolerance, out, 0);
+}
+
+fn flatten_cubic_to(
+    p0: Point,
+    p1: Point,
+    p2: Point,
+    p3: Point,
+    tolerance: f32,
+    out: &mut Vec<Point>,
+    depth: u32,
+) {
     let d = point_line_dist(p1, p0, p3).max(point_line_dist(p2, p0, p3));
-    if d <= tolerance {
+    if !(d > tolerance) || depth == MAX_FLATTEN_DEPTH {
         out.push(p3);
         return;
     }
@@ -5184,8 +5217,8 @@ fn flatten_cubic(p0: Point, p1: Point, p2: Point, p3: Point, tolerance: f32, out
     let p012 = midpoint(p01, p12);
     let p123 = midpoint(p12, p23);
     let mid = midpoint(p012, p123);
-    flatten_cubic(p0, p01, p012, mid, tolerance, out);
-    flatten_cubic(mid, p123, p23, p3, tolerance, out);
+    flatten_cubic_to(p0, p01, p012, mid, tolerance, out, depth + 1);
+    flatten_cubic_to(mid, p123, p23, p3, tolerance, out, depth + 1);
 }
 
 fn midpoint(a: Point, b: Point) -> Point {
@@ -5958,7 +5991,9 @@ pub(crate) fn dash_runs(
 ) -> Vec<Vec<Point>> {
     let runs = dash.runs();
     let period: f32 = runs.iter().sum();
-    if period <= 0.0 {
+    // A pattern with a negative or endless run, or none of any length, draws
+    // the line whole.
+    if !(period > 0.0 && period.is_finite()) || runs.iter().any(|r| !(*r >= 0.0)) {
         return vec![ring.to_vec()];
     }
     // Unroll a closed ring into an open polyline that revisits the start.
@@ -5968,6 +6003,17 @@ pub(crate) fn dash_runs(
     }
     if pts.len() < 2 {
         return Vec::new();
+    }
+    // A pattern too fine for its line's length draws it whole: past
+    // `MAX_DASHES` periods the dashes are finer than anything shown, and a
+    // period below an `f32` step of the distance run would stop the walk
+    // from moving on.
+    let length: f32 = pts
+        .windows(2)
+        .map(|w| ((w[1].x - w[0].x).powi(2) + (w[1].y - w[0].y).powi(2)).sqrt())
+        .sum();
+    if !length.is_finite() || length / period > MAX_DASHES {
+        return vec![ring.to_vec()];
     }
 
     // Phase within the pattern; `on` tracks whether the current run paints.
@@ -6036,6 +6082,9 @@ pub(crate) fn dash_runs(
 
 /// How long a dash of no length runs, for its caps to know their way.
 const DOT: f32 = 0.01;
+
+/// The most dash periods one line is split into.
+const MAX_DASHES: f32 = 65_536.0;
 
 /// The scratch a stroke builds its centerline in.
 struct Lines<'a> {
@@ -6429,7 +6478,12 @@ fn arc(
     r: f32,
     rim: f32,
 ) {
-    let steps = ((sweep.abs() * r / ROUND_STEP).ceil() as u32).max(1);
+    // At most `MAX_ARC_STEPS` a half turn: past that the steps are finer than
+    // a quarter point off the arc for any radius a stroke is drawn at, and an
+    // endless width would otherwise step four billion times.
+    let half_turns = (sweep.abs() / core::f32::consts::PI).ceil().max(1.0);
+    let most = (half_turns as u32).saturating_mul(MAX_ARC_STEPS);
+    let steps = ((sweep.abs() * r / ROUND_STEP).ceil() as u32).clamp(1, most.max(1));
     let mut prev = from;
     for s in 1..steps {
         let ang = start + sweep * s as f32 / steps as f32;
@@ -8135,6 +8189,39 @@ mod tests {
             ..Stroke::new(2.0, Rgba::new(0.0, 0.0, 0.0, 1.0))
         });
         assert_ne!(a.geometry_fingerprint(), b.geometry_fingerprint());
+    }
+
+    #[test]
+    fn a_dash_too_fine_or_not_a_length_draws_the_line_whole() {
+        let line = [Point::new(0.0, 0.0), Point::new(4.0e6, 0.0)];
+        // A millionth of a point on four million points: past any dash a
+        // display shows, and below an f32 step of the distance run.
+        for lengths in [[1.0e-6, 1.0e-6], [-1.0, 2.0], [f32::NAN, 1.0], [f32::INFINITY, 1.0]] {
+            let runs = dash_runs(&line, false, &DashPattern::new(&lengths, 0.0), false);
+            assert_eq!(runs, [line.to_vec()], "{lengths:?}");
+        }
+        let endless = [Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)];
+        let runs = dash_runs(&endless, false, &DashPattern::new(&[2.0, 2.0], 0.0), false);
+        assert_eq!(runs.len(), 1, "a line of no finite length is drawn whole");
+    }
+
+    #[test]
+    fn a_curve_of_points_not_finite_or_huge_flattens_in_bounded_steps() {
+        let mut out = Vec::new();
+        let nan = Point::new(f32::NAN, 0.0);
+        flatten_cubic(Point::new(0.0, 0.0), nan, nan, Point::new(1.0, 1.0), 0.25, &mut out);
+        assert_eq!(out.len(), 1, "a curve through no number is its chord");
+        out.clear();
+        let far = 3.0e7;
+        flatten_cubic(
+            Point::new(far, far),
+            Point::new(-far, far * 2.0),
+            Point::new(far * 2.0, -far),
+            Point::new(-far, -far),
+            0.25,
+            &mut out,
+        );
+        assert!(out.len() <= 1 << MAX_FLATTEN_DEPTH, "{} points", out.len());
     }
 
     #[test]
