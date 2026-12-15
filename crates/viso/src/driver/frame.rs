@@ -917,9 +917,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         shell::hear(&self.view_shell);
         shell::apply(cx, &mut self.shell);
         crate::documents::apply(cx);
-        // The watchdog found the process over its memory budget: a frame
-        // checks the budget and trims.
-        if viso_platform::watchdog::over_resident_limit() {
+        // The watchdog found the process gone over its memory budget: a
+        // frame checks the budget and trims, once a crossing, not on every
+        // kick for as long as it stays over.
+        if viso_platform::watchdog::crossed_resident_limit() {
             for ws in &self.windows {
                 cx.request_redraw(ws.window);
             }

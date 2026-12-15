@@ -42,6 +42,9 @@ static ENTERED: AtomicUsize = AtomicUsize::new(0);
 static RESIDENT: AtomicU64 = AtomicU64::new(0);
 /// The resident memory is over its limit.
 static OVER: AtomicBool = AtomicBool::new(false);
+/// The resident memory went over its limit since [`crossed_resident_limit`]
+/// last read it.
+static CROSSED: AtomicBool = AtomicBool::new(false);
 
 /// What the watchdog watches, set by [`start`].
 struct Config {
@@ -83,6 +86,12 @@ pub fn resident() -> Option<u64> {
 /// Whether the last sample was over the limit [`start`] was given.
 pub fn over_resident_limit() -> bool {
     OVER.load(Ordering::Relaxed)
+}
+
+/// Whether the resident memory went over the limit since the last call: once
+/// per crossing, however long it stays over.
+pub fn crossed_resident_limit() -> bool {
+    CROSSED.swap(false, Ordering::Relaxed)
 }
 
 /// Watch the calling thread — the loop's — for stalls longer than `stall`,
@@ -159,6 +168,7 @@ fn watch(target: sample::Target) {
                 RESIDENT.store(bytes, Ordering::Relaxed);
                 let over = limit.is_some_and(|limit| bytes > limit);
                 if over && !OVER.swap(true, Ordering::Relaxed) {
+                    CROSSED.store(true, Ordering::Relaxed);
                     if let Some(waker) = &crate::thread::lock(&CONFIG).waker {
                         waker.wake();
                     }
