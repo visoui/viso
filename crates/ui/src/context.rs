@@ -290,6 +290,13 @@ impl<'a> UpdateCx<'a> {
         self.states.set(id, value)
     }
 
+    /// [`StateStore::touch`](crate::StateStore::touch): what reads `id`
+    /// reads it again.
+    #[doc(hidden)]
+    pub fn __touch(&mut self, id: StateId) -> bool {
+        self.states.touch(id)
+    }
+
     /// The adaptive environment the frame resolved.
     #[inline]
     pub fn env(&self) -> &crate::adaptive::AdaptiveEnv {
@@ -1172,6 +1179,13 @@ impl<'a> EventCx<'a> {
     #[inline]
     pub fn set(&mut self, id: StateId, value: StateValue) -> bool {
         self.states.set(id, value)
+    }
+
+    /// [`StateStore::touch`](crate::StateStore::touch): what reads `id`
+    /// reads it again.
+    #[doc(hidden)]
+    pub fn __touch(&mut self, id: StateId) -> bool {
+        self.states.touch(id)
     }
 
     /// The pointer sample under dispatch, if this is a pointer dispatch; `None`

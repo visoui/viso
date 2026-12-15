@@ -222,6 +222,14 @@ impl EffectCx<'_> {
         self.states.set(id, value)
     }
 
+    /// [`StateStore::touch`](crate::StateStore::touch): what reads `id`
+    /// reads it again, as after a write.
+    #[doc(hidden)]
+    pub fn __touch(&mut self, id: StateId) -> bool {
+        self.written.push(id.index());
+        self.states.touch(id)
+    }
+
     /// The adaptive environment; reading it records no dependency.
     #[inline]
     pub fn env(&self) -> &crate::adaptive::AdaptiveEnv {

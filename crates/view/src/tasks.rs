@@ -496,6 +496,10 @@ impl StateCells for Frame<'_> {
         self.states.set(id, value)
     }
 
+    fn touch(&mut self, id: viso_ui::StateId) -> bool {
+        self.states.touch(id)
+    }
+
     fn env(&self) -> &viso_ui::adaptive::AdaptiveEnv {
         self.states.env()
     }

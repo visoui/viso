@@ -108,6 +108,27 @@ viso::component! {
     }
 }
 
+viso::component! {
+    Wide {
+        state big = 2147483000;
+        state fine = 0.1;
+        view {
+            Column {
+                width: 200dp;
+                height: 100dp;
+                Text("{big} {fine}") {
+                    width: 100dp;
+                    height: 50dp;
+                    on click {
+                        big += 1000;
+                        fine += 0.2;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The surface every form lays out into.
 const SURFACE: Rect = Rect {
     x: 0.0,
@@ -310,4 +331,24 @@ fn a_text_style_reaches_the_request_at_build_and_after_a_write() {
     assert_eq!(form.styles(), [style(FontWeight::REGULAR)]);
     form.click(20.0, 20.0);
     assert_eq!(form.styles(), [style(FontWeight::BOLD)]);
+}
+
+#[test]
+fn an_i64_or_f64_state_keeps_its_value_past_its_32_bit_cell() {
+    let mut form = Mounted::mount(|cx| {
+        let (Wide { big, .. }, root) = Wide::build(cx);
+        (root.into(), big)
+    });
+    assert_eq!(form.texts(), ["2147483000 0.1"]);
+    // Past `i32::MAX`, and finer than `f32`: the label shows what the
+    // state holds, and the next write starts from it.
+    form.click(20.0, 20.0);
+    assert_eq!(form.texts(), ["2147484000 0.30000000000000004"]);
+    assert_eq!(
+        form.count(),
+        Some(StateValue::Int(i32::MAX)),
+        "the cell saturates"
+    );
+    form.click(20.0, 20.0);
+    assert_eq!(form.texts(), ["2147485000 0.5000000000000001"]);
 }

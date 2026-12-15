@@ -275,6 +275,10 @@ impl StateCells for Writes<'_, '_> {
         self.0.set(id, value)
     }
 
+    fn touch(&mut self, id: StateId) -> bool {
+        self.0.__touch(id)
+    }
+
     fn env(&self) -> &AdaptiveEnv {
         self.0.env()
     }

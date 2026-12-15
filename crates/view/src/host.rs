@@ -46,6 +46,14 @@ pub trait StateCells {
     fn get(&self, id: StateId) -> Option<StateValue>;
     /// Writes cell `id`, returning whether the id was live.
     fn set(&mut self, id: StateId, value: StateValue) -> bool;
+    /// Has what reads cell `id` read it again, its value unchanged: the
+    /// state it mirrors changed below what the cell shows (an `i64` past
+    /// `i32`, an `f64` finer than `f32`). Returns whether the id was live;
+    /// cells that keep no readers ignore it.
+    fn touch(&mut self, id: StateId) -> bool {
+        let _ = id;
+        false
+    }
     /// The adaptive environment the view's `env` reads see.
     fn env(&self) -> &AdaptiveEnv;
     /// A number that rises with every change to what [`get`](Self::get)
@@ -93,6 +101,10 @@ impl StateCells for StateStore {
         StateStore::set(self, id, value)
     }
 
+    fn touch(&mut self, id: StateId) -> bool {
+        StateStore::touch(self, id)
+    }
+
     fn env(&self) -> &AdaptiveEnv {
         StateStore::env(self)
     }
@@ -121,6 +133,10 @@ impl StateCells for EventCx<'_> {
 
     fn set(&mut self, id: StateId, value: StateValue) -> bool {
         EventCx::set(self, id, value)
+    }
+
+    fn touch(&mut self, id: StateId) -> bool {
+        self.__touch(id)
     }
 
     fn env(&self) -> &AdaptiveEnv {
@@ -159,6 +175,10 @@ impl StateCells for UpdateCx<'_> {
 
     fn set(&mut self, id: StateId, value: StateValue) -> bool {
         UpdateCx::set(self, id, value)
+    }
+
+    fn touch(&mut self, id: StateId) -> bool {
+        self.__touch(id)
     }
 
     fn env(&self) -> &AdaptiveEnv {
@@ -773,7 +793,15 @@ impl ViewHost {
     /// `cells`, or the instance's for a slot no cell mirrors.
     pub fn current(&self, slot: usize, cells: &dyn StateCells) -> Option<Value> {
         match self.mirror.get(slot)? {
-            Some(Link::Mirror(id)) => cells.get(*id).and_then(vm_value),
+            Some(Link::Mirror(id)) => {
+                let cell = cells.get(*id)?;
+                // The instance's while the cell shows it: it holds what a
+                // cell narrower than the state rounds or saturates.
+                match self.instance.states().get(slot) {
+                    Some(held) if cell_value(held, cell) == Some(cell) => Some(held.clone()),
+                    _ => vm_value(cell),
+                }
+            }
             Some(Link::Env(_)) => {
                 let link = self.env.iter().find(|link| link.slot as usize == slot)?;
                 Some(env_value(link.field, cells.env(), link.anchor))
@@ -1134,7 +1162,17 @@ impl ViewHost {
                 let Some(Link::Mirror(id)) = *link else {
                     continue;
                 };
-                if let Some(value) = cells.get(id).and_then(vm_value) {
+                let Some(cell) = cells.get(id) else {
+                    continue;
+                };
+                // A cell that shows what the instance holds is not copied
+                // back over it: the instance holds it as exactly or more, as
+                // an `i64` or `f64` state does what its 32-bit cell holds.
+                let held = &self.instance.states()[slot];
+                if cell_value(held, cell) == Some(cell) {
+                    continue;
+                }
+                if let Some(value) = vm_value(cell) {
                     self.instance.set_state(slot, value);
                 }
             }
@@ -1685,7 +1723,8 @@ impl ViewHost {
     }
 
     /// Writes state slot `slot` to the cell that holds it. Returns whether a
-    /// mirrored cell now reads back as the instance holds the slot.
+    /// mirrored cell now shows the slot as the instance holds it, to the
+    /// cell's precision.
     pub(crate) fn push_slot(&self, slot: usize, scope: &Scope, cells: &mut dyn StateCells) -> bool {
         match self.mirror[slot] {
             Some(Link::Mirror(id)) => {
@@ -1696,8 +1735,14 @@ impl ViewHost {
                 let Some(value) = cell_value(held, witness) else {
                     return false;
                 };
-                cells.set(id, value);
-                vm_value(value).as_ref() == Some(held)
+                // A change the cell cannot show still reaches its readers,
+                // which read the instance's value.
+                if value == witness {
+                    cells.touch(id);
+                } else {
+                    cells.set(id, value);
+                }
+                true
             }
             Some(Link::Track(id)) => {
                 if let Some(StateValue::Int(revision)) = cells.get(id) {
@@ -2082,11 +2127,18 @@ pub fn vm_value(value: StateValue) -> Option<Value> {
     }
 }
 
-/// A VM value as the UI cell whose current value `witness` fixes its kind.
-/// `None` when the value does not fit the cell.
+/// A VM value as the UI cell whose current value `witness` fixes its kind,
+/// to the cell's precision: an integer past `i32` saturates, a float rounds
+/// to `f32`; the instance keeps the value itself. `None` when the value is
+/// not of the cell's kind.
 pub fn cell_value(value: &Value, witness: StateValue) -> Option<StateValue> {
     match witness {
-        StateValue::Int(_) => Some(StateValue::Int(i32::try_from(value.as_int()?).ok()?)),
+        StateValue::Int(_) => {
+            let n = value.as_int()?;
+            Some(StateValue::Int(
+                n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            ))
+        }
         StateValue::Float(_) => Some(StateValue::Float(value.as_float()? as f32)),
         StateValue::Bool(_) => Some(StateValue::Bool(value.as_int()? != 0)),
         StateValue::Color(..) => None,

@@ -427,6 +427,24 @@ impl StateStore {
         true
     }
 
+    /// Record `id` in this frame's pending set without changing its value,
+    /// so what reads it reads again: a cell standing for a value held more
+    /// exactly elsewhere (a view's `i64` or `f64` state) that changed below
+    /// what the cell shows. Returns whether the id was live.
+    pub fn touch(&mut self, id: StateId) -> bool {
+        let Some(slot) = self.slots.get_mut(id.index as usize) else {
+            return false;
+        };
+        if !slot.occupied || slot.generation != id.generation {
+            return false;
+        }
+        if !slot.pending {
+            slot.pending = true;
+            self.pending.push(id);
+        }
+        true
+    }
+
     /// The store's epoch: it rises with every change to what
     /// [`get`](Self::get) returns for any id, so a reader that saw an epoch
     /// knows every cell is as it was then while the epoch stands.
