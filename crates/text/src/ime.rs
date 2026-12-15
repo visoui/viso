@@ -378,7 +378,7 @@ fn anchor_inline_x(line: &LineLayout, anchor: TextPosition) -> f32 {
     // edge.
     line.runs
         .iter()
-        .flat_map(|run| run.caret_stops.iter())
+        .flat_map(|run| run.caret_stops())
         .take_while(|s| s.offset <= anchor.offset)
         .last()
         .map(|s| s.inline_x)

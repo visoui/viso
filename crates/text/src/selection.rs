@@ -147,8 +147,7 @@ fn stop_x(run: &VisualRun, offset: TextOffset) -> Option<f32> {
     }
     // Not an exact stop: snap to the nearest stop at or before `offset` in
     // logical order so the fragment stays inside the run's extent.
-    run.caret_stops
-        .iter()
+    run.caret_stops()
         .take_while(|s| s.offset <= offset)
         .last()
         .map(|s| s.inline_x)

@@ -83,9 +83,10 @@ impl<'a> HitTester<'a> {
 fn nearest_stop(run: &VisualRun, inline_x: f32) -> TextPosition {
     // `caret_stops` are in logical order; their inline x is monotonic (ascending
     // for LTR, descending for RTL). Pick the stop minimizing |x - inline_x|.
-    let mut best = &run.caret_stops[0];
+    let mut stops = run.caret_stops();
+    let mut best = stops.next().expect("a run has its two ends");
     let mut best_dist = (best.inline_x - inline_x).abs();
-    for stop in &run.caret_stops[1..] {
+    for stop in stops {
         let dist = (stop.inline_x - inline_x).abs();
         if dist < best_dist {
             best = stop;
@@ -179,7 +180,7 @@ mod tests {
         let line = layout_line(text, BaseDirection::LeftToRight);
         let ht = HitTester::new(&line);
         for run in &line.runs {
-            for stop in &run.caret_stops {
+            for stop in run.caret_stops() {
                 let hit = ht.position_at_inline(stop.inline_x);
                 let drawn = line.caret_x(hit).expect("a hit is a caret stop");
                 assert!(
@@ -217,14 +218,14 @@ mod tests {
         let bidi = BidiInfo::resolve(text, BaseDirection::RightToLeft);
         let line = LineLayout::single_line(text, &bidi, &[shaped]);
         let run = &line.runs[0];
-        let xs: Vec<f32> = run.caret_stops.iter().map(|s| s.inline_x).collect();
+        let xs: Vec<f32> = run.caret_stops().map(|s| s.inline_x).collect();
         let expected = [1.7, 1.4, 0.5, 0.0];
         assert!(
             xs.iter().zip(expected).all(|(x, e)| (x - e).abs() < 1e-4),
             "{xs:?}"
         );
         let ht = HitTester::new(&line);
-        for pair in run.caret_stops.windows(2) {
+        for pair in run.caret_stops().collect::<Vec<_>>().windows(2) {
             // A point just past the midpoint toward the later stop selects it.
             let toward = pair[0].inline_x + (pair[1].inline_x - pair[0].inline_x) * 0.6;
             assert_eq!(ht.position_at_inline(toward).offset, pair[1].offset);
@@ -273,7 +274,7 @@ mod tests {
         let line = layout_line("AVA", BaseDirection::LeftToRight);
         let run = &line.runs[0];
         let ht = HitTester::new(&line);
-        for stop in &run.caret_stops {
+        for stop in run.caret_stops() {
             assert_eq!(ht.position_at_inline(stop.inline_x).offset, stop.offset);
         }
     }

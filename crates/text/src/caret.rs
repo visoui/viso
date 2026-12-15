@@ -190,7 +190,7 @@ fn visual_stops(line: &LineLayout) -> Vec<VisualStopRef> {
 /// already ascending in inline x; an RTL run's stops descend in inline x as the
 /// logical offset advances, so reverse them to walk left to right.
 fn run_stops_visual(run: &VisualRun) -> Vec<crate::paragraph::CaretStop> {
-    let mut stops = run.caret_stops.clone();
+    let mut stops: Vec<_> = run.caret_stops().collect();
     if run.direction == Direction::RightToLeft {
         stops.reverse();
     }

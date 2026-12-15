@@ -127,7 +127,7 @@ fn ellipsize(
             level,
             face: segment.run.face,
             style,
-            caret_stops: vec![CaretStop {
+            stops: vec![CaretStop {
                 offset: to,
                 inline_x: if line.rtl { right } else { left },
             }],
@@ -140,7 +140,8 @@ fn ellipsize(
         for run in &mut out.runs {
             run.visual_inline_range.0 += mark_width;
             run.visual_inline_range.1 += mark_width;
-            for stop in &mut run.caret_stops {
+            // Stops a run's glyphs give move with its range.
+            for stop in &mut run.stops {
                 stop.inline_x += mark_width;
             }
         }
@@ -291,5 +292,31 @@ mod tests {
         assert_eq!(line.runs[0].visual_inline_range, (0.0, 1.0));
         assert_eq!(line.runs[1].visual_inline_range, (1.0, 4.0));
         assert_eq!(line.width, 4.0);
+    }
+
+    #[test]
+    fn an_ellipsis_on_the_left_moves_every_runs_stops_with_it() {
+        let text = "\u{5d0}\u{5d1} abc \u{5d2}\u{5d3}\u{5d4}\u{5d5}";
+        let paragraph = laid(text, 0.0);
+        let cut = paragraph
+            .limited(limit(0, true, 8.0), &mut monospace)
+            .expect("overflows");
+        let line = &cut[0];
+        assert!(line.rtl);
+        let latin = line
+            .runs
+            .iter()
+            .find(|run| run.direction == Direction::LeftToRight)
+            .expect("the latin run stays");
+        assert!(latin.stops.is_empty(), "its glyphs give its stops");
+        for run in &line.runs {
+            let (left, right) = run.visual_inline_range;
+            for stop in run.caret_stops() {
+                assert!(
+                    (left..=right).contains(&stop.inline_x),
+                    "{stop:?} outside {left}..{right}"
+                );
+            }
+        }
     }
 }

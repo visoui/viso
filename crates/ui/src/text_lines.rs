@@ -57,7 +57,7 @@ impl TextLines {
             let mut stops: Vec<(usize, f32)> = line
                 .runs
                 .iter()
-                .flat_map(|run| run.caret_stops.iter())
+                .flat_map(|run| run.caret_stops())
                 .map(|stop| (stop.offset.0, stop.inline_x * layout.font_size + offset))
                 .collect();
             stops.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));

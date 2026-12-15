@@ -385,6 +385,11 @@ impl PreparedLayout {
     fn offsets(&self) -> &[f32] {
         &self.lines_at[self.lines_at.len().div_ceil(2)..]
     }
+
+    /// What its spans draw besides their glyphs.
+    fn marks(&self) -> &LayoutMarks {
+        self.marks.as_deref().unwrap_or(&NO_MARKS)
+    }
 }
 
 /// A paragraph's lines placed in logical pixels as a [`Placing`] asks.
@@ -399,6 +404,14 @@ struct PreparedLayout {
     baseline: f32,
     /// [`Self::rows`] then [`Self::offsets`], in one allocation.
     lines_at: Vec<f32>,
+    /// What its spans draw besides their glyphs, `None` for nothing.
+    marks: Option<Box<LayoutMarks>>,
+}
+
+/// What a text's spans draw besides their glyphs, which most texts have none
+/// of.
+#[derive(Debug, Clone, Default)]
+struct LayoutMarks {
     /// The backgrounds its spans draw under their glyphs.
     fills: Vec<TextMark>,
     /// The underlines and strikethroughs its spans draw over them.
@@ -411,6 +424,14 @@ struct PreparedLayout {
     /// [`Placing::boxes`].
     boxes: Vec<(Rect, u16)>,
 }
+
+static NO_MARKS: LayoutMarks = LayoutMarks {
+    fills: Vec::new(),
+    strokes: Vec::new(),
+    cues: Vec::new(),
+    links: Vec::new(),
+    boxes: Vec::new(),
+};
 
 /// A layout's quads as drawn this frame (see [`TextShaper::quads`]).
 struct DrawnQuads {
@@ -453,9 +474,9 @@ fn paint_at(spans: &[PaintSpan], at: usize) -> u16 {
 
 /// The inline x, in em, of the caret stop of `run` at or before `at`.
 fn run_x(run: &VisualRun, at: TextOffset) -> f32 {
-    let i = run.caret_stops.partition_point(|stop| stop.offset <= at);
-    run.caret_stops
-        .get(i.saturating_sub(1))
+    run.caret_stops()
+        .take_while(|stop| stop.offset <= at)
+        .last()
         .map_or(run.visual_inline_range.0, |stop| stop.inline_x)
 }
 
@@ -2018,11 +2039,24 @@ impl TextShaper {
             max_content: content_em.max * size,
             baseline: first_baseline.unwrap_or(own_look.top),
             lines_at,
-            fills,
-            strokes,
-            cues,
-            links,
-            boxes,
+            marks: [
+                fills.len(),
+                strokes.len(),
+                cues.len(),
+                links.len(),
+                boxes.len(),
+            ]
+            .iter()
+            .any(|&n| n > 0)
+            .then(|| {
+                Box::new(LayoutMarks {
+                    fills,
+                    strokes,
+                    cues,
+                    links,
+                    boxes,
+                })
+            }),
         }
     }
 
@@ -2420,7 +2454,7 @@ impl TextShaper {
         // Outlined by how far its placing grew its glyphs.
         let halo = drawn.placing.halo;
         let outline = (request.style.outline).filter(|outline| halo > 0 && outline.shows());
-        let plain = paint.is_none() && layout.boxes.is_empty() && outline.is_none();
+        let plain = paint.is_none() && layout.marks().boxes.is_empty() && outline.is_none();
         let memo = Arc::as_ptr(layout) as usize;
         if plain
             && let Some(quads) = self.quads.get(&memo)
@@ -2612,7 +2646,8 @@ impl TextShaper {
             });
         }
         let placed_boxes = drawn.placing.boxes.as_deref().unwrap_or(&[]);
-        let boxes: Vec<InlineDraw> = (layout.boxes.iter())
+        let marks = layout.marks();
+        let boxes: Vec<InlineDraw> = (marks.boxes.iter())
             .filter_map(|&(rect, at)| {
                 let drawing = placed_boxes.get(usize::from(at))?.drawing.clone();
                 Some(InlineDraw { rect, drawing })
@@ -2631,10 +2666,10 @@ impl TextShaper {
         let ink = (paint.is_some() || !boxes.is_empty() || outline.is_some()).then(|| {
             Box::new(TextInk {
                 runs: inks,
-                fills: layout.fills.clone(),
-                lines: layout.strokes.clone(),
-                cues: layout.cues.clone(),
-                links: layout.links.clone(),
+                fills: marks.fills.clone(),
+                lines: marks.strokes.clone(),
+                cues: marks.cues.clone(),
+                links: marks.links.clone(),
                 boxes,
                 outline,
             })
@@ -3652,6 +3687,11 @@ impl TextShaper {
                 .filter(|&i| !following || i + 1 == entry.laying.len())
                 .and_then(|i| entry.laying.drain(..=i).next_back())
                 .map(|(_, target, _)| target);
+            // A text laid out once seldom lays out again: none in flight
+            // keeps no room.
+            if entry.laying.is_empty() {
+                entry.laying = Vec::new();
+            }
             if let Some(target) = target {
                 if needs || dropped {
                     // The lead lays out again in full; the rest follow it.

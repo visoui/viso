@@ -115,19 +115,96 @@ pub struct VisualRun {
     /// The style the run shaped with: the index a [`StyleRun`] gave its text,
     /// `0` for a paragraph of one style.
     pub style: u16,
-    /// Legal caret stops within the run, one per grapheme boundary in
-    /// `logical_range`, each paired with its resolved inline x. Ordered by
-    /// logical offset (ascending); the inline x is monotonic left-to-right for
-    /// an LTR run and monotonic right-to-left for an RTL run. The run's two
-    /// logical endpoints are always present.
-    pub caret_stops: Vec<CaretStop>,
+    /// The run's caret stops as [`caret_stops`](Self::caret_stops) reads
+    /// them; none listed for a run of a glyph per byte, whose stops its
+    /// glyphs give.
+    pub(crate) stops: Vec<CaretStop>,
     /// The shaped glyphs in visual order, clusters relative to
     /// `logical_range.0`. Retained so drawing the line never reshapes; the
     /// caret map above, not this array, is what logical queries read.
     pub glyphs: Vec<ShapedGlyph>,
 }
 
+/// A run's caret stops, in logical order: listed, or, for a run of a glyph
+/// per byte, one at each byte after the advances before it.
+#[derive(Debug, Clone)]
+pub struct CaretStops<'a>(Stops<'a>);
+
+#[derive(Debug, Clone)]
+enum Stops<'a> {
+    Listed(core::slice::Iter<'a, CaretStop>),
+    ByByte {
+        glyphs: core::slice::Iter<'a, ShapedGlyph>,
+        /// The next stop, `None` once the last is read.
+        next: Option<CaretStop>,
+        left: f32,
+        before: f32,
+    },
+}
+
+impl Iterator for CaretStops<'_> {
+    type Item = CaretStop;
+
+    #[inline]
+    fn next(&mut self) -> Option<CaretStop> {
+        match &mut self.0 {
+            Stops::Listed(stops) => stops.next().copied(),
+            Stops::ByByte {
+                glyphs,
+                next,
+                left,
+                before,
+            } => {
+                let stop = (*next)?;
+                *next = glyphs.next().map(|glyph| {
+                    *before += glyph.x_advance;
+                    CaretStop {
+                        offset: TextOffset(stop.offset.0 + 1),
+                        inline_x: *left + *before,
+                    }
+                });
+                Some(stop)
+            }
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.len();
+        (n, Some(n))
+    }
+}
+
+impl ExactSizeIterator for CaretStops<'_> {
+    fn len(&self) -> usize {
+        match &self.0 {
+            Stops::Listed(stops) => stops.len(),
+            Stops::ByByte { glyphs, next, .. } => glyphs.len() + usize::from(next.is_some()),
+        }
+    }
+}
+
 impl VisualRun {
+    /// Legal caret stops within the run, one per grapheme boundary in
+    /// `logical_range`, each paired with its resolved inline x. Ordered by
+    /// logical offset (ascending); the inline x is monotonic left-to-right for
+    /// an LTR run and monotonic right-to-left for an RTL run. The run's two
+    /// logical endpoints are always present.
+    pub fn caret_stops(&self) -> CaretStops<'_> {
+        if !self.stops.is_empty() {
+            return CaretStops(Stops::Listed(self.stops.iter()));
+        }
+        let left = self.visual_inline_range.0;
+        CaretStops(Stops::ByByte {
+            glyphs: self.glyphs.iter(),
+            next: Some(CaretStop {
+                offset: self.logical_range.0,
+                inline_x: left,
+            }),
+            left,
+            before: 0.0,
+        })
+    }
+
     /// The run's advance width in em units.
     pub fn width(&self) -> f32 {
         self.visual_inline_range.1 - self.visual_inline_range.0
@@ -145,8 +222,7 @@ impl VisualRun {
     /// run's stops. Interior (non-boundary) offsets are not stops and return
     /// `None`.
     pub fn inline_x_of(&self, offset: TextOffset) -> Option<f32> {
-        self.caret_stops
-            .iter()
+        self.caret_stops()
             .find(|s| s.offset == offset)
             .map(|s| s.inline_x)
     }
@@ -592,25 +668,6 @@ fn one_glyph_per_byte(direction: Direction, sub: &str, shaped: &ShapedRun) -> bo
             .all(|(at, glyph)| glyph.cluster.get() == at)
 }
 
-/// The caret stops of a run [`one_glyph_per_byte`] holds for: one at each
-/// byte, after the advances before it.
-fn byte_caret_stops(start: TextOffset, left: f32, shaped: &ShapedRun) -> Vec<CaretStop> {
-    let mut stops = Vec::with_capacity(shaped.glyphs.len() + 1);
-    let mut before = 0.0f32;
-    stops.push(CaretStop {
-        offset: start,
-        inline_x: left + before,
-    });
-    for (at, glyph) in shaped.glyphs.iter().enumerate() {
-        before += glyph.x_advance;
-        stops.push(CaretStop {
-            offset: TextOffset(start.0 + at + 1),
-            inline_x: left + before,
-        });
-    }
-    stops
-}
-
 /// Build one [`VisualRun`] over `[range.0, range.1)` of a logical direction run
 /// from its shaped glyphs, placed starting at inline `left`.
 ///
@@ -638,10 +695,9 @@ fn build_visual_run(
     let right = left + width;
 
     let sub = &text[start.0..end.0];
-    let caret_stops = match shaped {
-        Some(shaped) if one_glyph_per_byte(run.direction, sub, shaped) => {
-            byte_caret_stops(start, left, shaped)
-        }
+    // A run of a glyph per byte lists none: its glyphs give them.
+    let stops = match shaped {
+        Some(shaped) if one_glyph_per_byte(run.direction, sub, shaped) => Vec::new(),
         _ => grapheme_caret_stops(sub, start, (left, right), run.direction, shaped),
     };
 
@@ -652,7 +708,7 @@ fn build_visual_run(
         level: run.level,
         face: shaped.map(|s| s.face).unwrap_or(crate::FontFaceId(0)),
         style,
-        caret_stops,
+        stops,
         glyphs: shaped.map(|s| s.glyphs.clone()).unwrap_or_default(),
     }
 }
@@ -679,8 +735,9 @@ fn shift_line(line: &LineLayout, from: TextOffset, delta: isize) -> LineLayout {
         .iter()
         .map(|run| VisualRun {
             logical_range: (shift(run.logical_range.0), shift(run.logical_range.1)),
-            caret_stops: run
-                .caret_stops
+            // Stops a run's glyphs give move with its range.
+            stops: run
+                .stops
                 .iter()
                 .map(|s| CaretStop {
                     offset: shift(s.offset),
@@ -1619,7 +1676,19 @@ mod tests {
             );
             if one_glyph_per_byte(Direction::LeftToRight, text, &shaped) {
                 taken += 1;
-                assert_eq!(byte_caret_stops(start, left, &shaped), walked, "{text:?}");
+                let source = format!("{:1$}{text}", "", start.0);
+                let end = TextOffset(start.0 + text.len());
+                let dir = crate::bidi::DirectionRun {
+                    start,
+                    end,
+                    level: BidiLevel(0),
+                    direction: Direction::LeftToRight,
+                };
+                let run = build_visual_run(&source, &dir, 0, (start, end), Some(&shaped), left);
+                assert!(run.stops.is_empty(), "{text:?} lists its stops");
+                let derived: Vec<_> = run.caret_stops().collect();
+                assert_eq!(derived, walked, "{text:?}");
+                assert_eq!(run.caret_stops().len(), walked.len());
             }
         }
         assert!(taken >= 4, "the byte path held for {taken}");
@@ -1659,15 +1728,16 @@ mod tests {
         assert_eq!(run.direction, Direction::LeftToRight);
         assert_eq!(run.logical_range, (TextOffset(0), TextOffset(3)));
         // Four stops for three one-byte graphemes: 0,1,2,3.
-        let offsets: Vec<usize> = run.caret_stops.iter().map(|s| s.offset.0).collect();
+        let stops: Vec<_> = run.caret_stops().collect();
+        let offsets: Vec<usize> = stops.iter().map(|s| s.offset.0).collect();
         assert_eq!(offsets, vec![0, 1, 2, 3]);
         // Inline x ascends from the run's left edge (0.0) to its width.
-        assert!(approx(run.caret_stops[0].inline_x, 0.0));
-        for w in run.caret_stops.windows(2) {
+        assert!(approx(stops[0].inline_x, 0.0));
+        for w in stops.windows(2) {
             assert!(w[1].inline_x > w[0].inline_x, "LTR inline x ascends");
         }
         assert!(approx(
-            run.caret_stops.last().unwrap().inline_x,
+            stops.last().unwrap().inline_x,
             run.visual_inline_range.1
         ));
         assert!(approx(line.width, run.width()));
@@ -1683,15 +1753,16 @@ mod tests {
         let run = &line.runs[0];
         assert_eq!(run.direction, Direction::RightToLeft);
         // First logical stop at the right edge, last at the left edge.
+        let stops: Vec<_> = run.caret_stops().collect();
         assert!(approx(
-            run.caret_stops.first().unwrap().inline_x,
+            stops.first().unwrap().inline_x,
             run.visual_inline_range.1
         ));
         assert!(approx(
-            run.caret_stops.last().unwrap().inline_x,
+            stops.last().unwrap().inline_x,
             run.visual_inline_range.0
         ));
-        for w in run.caret_stops.windows(2) {
+        for w in stops.windows(2) {
             assert!(
                 w[1].inline_x < w[0].inline_x,
                 "RTL inline x descends as logical offset advances"
@@ -1767,8 +1838,8 @@ mod tests {
                         && rx.direction == ry.direction
                         && rx.level == ry.level
                         && rx.face == ry.face
-                        && rx.caret_stops.len() == ry.caret_stops.len()
-                        && rx.caret_stops.iter().zip(&ry.caret_stops).all(|(cx, cy)| {
+                        && rx.caret_stops().len() == ry.caret_stops().len()
+                        && rx.caret_stops().zip(ry.caret_stops()).all(|(cx, cy)| {
                             cx.offset == cy.offset && cx.inline_x.to_bits() == cy.inline_x.to_bits()
                         })
                         && rx.glyphs.len() == ry.glyphs.len()
@@ -2512,8 +2583,7 @@ mod tests {
     }
 
     fn stop_xs(run: &VisualRun) -> Vec<(usize, f32)> {
-        run.caret_stops
-            .iter()
+        run.caret_stops()
             .map(|s| (s.offset.0, s.inline_x))
             .collect()
     }
@@ -2663,7 +2733,7 @@ mod tests {
         let stops: Vec<(usize, f32)> = second
             .runs
             .iter()
-            .flat_map(|r| r.caret_stops.iter().map(|s| (s.offset.0, s.inline_x)))
+            .flat_map(|r| r.caret_stops().map(|s| (s.offset.0, s.inline_x)))
             .collect();
         assert_eq!(stops, [(3, 0.0), (4, 2.0), (5, 4.0), (5, 4.0), (6, 5.0)]);
         p.set_styles(&[run(3, 1), run(5, 0)]);
