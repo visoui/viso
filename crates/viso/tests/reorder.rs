@@ -236,3 +236,20 @@ fn a_virtual_list_keeps_the_lifted_row_as_it_scrolls_far() {
     assert_eq!(heard[0].0, 0);
     assert!(heard[0].1 >= 20, "carried far down: {heard:?}");
 }
+
+#[test]
+fn the_keyboard_moves_a_lifted_row_a_page_or_to_either_end() {
+    take_heard();
+    let keys = |keys: &[KeyCode]| {
+        let steps: Vec<Vec<RawEvent>> = keys.iter().map(|&k| key(k)).collect();
+        let _ = drive_scripted::<Long>(script(&steps), STEP);
+        take_heard()
+    };
+    use KeyCode::{End, Enter, Home, PageDown, Space, Tab};
+    assert_eq!(keys(&[Tab, Space, End, Enter]), [(0, 199)]);
+    // A 100-point viewport shows two 40-point rows a page.
+    assert_eq!(
+        keys(&[Tab, Space, PageDown, PageDown, Home, PageDown, Enter]),
+        [(0, 2)]
+    );
+}

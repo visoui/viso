@@ -8,7 +8,8 @@
 //! which follows the pointer along the list's axis, and the rows between
 //! where it came from and where it would land slide aside to make room for
 //! it, by the midpoints they lie at. A pointer held near either end of the
-//! list's viewport scrolls it, faster the nearer, and a wheel scrolls it too,
+//! list's viewport scrolls it, faster the nearer and the longer it is held
+//! there (up to four times in two seconds), and a wheel scrolls it too,
 //! the row staying under the pointer. Let go, the row springs into the gap,
 //! and once all came to rest the list is told where it came from and went
 //! ([`RowGesture::Reordered`]) on the next frame: the rows stand slid until
@@ -17,8 +18,9 @@
 //! announces it, else its place among the rows.
 //!
 //! The keyboard lifts the row of a focused handle with Space or Enter; the
-//! arrows along the list move it a place at a time, the viewport keeping it
-//! in sight, and Space or Enter drops it. Escape puts a lifted row back
+//! arrows along the list move it a place at a time, Page Up and Page Down
+//! as many places as the viewport shows rows, Home and End to either end,
+//! the viewport keeping it in sight, and Space or Enter drops it. Escape puts a lifted row back
 //! where it came from, as does the focus leaving its handle or a press. A
 //! virtual list keeps a lifted row mounted wherever it scrolls. Under
 //! reduced motion the rows move at once.
@@ -38,6 +40,10 @@ use crate::scroll_motion::{MAX_STEP, SPRING};
 const EDGE_BAND: f32 = 40.0;
 /// How fast (pt/s) it scrolls the list at the very end, or past it.
 const EDGE_SPEED: f32 = 800.0;
+/// How many times faster a pointer held near an end scrolls the list at
+/// most, and how long (s) it is held to come to that.
+const EDGE_BOOST: f32 = 4.0;
+const EDGE_RAMP: f32 = 2.0;
 
 /// A row lifted from a reorderable list ([`NodeStore::reorder_lift`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +100,8 @@ struct Lift {
     scroll_seen: f32,
     /// How fast (pt/s) the pointer near an end scrolls the viewport.
     edge: f32,
+    /// How long (s) the pointer has scrolled the viewport from near an end.
+    held: f32,
     /// How far the others slide to make room: the row's extent and the gap
     /// after it.
     pitch: f32,
@@ -413,6 +421,7 @@ impl NodeStore {
             scroll_from: scroll,
             scroll_seen: scroll,
             edge: 0.0,
+            held: 0.0,
             pitch: hi - lo + gap,
         });
         self.restack_children(rows);
@@ -750,15 +759,22 @@ impl NodeStore {
                 true
             }
             Phase::Keys if bare => {
-                let dir = match (lift.axis, ev.key) {
-                    (Axis::Column, Key::Up) | (Axis::Row, Key::Left) => -1.0,
-                    (Axis::Column, Key::Down) | (Axis::Row, Key::Right) => 1.0,
-                    _ => return false,
+                let last = lift.count.saturating_sub(1);
+                let by = |places: usize, later: bool| {
+                    if later {
+                        (lift.to + places).min(last)
+                    } else {
+                        lift.to.saturating_sub(places)
+                    }
                 };
-                let to = if dir * lift.flow > 0.0 {
-                    (lift.to + 1).min(lift.count.saturating_sub(1))
-                } else {
-                    lift.to.saturating_sub(1)
+                let to = match (lift.axis, ev.key) {
+                    (Axis::Column, Key::Up) | (Axis::Row, Key::Left) => by(1, lift.flow < 0.0),
+                    (Axis::Column, Key::Down) | (Axis::Row, Key::Right) => by(1, lift.flow > 0.0),
+                    (_, Key::PageUp) => by(self.reorder_page(&lift), false),
+                    (_, Key::PageDown) => by(self.reorder_page(&lift), true),
+                    (_, Key::Home) => 0,
+                    (_, Key::End) => last,
+                    _ => return false,
                 };
                 if let Some(l) = self.row_gestures.reorders.lift.as_mut() {
                     l.to = to;
@@ -769,6 +785,19 @@ impl NodeStore {
             }
             _ => false,
         }
+    }
+
+    /// How many places a page moves lift `lift`: as many rows as its
+    /// viewport shows, one at least; every place without a viewport.
+    fn reorder_page(&self, lift: &Lift) -> usize {
+        let Some(v) = lift.viewport.filter(|&v| self.arena().is_live(v)) else {
+            return lift.count;
+        };
+        let (v0, v1) = self.reorder_span(v, lift.axis);
+        if lift.pitch <= 0.0 {
+            return 1;
+        }
+        (((v1 - v0) / lift.pitch).floor() as usize).max(1)
     }
 
     /// Scrolls the lifted row's landing into its viewport's sight.
@@ -838,10 +867,18 @@ impl NodeStore {
         };
         let dt = delta.as_secs_f64().min(MAX_STEP);
         if lift.phase == Phase::Follow {
-            if lift.edge != 0.0
-                && let Some(v) = lift.viewport
-            {
-                self.scroll_by(v, along(lift.axis, lift.edge * dt as f32));
+            // Held near an end, it scrolls faster the longer it stays.
+            let held = match lift.viewport {
+                Some(v) if lift.edge != 0.0 => {
+                    let held = lift.held + dt as f32;
+                    let boost = 1.0 + (EDGE_BOOST - 1.0) * (held / EDGE_RAMP).min(1.0);
+                    self.scroll_by(v, along(lift.axis, lift.edge * boost * dt as f32));
+                    held
+                }
+                _ => 0.0,
+            };
+            if let Some(l) = self.row_gestures.reorders.lift.as_mut() {
+                l.held = held;
             }
             self.lay_reorder();
         }
@@ -1003,6 +1040,80 @@ mod tests {
     }
 
     #[test]
+    fn a_pointer_held_near_the_end_scrolls_faster_the_longer() {
+        let mut store = NodeStore::new();
+        let mut handles = Vec::new();
+        let (viewport, rows) = {
+            let mut cx = BuildCx::new(&mut store);
+            let mut rows = None;
+            let viewport = cx.scroll(
+                crate::component::ScrollStyle {
+                    axis: Axis::Column,
+                    size: Sizing::fixed(300.0, 100.0),
+                    ..Default::default()
+                },
+                |cx| {
+                    let column = cx.flex(
+                        FlexStyle {
+                            axis: Axis::Column,
+                            size: Sizing {
+                                width: crate::layout::Length::Fixed(300.0),
+                                height: crate::layout::Length::Fit,
+                            },
+                            ..FlexStyle::default()
+                        },
+                        |cx| {
+                            for _ in 0..100 {
+                                cx.flex(
+                                    FlexStyle {
+                                        axis: Axis::Row,
+                                        size: Sizing::fixed(300.0, 40.0),
+                                        ..FlexStyle::default()
+                                    },
+                                    |cx| {
+                                        handles.push(
+                                            cx.leaf(LeafStyle {
+                                                size: Sizing::fixed(40.0, 40.0),
+                                                style: BoxStyle::NONE,
+                                            })
+                                            .id(),
+                                        );
+                                    },
+                                );
+                            }
+                        },
+                    );
+                    rows = Some(column.id());
+                },
+            );
+            (viewport.id(), rows.unwrap())
+        };
+        store.set_reorder_list(rows, true);
+        store.set_reorder_handle(handles[0], true);
+        store.layout(viewport, Rect::new(0.0, 0.0, 300.0, 100.0), &mut Vec::new());
+        let press = Vec2::new(20.0, 20.0);
+        let near = Vec2::new(20.0, 95.0);
+        let h = handles[0];
+        store.steer_reorder_drag(h, MOUSE, sample(DragPhase::Start, press, Vec2::ZERO));
+        store.steer_reorder_drag(h, MOUSE, sample(DragPhase::Move, near, near - press));
+        let step = |store: &mut NodeStore| {
+            let before = store.scroll(viewport).y;
+            store.tick_reorders(FRAME);
+            store.scroll(viewport).y - before
+        };
+        let first = step(&mut store);
+        assert!(first > 0.0, "near the end it scrolls");
+        for _ in 0..125 {
+            step(&mut store);
+        }
+        let later = step(&mut store);
+        assert!(
+            later > 3.0 * first,
+            "two seconds on it scrolls {later} a frame against {first}"
+        );
+    }
+
+    #[test]
     fn the_keyboard_lifts_moves_and_drops_a_row() {
         let (mut store, root, rows, handles) = list();
         store.set_focused(Some(handles[2]));
@@ -1019,6 +1130,27 @@ mod tests {
             [(root, RowGesture::Reordered { from: 2, to: 0 })]
         );
         assert!(!key(&mut store, Key::Up), "nothing lifted takes no arrow");
+    }
+
+    #[test]
+    fn the_keyboard_moves_a_lifted_row_to_either_end_or_a_page() {
+        let (mut store, root, _, handles) = list();
+        store.set_focused(Some(handles[1]));
+        assert!(key(&mut store, Key::Space));
+        assert!(key(&mut store, Key::End));
+        assert_eq!(store.reorder_lift().map(|l| l.to), Some(3));
+        assert!(key(&mut store, Key::Home));
+        assert_eq!(store.reorder_lift().map(|l| l.to), Some(0));
+        // With no viewport a page is the whole list.
+        assert!(key(&mut store, Key::PageDown));
+        assert_eq!(store.reorder_lift().map(|l| l.to), Some(3));
+        assert!(key(&mut store, Key::PageUp));
+        assert!(key(&mut store, Key::Enter));
+        settle(&mut store);
+        assert_eq!(
+            told(&mut store),
+            [(root, RowGesture::Reordered { from: 1, to: 0 })]
+        );
     }
 
     #[test]
