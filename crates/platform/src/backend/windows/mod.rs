@@ -131,18 +131,20 @@ impl PumpQueue {
         }
     }
 
-    /// The next synthetic event: a pending wake first, so a window that
-    /// draws every beat cannot hold off what it delivers, then redraw beats,
-    /// then the queue.
+    /// The next synthetic event: a pending wake first, then the queue, then
+    /// redraw beats, so a window that draws every beat holds off neither
+    /// what a wake delivers nor the input, size or close that came between
+    /// its beats: its next beat is always queued.
     fn next_synthetic(&mut self) -> Option<RawEvent> {
         if self.woken.swap(false, Ordering::AcqRel) {
             return Some(RawEvent::Wakeup);
         }
-        if let Some(window) = self.redraws.pop_front() {
-            self.last_redraw = Some(window);
-            return Some(RawEvent::RedrawRequested { window });
+        if let Some(event) = self.events.pop_front() {
+            return Some(event);
         }
-        self.events.pop_front()
+        let window = self.redraws.pop_front()?;
+        self.last_redraw = Some(window);
+        Some(RawEvent::RedrawRequested { window })
     }
 
     /// [`next_synthetic`](Self::next_synthetic) for one drive: a wake only if
@@ -1237,4 +1239,30 @@ fn qpc_now_ns() -> Option<u64> {
         QueryPerformanceFrequency(&mut freq).ok()?;
     }
     (freq > 0 && now > 0).then(|| (now as f64 * 1e9 / freq as f64) as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_input_goes_ahead_of_a_beat() {
+        let mut q = PumpQueue::default();
+        q.redraws.push_back(WindowId(1));
+        q.events.push_back(RawEvent::WindowFocused {
+            window: WindowId(1),
+            focused: true,
+        });
+        // An animating window's next beat is always queued; what came in
+        // meanwhile must not wait behind it.
+        assert!(matches!(
+            q.next_synthetic(),
+            Some(RawEvent::WindowFocused { .. })
+        ));
+        assert!(matches!(
+            q.next_synthetic(),
+            Some(RawEvent::RedrawRequested { .. })
+        ));
+        assert!(q.next_synthetic().is_none());
+    }
 }
