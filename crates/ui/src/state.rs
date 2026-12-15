@@ -576,7 +576,10 @@ mod tests {
         changed.clear();
         states.set(id, StateValue::Float(f32::NAN));
         states.take_pending(&mut changed);
-        assert!(changed.is_empty(), "a NaN written over a NaN wakes no reader");
+        assert!(
+            changed.is_empty(),
+            "a NaN written over a NaN wakes no reader"
+        );
     }
 
     #[test]

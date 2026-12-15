@@ -400,11 +400,10 @@ struct EffectSlot {
     occupied: bool,
     /// Whether the effect waits in the run queue.
     queued: bool,
-    /// Whether everything that queued it this frame was a cell effects wrote
-    /// last frame.
-    chained: bool,
-    /// How many frames in a row it ran only because effects wrote what it
-    /// reads: a chain past [`SETTLE_ROUNDS`] is a cycle.
+    /// How long the chain of effects that runs it is: 0 when a write from
+    /// outside the effects queued it, else one more than the shortest chain
+    /// whose last effect wrote what queued it. A chain reaching
+    /// [`EFFECT_CHAIN`] is a cycle.
     chain: u8,
 }
 
@@ -718,11 +717,13 @@ pub struct EffectStore {
     queue: Vec<EffectId>,
     /// The queue being run, kept to reuse its capacity.
     running: Vec<EffectId>,
-    /// The dense indices of the cells this frame's effects wrote, and, sorted
-    /// and deduplicated, those last frame's wrote: a wake by one of the
-    /// latter continues an effect chain.
+    /// The dense indices of the cells this frame's effects wrote, with the
+    /// chain each writer ran at; and, sorted by cell with each cell's
+    /// shortest chain, those last frame's wrote: a wake by one of the latter
+    /// continues its chain.
     writes: Vec<u32>,
-    last_writes: Vec<u32>,
+    write_chains: Vec<u8>,
+    last_writes: Vec<(u32, u8)>,
     /// The effects the last run cut as a cycle, and the cells effects wrote
     /// that woke them.
     cycles: Vec<CycleEffect>,
@@ -743,6 +744,16 @@ pub struct EffectStore {
 
 /// The end of a node's effect chain.
 const NO_EFFECT: u32 = u32::MAX;
+
+/// The shortest chain that wrote the cell at dense index `cell` in `writes`,
+/// sorted by cell, if effects wrote it.
+#[inline]
+fn last_chain(writes: &[(u32, u8)], cell: u32) -> Option<u8> {
+    writes
+        .binary_search_by_key(&cell, |w| w.0)
+        .ok()
+        .map(|i| writes[i].1)
+}
 
 /// How many frames in a row an effect may run only because effects wrote what
 /// it reads before it is cut as a cycle: the same bound one frame's flush has.
@@ -827,7 +838,7 @@ impl EffectStore {
                 continue;
             }
             let id = self.insert(effect.node, effect.origin, Some(effect.when), effect.body);
-            if self.enqueue(id, false) {
+            if self.enqueue(id, 0) {
                 queued += 1;
             }
         }
@@ -852,7 +863,6 @@ impl EffectStore {
             debug_assert!(slot.cleanup.is_none(), "freed effect kept a cleanup");
             slot.occupied = true;
             slot.queued = false;
-            slot.chained = false;
             slot.chain = 0;
             slot.node = node;
             slot.origin = origin;
@@ -880,7 +890,6 @@ impl EffectStore {
                 generation: 0,
                 occupied: true,
                 queued: false,
-                chained: false,
                 chain: 0,
             });
             EffectId {
@@ -912,20 +921,19 @@ impl EffectStore {
     }
 
     /// Queue a live effect to run after `Submit`, once however often it is
-    /// queued before the queue runs. `by_effects` says the cell that queued it
-    /// was written by last frame's effects. Returns whether it was newly
-    /// queued.
-    fn enqueue(&mut self, id: EffectId, by_effects: bool) -> bool {
+    /// queued before the queue runs, at the shortest `chain` that queued it.
+    /// Returns whether it was newly queued.
+    fn enqueue(&mut self, id: EffectId, chain: u8) -> bool {
         let slot = &mut self.slots[id.index as usize];
         if !slot.occupied || slot.generation != id.generation {
             return false;
         }
         if slot.queued {
-            slot.chained &= by_effects;
+            slot.chain = slot.chain.min(chain);
             return false;
         }
         slot.queued = true;
-        slot.chained = by_effects;
+        slot.chain = chain;
         self.queue.push(id);
         true
     }
@@ -943,12 +951,15 @@ impl EffectStore {
     /// phase. What a body writes stays pending for the next frame's flush; an
     /// effect a run wakes is not run again here. Returns how many ran.
     ///
-    /// An effect that ran [`EFFECT_CHAIN`] frames in a row only because
-    /// effects wrote what it reads is a cycle across frames: it is skipped,
-    /// and its node waits in [`take_cycles`](Self::take_cycles).
+    /// An effect at the end of a chain of [`EFFECT_CHAIN`] effects, each
+    /// woken a frame after the one before wrote what it reads, is a cycle
+    /// across frames: it is skipped, and its node waits in
+    /// [`take_cycles`](Self::take_cycles). A pipeline a handler drives every
+    /// frame is no cycle however long it runs: its chain starts again at the
+    /// handler's write.
     pub fn run_queued(&mut self, states: &mut StateStore) -> u32 {
         if self.queue.is_empty() {
-            self.last_writes.clear();
+            self.settle_writes();
             return 0;
         }
         let mut running = core::mem::take(&mut self.running);
@@ -962,7 +973,6 @@ impl EffectStore {
                 continue;
             }
             slot.queued = false;
-            slot.chain = if slot.chained { slot.chain + 1 } else { 0 };
             if slot.chain >= EFFECT_CHAIN {
                 slot.chain = 0;
                 let effect = CycleEffect {
@@ -973,7 +983,7 @@ impl EffectStore {
                     self.cycles.push(effect);
                 }
                 for &dep in &slot.deps {
-                    if self.last_writes.binary_search(&dep.index()).is_ok()
+                    if last_chain(&self.last_writes, dep.index()).is_some()
                         && !self.cycle_cells.contains(&dep)
                     {
                         self.cycle_cells.push(dep);
@@ -987,11 +997,19 @@ impl EffectStore {
         }
         running.clear();
         self.running = running;
-        core::mem::swap(&mut self.last_writes, &mut self.writes);
-        self.writes.clear();
-        self.last_writes.sort_unstable();
-        self.last_writes.dedup();
+        self.settle_writes();
         ran
+    }
+
+    /// Makes this frame's writes last frame's: each cell once, at the
+    /// shortest chain that wrote it.
+    fn settle_writes(&mut self) {
+        debug_assert_eq!(self.writes.len(), self.write_chains.len());
+        self.last_writes.clear();
+        self.last_writes
+            .extend(self.writes.drain(..).zip(self.write_chains.drain(..)));
+        self.last_writes.sort_unstable();
+        self.last_writes.dedup_by_key(|w| w.0);
     }
 
     /// Run (or re-run) an effect now: run any prior cleanup first, then the
@@ -1038,7 +1056,9 @@ impl EffectStore {
                 written: &mut self.writes,
             };
             let next_cleanup = (slot.body)(&mut cx);
-            self.slots[id.index as usize].cleanup = next_cleanup;
+            let slot = &mut self.slots[id.index as usize];
+            slot.cleanup = next_cleanup;
+            self.write_chains.resize(self.writes.len(), slot.chain);
         }
 
         self.refresh_deps(id, cursor.deps());
@@ -1061,7 +1081,8 @@ impl EffectStore {
             let Some(deps) = self.dep_index.get(state.index() as usize) else {
                 continue;
             };
-            let by_effects = self.last_writes.binary_search(&state.index()).is_ok();
+            let chain =
+                last_chain(&self.last_writes, state.index()).map_or(0, |c| c.saturating_add(1));
             for i in 0..deps.len() {
                 let id = self.dep_index[state.index() as usize][i];
                 // An entry an earlier occupant of the state's slot left: the
@@ -1069,7 +1090,7 @@ impl EffectStore {
                 if !self.slots[id.index as usize].deps.contains(&state) {
                     continue;
                 }
-                if self.enqueue(id, by_effects) {
+                if self.enqueue(id, chain) {
                     queued += 1;
                 }
             }
@@ -1192,7 +1213,6 @@ impl EffectStore {
         let slot = &mut self.slots[id.index as usize];
         slot.occupied = false;
         slot.queued = false;
-        slot.chained = false;
         slot.chain = 0;
         slot.generation = slot.generation.wrapping_add(1);
         slot.deps.clear();

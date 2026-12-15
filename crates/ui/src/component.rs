@@ -10383,7 +10383,10 @@ mod tests {
         assert!(store.shows(leaf));
         store.arena_detach(host);
         store.set_parked(host, true);
-        assert!(!store.shows(leaf), "a spinner in a parked row beats nothing");
+        assert!(
+            !store.shows(leaf),
+            "a spinner in a parked row beats nothing"
+        );
         store.arena_append_child(root, host);
         store.set_parked(host, false);
         assert!(store.shows(leaf));

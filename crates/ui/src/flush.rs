@@ -478,6 +478,48 @@ mod tests {
     }
 
     #[test]
+    fn a_pipeline_a_handler_drives_every_frame_is_no_cycle() {
+        let mut stores = Stores::default();
+        let drag = stores.states.alloc(StateValue::Int(0));
+        let snapped = stores.states.alloc(StateValue::Int(0));
+        let shown = stores.states.alloc(StateValue::Int(0));
+        let root = BuildCx::new(&mut stores.store)
+            .leaf(LeafStyle::default())
+            .id();
+        stores.store.add_effect_from(
+            root,
+            EffectOrigin(1),
+            move |cx| cx.get(drag).is_some(),
+            move |cx| {
+                if let Some(StateValue::Int(n)) = cx.get(drag) {
+                    cx.set(snapped, StateValue::Int(n / 2 * 2));
+                }
+                None
+            },
+        );
+        stores.store.add_effect_from(
+            root,
+            EffectOrigin(2),
+            move |cx| cx.get(snapped).is_some(),
+            move |cx| {
+                if let Some(StateValue::Int(n)) = cx.get(snapped) {
+                    cx.set(shown, StateValue::Int(n + 1));
+                }
+                None
+            },
+        );
+        // A drag writes every frame, well past the chain bound: each frame
+        // the first effect snaps it and the second shows the snap.
+        for x in 1..=(SETTLE_ROUNDS as i32 * 3) {
+            stores.states.set(drag, StateValue::Int(x * 2));
+            let (_, done) = stores.frame();
+            assert!(done.cycle.is_none(), "frame {x} cut a pipeline");
+        }
+        stores.frame();
+        assert_eq!(int(&stores.states, shown), SETTLE_ROUNDS as i32 * 6 + 1);
+    }
+
+    #[test]
     fn an_effect_of_a_node_freed_before_the_flush_never_runs() {
         let mut stores = Stores::default();
         let root = BuildCx::new(&mut stores.store)
