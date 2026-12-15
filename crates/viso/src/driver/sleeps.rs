@@ -52,6 +52,9 @@ impl Sleeps {
 
     /// Rings every sleep due by `now`, the frame's instant, waking its task.
     pub(crate) fn ring(&self, now: Instant) {
+        // Never back: a kick between frames rings at the wall clock, behind
+        // the last frame's instant when that is a present ahead of it.
+        let now = self.now.get().map_or(now, |last| last.max(now));
         self.now.set(Some(now));
         if self.origin.get().is_none() {
             self.origin.set(Some(now));
@@ -119,6 +122,12 @@ impl Timers for Handle {
 
     fn sleep(&mut self, duration: Duration) -> Pin<Box<dyn Future<Output = ()>>> {
         let now = self.0.now.get().unwrap_or_else(Instant::now);
+        // From now at the earliest: the clock rang last at the last frame or
+        // kick, and a handler that runs after the loop idled a while would
+        // otherwise ask for a sleep already over (a debounce that waits for
+        // nothing). A headless clock moves only by its frames.
+        #[cfg(not(feature = "headless"))]
+        let now = now.max(Instant::now());
         let alarm = Rc::new(Alarm {
             due: now + duration,
             rung: Cell::new(duration.is_zero()),
@@ -164,7 +173,9 @@ mod tests {
     #[test]
     fn a_sleep_rings_on_the_first_frame_past_its_duration() {
         let sleeps = Rc::new(Sleeps::default());
-        let start = Instant::now();
+        // Ahead of the wall clock, as a frame's instant is: a sleep counts
+        // from it.
+        let start = Instant::now() + Duration::from_secs(60);
         sleeps.ring(start);
         let mut timers = (sleeps.maker())();
         let mut sleep = timers.sleep(Duration::from_millis(100));
@@ -184,7 +195,9 @@ mod tests {
     #[test]
     fn a_sleep_rings_on_the_frame_shown_nearest_its_instant() {
         let sleeps = Rc::new(Sleeps::default());
-        let start = Instant::now();
+        // Ahead of the wall clock, as a frame's instant is: a sleep counts
+        // from it.
+        let start = Instant::now() + Duration::from_secs(60);
         sleeps.ring(start);
         let mut timers = (sleeps.maker())();
         let _sleep = timers.sleep(Duration::from_millis(30));
@@ -236,6 +249,23 @@ mod tests {
             sleeps.clock(start + Duration::from_millis(1500)),
             Duration::from_millis(1500)
         );
+    }
+
+    #[cfg(not(feature = "headless"))]
+    #[test]
+    fn a_sleep_asked_after_the_loop_idled_counts_from_now() {
+        let sleeps = Rc::new(Sleeps::default());
+        let rung = Instant::now() - Duration::from_secs(10);
+        sleeps.ring(rung);
+        let mut timers = (sleeps.maker())();
+        let _sleep = timers.sleep(Duration::from_millis(300));
+        let due = sleeps.earliest().expect("it waits");
+        assert!(
+            due >= rung + Duration::from_secs(10),
+            "a debounce asked now waits its time from now, not from the last frame"
+        );
+        sleeps.ring(rung + Duration::from_secs(5));
+        assert_eq!(sleeps.earliest(), Some(due), "a kick before it is due rings nothing");
     }
 
     #[test]

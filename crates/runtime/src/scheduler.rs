@@ -185,6 +185,11 @@ impl<D: FrameDriver, C: FrameClock> Loop<D, C> {
             Some(t) => self.clock.at_present(t.target_present),
             None => self.clock.now(),
         };
+        // Never behind the last frame's instant, which may be a present
+        // ahead of now: a frame without timing, or on a display whose next
+        // present is sooner, would otherwise step time back and count the
+        // overlap twice.
+        let now = self.last_frame.map_or(now, |prev| now.max(prev));
         let delta = self
             .last_frame
             .map(|prev| now.saturating_duration_since(prev))
