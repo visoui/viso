@@ -480,14 +480,17 @@ impl DevSession {
             .values()
             .filter_map(|mount| {
                 let plan = mount.last_good.as_ref()?;
-                let mut states: Vec<_> = plan
+                let states: Vec<_> = plan
                     .sensitive
                     .iter()
                     .map(|symbol| viso_schema::StateKey::from_parts(symbol.hi, symbol.lo))
                     .collect();
-                let mut nodes = plan.sensitive_nodes();
-                states.truncate(MAX_REDACTED);
-                nodes.truncate(MAX_REDACTED);
+                let nodes = plan.sensitive_nodes();
+                // A file naming more than a redaction carries is told none,
+                // so the app leaves out every state and text of its views.
+                if states.len() > MAX_REDACTED || nodes.len() > MAX_REDACTED {
+                    return None;
+                }
                 Some(Redaction {
                     file: mount.file,
                     states,

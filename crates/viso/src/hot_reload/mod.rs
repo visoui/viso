@@ -944,7 +944,8 @@ impl HotReloadSession {
     /// mounts in the order they were adopted and their sessions, then each
     /// extension the app registered. With `redactions`, for the disk, a view
     /// leaves out its secure fields' text and what its file's redaction
-    /// names, and a view of a file none names every state and text.
+    /// names, a view of a file none names every state and text, and the
+    /// extensions stay out: their bytes never leave `viso run`'s memory.
     fn capture(&mut self, windows: &[WindowState], redactions: Option<&[Redaction]>) {
         let started = Instant::now();
         let Some(identity) = &self.identity else {
@@ -1041,7 +1042,7 @@ impl HotReloadSession {
             }
         }
         self.positions.clear();
-        for state in &self.dev_states {
+        for state in self.dev_states.iter().filter(|_| redactions.is_none()) {
             snapshot.extensions.push(Extension {
                 name: state.name.clone(),
                 bytes: (state.capture)(),
@@ -4732,6 +4733,18 @@ mod tests {
         }];
         old.surface_size = (640, 480);
         old.dpi = 1.0;
+        session.set_positions(vec![(old.window, Some((10.0, 20.0)))]);
+        let (bytes, _) = snapshot_redacted(
+            &mut session,
+            &mut host,
+            std::slice::from_mut(&mut old),
+            Some(Vec::new()),
+        );
+        let kept = DevSnapshot::decode(&bytes).expect("the snapshot decodes");
+        assert!(
+            kept.extensions.is_empty(),
+            "the snapshot for the disk holds no extension"
+        );
         session.set_positions(vec![(old.window, Some((10.0, 20.0)))]);
         let (bytes, windows) = snapshot_of(&mut session, &mut host, std::slice::from_mut(&mut old));
         assert_eq!(
