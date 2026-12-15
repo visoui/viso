@@ -537,6 +537,11 @@ pub(crate) fn run<D: Display>(
     }
     let mut flow = ControlFlow::Wait;
     loop {
+        // The loop sources' watches that fired, each turn: a loop drawing
+        // every beat never reaches a wait, and a task waiting on a socket or
+        // pipe would wait for as long as anything moved. One atomic load with
+        // none armed.
+        crate::source::dispatch();
         let next = {
             let mut d = display.borrow_mut();
             if !d.dispatch() {
