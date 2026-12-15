@@ -287,11 +287,10 @@ pub(super) fn same_scene(spliced: &Renderer, whole: &Renderer) {
         let drawn =
             |r: Option<&crate::scene::store::GlyphRunEntry>| r.map(|r| (r.count, r.atlas, r.lane));
         assert_eq!(drawn(x), drawn(y), "glyph run {run}");
-        assert_eq!(
-            x.map(|r| a.glyph_runs.glyphs(r)),
-            y.map(|r| b.glyph_runs.glyphs(r)),
-            "glyph run {run}'s glyphs"
-        );
+        let glyphs = |r: Option<&crate::scene::store::GlyphRunEntry>| {
+            r.map(|r| r.instances().collect::<Vec<_>>())
+        };
+        assert_eq!(glyphs(x), glyphs(y), "glyph run {run}'s glyphs");
     }
     let mesh = |e: Option<&crate::scene::store::MeshEntry>| {
         e.map(|e| (e.vertices.clone(), e.indices.clone(), e.place, e.dither))

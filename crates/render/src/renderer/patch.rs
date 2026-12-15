@@ -232,7 +232,7 @@ impl Renderer {
                     let dirty = match (&primitives[source as usize], store) {
                         (Primitive::GlyphRun(draw), StoreRef::GlyphRun(run)) => {
                             grows = true;
-                            self.scene.glyph_runs.set(run, draw.instances())
+                            self.scene.glyph_runs.set(run, draw)
                         }
                         (Primitive::Quads(batch), StoreRef::QuadBatch(id)) => {
                             if let Some(bounds) = moved {
@@ -445,18 +445,12 @@ impl Renderer {
         let fold = fold.unwrap_or(entry.context.fold);
         let moved = match (prim, entry.store) {
             (Primitive::GlyphRun(draw), StoreRef::GlyphRun(run)) => {
-                let glyphs = draw.instances();
-                if fold != entry.context.fold
-                    || !self
-                        .scene
-                        .glyph_runs
-                        .fits(run, glyphs, draw.atlas, draw.lane)
-                {
+                if fold != entry.context.fold || !self.scene.glyph_runs.fits(run, draw) {
                     return None;
                 }
                 // Glyphs over other rects move the run's extent, as a leaf
                 // that moves does.
-                if self.scene.glyph_runs.covers(run, draw.instances()) {
+                if self.scene.glyph_runs.covers(run, draw) {
                     None
                 } else if self.moves_in_place(entry, index) {
                     Some(entry.bounds)
@@ -892,7 +886,7 @@ impl Renderer {
                 let mut inst = self.scene.$store.get($id)?.instance;
                 inst.rect_pos[0] -= ox;
                 inst.rect_pos[1] -= oy;
-                *self.$scratch.get_mut(at)? = inst;
+                self.$scratch.write(at, std::iter::once(inst))?;
                 1
             }};
         }
@@ -901,10 +895,10 @@ impl Renderer {
             StoreRef::Quad(id) => place!(quads, quad_scratch, id),
             StoreRef::QuadBatch(id) => {
                 let e = self.scene.quad_batches.get(id)?;
-                let n = e.quads.len();
-                let out = self.quad_scratch.get_mut(at..at + n)?;
-                super::write_batch(out, e, entry.context.fold, [ox, oy]);
-                n as u32
+                let fold = entry.context.fold;
+                let quads = e.quads.iter();
+                let lowered = quads.map(|q| super::batch_instance(e, q, fold, [ox, oy]));
+                self.quad_scratch.write(at, lowered)? as u32
             }
             StoreRef::AnalyticRRect(id) => place!(analytic_rrects, analytic_rrect_scratch, id),
             StoreRef::AnalyticEllipse(id) => {
@@ -929,12 +923,12 @@ impl Renderer {
                 {
                     inst.slot = entry as f32;
                 }
-                *self.image_scratch.get_mut(at)? = inst;
+                self.image_scratch.write(at, std::iter::once(inst))?;
                 1
             }
             StoreRef::Composite { slot, .. } => {
                 let instance = self.scene.composites.get(slot as usize)?.rebased([ox, oy]);
-                *self.image_scratch.get_mut(at)? = instance;
+                self.image_scratch.write(at, std::iter::once(instance))?;
                 1
             }
             StoreRef::AnalyticLine(id) => {
@@ -943,20 +937,18 @@ impl Renderer {
                 inst.p0[1] -= oy;
                 inst.p1[0] -= ox;
                 inst.p1[1] -= oy;
-                *self.analytic_line_scratch.get_mut(at)? = inst;
+                self.analytic_line_scratch
+                    .write(at, std::iter::once(inst))?;
                 1
             }
             StoreRef::GlyphRun(run) => {
-                let e = *self.scene.glyph_runs.run(run)?;
-                let glyphs = self.scene.glyph_runs.glyphs(&e);
-                let out = self.glyph_scratch.get_mut(at..at + glyphs.len())?;
-                for (slot, g) in out.iter_mut().zip(glyphs) {
-                    let mut inst = *g;
+                let e = self.scene.glyph_runs.run(run)?;
+                let lowered = e.instances().map(|mut inst| {
                     inst.rect_pos[0] -= ox;
                     inst.rect_pos[1] -= oy;
-                    *slot = inst;
-                }
-                glyphs.len() as u32
+                    inst
+                });
+                self.glyph_scratch.write(at, lowered)? as u32
             }
             _ => return None,
         };

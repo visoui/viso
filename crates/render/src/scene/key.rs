@@ -6,7 +6,7 @@
 use std::hash::{Hash, Hasher};
 
 use crate::damage::Key;
-use crate::primitive::{GlyphInstance, Rect};
+use crate::primitive::Rect;
 
 use super::Scene;
 use super::store::StoreRef;
@@ -93,9 +93,11 @@ impl Scene {
                 hashed(hashed(key.bytes(&e.params), &e.program), &e.textures)
             }),
             StoreRef::GlyphRun(run) => self.glyph_runs.run(run).map(|e| {
-                let glyphs = self.glyph_runs.glyphs(e);
-                extent = glyphs.iter().map(GlyphInstance::bounds).reduce(Rect::union);
-                hashed(key.bytes(pod_bytes(glyphs)), &e.atlas).word(e.lane as u64)
+                extent = e.instances().map(|g| g.bounds()).reduce(Rect::union);
+                let key = e
+                    .instances()
+                    .fold(key, |key, g| key.bytes(pod_bytes(std::slice::from_ref(&g))));
+                hashed(key, &e.atlas).word(e.lane as u64)
             }),
             StoreRef::Path(id) => self.paths.get(id).map(|e| {
                 let b = e.geometry.bounds;

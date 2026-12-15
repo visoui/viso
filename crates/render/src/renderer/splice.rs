@@ -44,7 +44,7 @@ use crate::primitive::Rect;
 use crate::scene::EmitContext;
 use crate::scene::bounds::Bounds;
 use crate::scene::splice::{Draw, Inserted};
-use crate::scene::store::{Spread, line_spread, mesh_spread};
+use crate::scene::store::{GlyphRunEntry, Spread, line_spread, mesh_spread};
 
 /// A segment beside a spliced run is lowered again with it while it draws
 /// at most this many instances; a longer one is cut where the run meets it.
@@ -245,7 +245,7 @@ impl Renderer {
         let tails = self.tails();
         self.begin_leaf_lowering(backend, false);
         let mut new = std::mem::take(&mut self.spliced);
-        let mut glyphs = std::mem::take(&mut self.spliced_glyphs);
+        let mut runs = std::mem::take(&mut self.spliced_runs);
         let (mut meshes, mut lines) = std::mem::take(&mut self.spliced_meshes);
         if in_place {
             self.meshes.begin_in_place();
@@ -262,7 +262,7 @@ impl Renderer {
             let old = (i64::from(s.at) - before) as u32;
             let context = self.spliced_context(old);
             new.clear();
-            glyphs.clear();
+            runs.clear();
             meshes.clear();
             lines.clear();
             let mut paths: Vec<&crate::primitive::Path> = Vec::new();
@@ -276,14 +276,8 @@ impl Renderer {
                         if run.glyphs.is_empty() {
                             continue;
                         }
-                        let from = glyphs.len();
-                        glyphs.extend(run.instances());
-                        let draw = Draw::Glyphs {
-                            count: (glyphs.len() - from) as u32,
-                            atlas: run.atlas,
-                            lane: run.lane,
-                        };
-                        (draw, Bounds::default())
+                        runs.push(GlyphRunEntry::of(run));
+                        (Draw::Glyphs, Bounds::default())
                     }
                     Primitive::Mesh(mesh) => {
                         meshes.push(mesh.clone());
@@ -315,7 +309,7 @@ impl Renderer {
             let [m, l, p] = self.scene.splice(
                 from..to,
                 &new,
-                &glyphs,
+                &runs,
                 (&meshes, &lines, &paths),
                 self.scale,
                 s.shift(),
@@ -344,7 +338,9 @@ impl Renderer {
             self.offscreen_passes[pass as usize].covers = covers;
         }
         self.spliced = new;
-        self.spliced_glyphs = glyphs;
+        // The store holds the runs now.
+        runs.clear();
+        self.spliced_runs = runs;
         // The stores hold the meshes now: nothing else keeps their buffers.
         meshes.clear();
         lines.clear();

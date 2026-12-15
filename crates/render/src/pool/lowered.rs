@@ -7,8 +7,9 @@
 //! kept. The device draws from the buffer the last frame finished; a frame
 //! that lowers anything lowers into another, one no frame in flight reads,
 //! and brings over from the last the slots newer frames changed that it does
-//! not rewrite itself. Elsewhere the array lives in memory of its own and an
-//! [`InstancePool`] uploads the slots that changed.
+//! not rewrite itself. Elsewhere the array lives in memory of its own, which
+//! is also what the device buffer holds: a frame lowers over it, noting the
+//! slots whose bytes it changes, and an [`InstancePool`] uploads those.
 
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
@@ -16,6 +17,7 @@ use core::ptr::NonNull;
 use viso_gpu::{BufferDesc, BufferId, BufferUsage, GpuBackend};
 
 use super::InstancePool;
+use super::coalescer::GAP_THRESHOLD;
 
 /// The most slot ranges a buffer notes as behind before it counts as behind
 /// everywhere.
@@ -40,6 +42,9 @@ pub struct LoweredArray<T: Copy> {
 
 enum Store<T> {
     Heap(Vec<T>),
+    /// In memory of its own that is also what the device buffer holds, as
+    /// an [`InstancePool`] that uploads keeps it.
+    Kept(Box<Kept<T>>),
     /// The first `len` of the `cap` slots of a buffer's mapped bytes;
     /// written only while `writable`, which only a pool's `begin` sets.
     Mapped {
@@ -50,6 +55,52 @@ enum Store<T> {
     },
 }
 
+/// An array that is what the device buffer holds: a frame's writes over it
+/// note the slots whose bytes they change, for its pool to upload.
+pub(crate) struct Kept<T> {
+    /// What the device buffer holds, then this frame's writes past it.
+    pub(crate) slots: Vec<T>,
+    /// The slots of this frame's array.
+    pub(crate) len: usize,
+    /// How many of `slots` the device holds as they are.
+    pub(crate) synced: usize,
+    /// The slot ranges `[start, end)` written with other bytes since the
+    /// device was told, by ascending start but for writes back over them.
+    pub(crate) changed: Vec<(usize, usize)>,
+    /// Written to through a slice, so any slot may have changed.
+    pub(crate) all: bool,
+}
+
+impl<T: Copy + 'static> Kept<T> {
+    /// Write `value` to slot `at`, below the length or at it, noting it
+    /// when that changes the slot.
+    #[inline]
+    fn put(&mut self, at: usize, value: T) {
+        if at < self.slots.len() {
+            if at < self.synced && same(&self.slots[at], &value) {
+                return;
+            }
+            self.slots[at] = value;
+        } else {
+            self.slots.push(value);
+        }
+        // A few clean slots between two written ones go up with them, as
+        // the coalescer bridges them.
+        match self.changed.last_mut() {
+            Some(last) if at >= last.0 && at <= last.1 + GAP_THRESHOLD => {
+                last.1 = last.1.max(at + 1);
+            }
+            _ => self.changed.push((at, at + 1)),
+        }
+    }
+}
+
+/// Whether two elements hold the same bytes.
+#[inline(always)]
+fn same<T: Copy + 'static>(a: &T, b: &T) -> bool {
+    bytes(core::slice::from_ref(a)) == bytes(core::slice::from_ref(b))
+}
+
 // SAFETY: a mapped array's bytes are a device buffer's that only this array
 // writes, and the pool that lent it, owned together with it by one renderer,
 // changes them only through it.
@@ -57,13 +108,13 @@ unsafe impl<T: Copy + Send> Send for LoweredArray<T> {}
 // SAFETY: as above; `&LoweredArray` only reads.
 unsafe impl<T: Copy + Sync> Sync for LoweredArray<T> {}
 
-impl<T: Copy> Default for LoweredArray<T> {
+impl<T: Copy + 'static> Default for LoweredArray<T> {
     fn default() -> Self {
         Self::with_capacity(0)
     }
 }
 
-impl<T: Copy> LoweredArray<T> {
+impl<T: Copy + 'static> LoweredArray<T> {
     /// An empty array in memory of its own, with room for `cap` slots.
     pub fn with_capacity(cap: usize) -> Self {
         Self {
@@ -87,7 +138,7 @@ impl<T: Copy> LoweredArray<T> {
         }
         match &mut self.store {
             Store::Heap(heap) => heap,
-            Store::Mapped { .. } => unreachable!("spilled to the heap"),
+            Store::Mapped { .. } | Store::Kept(_) => unreachable!("spilled to the heap"),
         }
     }
 
@@ -117,8 +168,31 @@ impl<T: Copy> LoweredArray<T> {
         }
         match &mut self.store {
             Store::Heap(heap) => heap.push(value),
+            Store::Kept(kept) => {
+                kept.put(kept.len, value);
+                kept.len += 1;
+            }
             Store::Mapped { .. } => self.spill(1).push(value),
         }
+    }
+
+    /// Write `values` over the slots from `at`, all below the length; `None`,
+    /// writing nothing, where they reach past it.
+    pub fn write(&mut self, at: usize, values: impl ExactSizeIterator<Item = T>) -> Option<usize> {
+        let n = values.len();
+        if at + n > self.len() {
+            return None;
+        }
+        if let Store::Kept(kept) = &mut self.store {
+            for (i, value) in values.enumerate() {
+                kept.put(at + i, value);
+            }
+        } else {
+            for (slot, value) in self[at..at + n].iter_mut().zip(values) {
+                *slot = value;
+            }
+        }
+        Some(n)
     }
 
     pub fn extend(&mut self, values: impl IntoIterator<Item = T>) {
@@ -145,6 +219,11 @@ impl<T: Copy> LoweredArray<T> {
         }
         match &mut self.store {
             Store::Heap(heap) => heap.extend_from_slice(values),
+            Store::Kept(_) => {
+                for &value in values {
+                    self.push(value);
+                }
+            }
             Store::Mapped { .. } => self.spill(values.len()).extend_from_slice(values),
         }
     }
@@ -171,6 +250,11 @@ impl<T: Copy> LoweredArray<T> {
         }
         match &mut self.store {
             Store::Heap(heap) => heap.resize(len, value),
+            Store::Kept(_) => {
+                for _ in 0..more {
+                    self.push(value);
+                }
+            }
             Store::Mapped { .. } => self.spill(more).resize(len, value),
         }
     }
@@ -178,6 +262,7 @@ impl<T: Copy> LoweredArray<T> {
     pub fn truncate(&mut self, at: usize) {
         match &mut self.store {
             Store::Heap(heap) => heap.truncate(at),
+            Store::Kept(kept) => kept.len = kept.len.min(at),
             Store::Mapped { len, writable, .. } => {
                 if *writable {
                     *len = (*len).min(at);
@@ -185,6 +270,29 @@ impl<T: Copy> LoweredArray<T> {
                     self.spill(0).truncate(at);
                 }
             }
+        }
+    }
+
+    /// The array as what the device buffer holds, made so from memory of its
+    /// own, every slot of it then to go up.
+    pub(crate) fn kept(&mut self) -> &mut Kept<T> {
+        if matches!(self.store, Store::Mapped { .. }) {
+            self.spill(0);
+        }
+        if let Store::Heap(heap) = &mut self.store {
+            let slots = core::mem::take(heap);
+            let len = slots.len();
+            self.store = Store::Kept(Box::new(Kept {
+                slots,
+                len,
+                synced: 0,
+                changed: Vec::new(),
+                all: true,
+            }));
+        }
+        match &mut self.store {
+            Store::Kept(kept) => kept,
+            _ => unreachable!("kept above"),
         }
     }
 
@@ -201,6 +309,7 @@ impl<T: Copy> Deref for LoweredArray<T> {
     fn deref(&self) -> &[T] {
         match &self.store {
             Store::Heap(heap) => heap,
+            Store::Kept(kept) => &kept.slots[..kept.len],
             // SAFETY: the first `len` slots are initialized and lie in the
             // buffer's mapped bytes, which stay mapped while the array
             // points at them.
@@ -211,9 +320,19 @@ impl<T: Copy> Deref for LoweredArray<T> {
     }
 }
 
-impl<T: Copy> DerefMut for LoweredArray<T> {
+impl<T: Copy + 'static> DerefMut for LoweredArray<T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
+        if matches!(self.store, Store::Kept(_)) {
+            let Store::Kept(kept) = &mut self.store else {
+                unreachable!("kept")
+            };
+            // What is written through the slice is not seen: the whole array
+            // goes up.
+            debug_assert!(false, "a kept array is written with `write`");
+            kept.all = true;
+            return &mut kept.slots[..kept.len];
+        }
         if let Store::Mapped {
             ptr,
             len,
@@ -231,7 +350,7 @@ impl<T: Copy> DerefMut for LoweredArray<T> {
         }
         match &mut self.store {
             Store::Heap(heap) => heap,
-            Store::Mapped { .. } => unreachable!("spilled to the heap"),
+            Store::Mapped { .. } | Store::Kept(_) => unreachable!("spilled to the heap"),
         }
     }
 }
@@ -571,7 +690,7 @@ impl<T: Copy + 'static> FamilyPool<T> {
     pub fn sync<B: GpuBackend>(&mut self, backend: &mut B, array: &mut LoweredArray<T>) -> usize {
         match self.mode {
             Mode::Mapped => self.finish(backend, array, Change::Whole),
-            _ => self.upload.sync(backend, array),
+            _ => self.upload.sync_kept(backend, array.kept()),
         }
     }
 
@@ -592,7 +711,12 @@ impl<T: Copy + 'static> FamilyPool<T> {
                 self.asked = asked;
                 writes
             }
-            _ => self.upload.write_slots(backend, array, ranges),
+            // The array noted the slots the frame changed; the ranges are
+            // walked for what their caller sees of them.
+            _ => {
+                ranges.for_each(drop);
+                self.upload.sync_kept(backend, array.kept())
+            }
         }
     }
 
@@ -601,7 +725,7 @@ impl<T: Copy + 'static> FamilyPool<T> {
     pub fn append<B: GpuBackend>(&mut self, backend: &mut B, array: &mut LoweredArray<T>) -> usize {
         match self.mode {
             Mode::Mapped => self.finish(backend, array, Change::Appended),
-            _ => self.upload.append(backend, array),
+            _ => self.upload.sync_kept(backend, array.kept()),
         }
     }
 

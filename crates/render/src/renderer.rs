@@ -189,7 +189,7 @@ fn stroke_revision(cmds: &[PathCmd], stroke: &crate::primitive::Stroke, bucket: 
 /// Quad `quad` of batch `e` as lowered: placed, faded by `fold`, less
 /// `origin`, as [`Instance::of`] lowers the same quad drawn on its own.
 #[inline]
-fn batch_instance(
+pub(super) fn batch_instance(
     e: &crate::scene::store::QuadBatchEntry,
     quad: &crate::primitive::Quad,
     fold: f32,
@@ -226,18 +226,6 @@ fn push_batch(
     origin: [f32; 2],
 ) {
     scratch.extend(e.quads.iter().map(|q| batch_instance(e, q, fold, origin)));
-}
-
-/// Write batch `e`'s quads, lowered, over `slots`, one each.
-pub(super) fn write_batch(
-    slots: &mut [QuadInstance],
-    e: &crate::scene::store::QuadBatchEntry,
-    fold: f32,
-    origin: [f32; 2],
-) {
-    for (slot, q) in slots.iter_mut().zip(e.quads.iter()) {
-        *slot = batch_instance(e, q, fold, origin);
-    }
 }
 
 /// The coverage of `shadow` cast by the outline `cmds`, over `roi` at
@@ -1853,7 +1841,7 @@ pub struct Renderer {
     root_context: EmitContext,
     /// The leaves a splice inserts, and their glyphs.
     spliced: Vec<crate::scene::splice::Inserted>,
-    spliced_glyphs: Vec<GlyphInstance>,
+    spliced_runs: Vec<crate::scene::store::GlyphRunEntry>,
     /// The meshes and line meshes a splice inserts, empty between splices.
     spliced_meshes: (Vec<crate::primitive::Mesh>, Vec<crate::primitive::LineMesh>),
     /// What lowering a spliced run reuses.
@@ -3087,7 +3075,7 @@ impl Renderer {
                 fold: 1.0,
             },
             spliced: Vec::new(),
-            spliced_glyphs: Vec::new(),
+            spliced_runs: Vec::new(),
             spliced_meshes: (Vec::new(), Vec::new()),
             lowering: splice::Lowering::default(),
             layers_planned: 0,
@@ -4006,24 +3994,16 @@ impl Renderer {
         // lane, which weighs it by its ink.
         let (uv_pos, uv_size) = self.slot_uv(slot);
         if path.paint.text {
-            let inst = GlyphInstance {
-                rect_pos: [roi.x, roi.y],
-                rect_size: [roi.w, roi.h],
-                uv_pos,
-                uv_size,
-                color: [fill.r, fill.g, fill.b, fill.a],
-                turn: [1.0, 0.0],
+            let glyph = crate::primitive::GlyphInstanceData {
+                rect: roi,
+                uv: Rect::new(uv_pos[0], uv_pos[1], uv_size[0], uv_size[1]),
+                turn: 0.0,
                 grow: 0.0,
             };
             let bounds = crate::scene::bounds::Bounds::from_world(roi, 0.0, 0.0);
             let page = self.mask_pages.texture(slot.page);
-            self.scene.ingest_glyph_run(
-                std::iter::once(inst),
-                page,
-                crate::GlyphLane::CoverageA8,
-                ctx,
-                bounds,
-            );
+            self.scene
+                .ingest_glyph(glyph, fill, page, crate::GlyphLane::CoverageA8, ctx, bounds);
             return true;
         }
         let mut inst = GradientInstance::flat(roi, fill);
@@ -4391,13 +4371,8 @@ impl Renderer {
                     if run.glyphs.is_empty() {
                         continue;
                     }
-                    self.scene.ingest_glyph_run(
-                        run.instances(),
-                        run.atlas,
-                        run.lane,
-                        ctx,
-                        crate::scene::bounds::Bounds::default(),
-                    );
+                    self.scene
+                        .ingest_glyph_run(run, ctx, crate::scene::bounds::Bounds::default());
                 }
                 Primitive::Frosted(material) => {
                     // It samples what is behind it.
@@ -5870,11 +5845,12 @@ impl Renderer {
                 });
             }
             StoreRef::GlyphRun(run) => {
-                let e = *self.scene.glyph_runs.run(run).expect("glyph run slot");
-                let bind_group = self.bind_group_for(backend, e.atlas, self.sampler);
+                let e = self.scene.glyph_runs.run(run).expect("glyph run slot");
+                let (atlas, lane) = (e.atlas, e.lane);
+                let bind_group = self.bind_group_for(backend, atlas, self.sampler);
                 let start = self.glyph_scratch.len() as u32;
-                for g in self.scene.glyph_runs.glyphs(&e) {
-                    let mut inst = *g;
+                let e = self.scene.glyph_runs.run(run).expect("glyph run slot");
+                for mut inst in e.instances() {
                     inst.rect_pos[0] -= origin[0];
                     inst.rect_pos[1] -= origin[1];
                     self.glyph_scratch.push(inst);
@@ -5884,7 +5860,7 @@ impl Renderer {
                 // atlas join it — which is what collapses a page of text, and the
                 // masked path fills that share the mask page, to a draw per atlas.
                 self.merge_or_push(Segment {
-                    kind: match e.lane {
+                    kind: match lane {
                         crate::GlyphLane::CoverageA8 => SegmentKind::GlyphRun { bind_group },
                         crate::GlyphLane::Mtsdf => SegmentKind::MtsdfRun { bind_group },
                         crate::GlyphLane::Curves => SegmentKind::CurveRun { bind_group },

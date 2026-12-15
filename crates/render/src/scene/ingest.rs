@@ -31,8 +31,8 @@ use viso_gpu::TextureId;
 
 use crate::primitive::{
     AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance, AnalyticRRectInstance,
-    GlyphInstance, GradientInstance, ImageDraw, ImageInstance, Path, QuadInstance, Rect,
-    ShaderDraw, ShadowInstance,
+    GradientInstance, ImageDraw, ImageInstance, Path, QuadInstance, Rect, ShaderDraw,
+    ShadowInstance,
 };
 
 use super::bounds::Bounds;
@@ -439,17 +439,40 @@ impl Scene {
         self.record(StoreRef::Shader(slot), context, bounds)
     }
 
-    /// Ingest a glyph run: pack its instances, diff against last frame's run,
-    /// bump the moved planes, record its slot.
+    /// Ingest a glyph run: diff it against last frame's run, bump the moved
+    /// planes, record its slot.
     pub fn ingest_glyph_run(
         &mut self,
-        glyphs: impl Iterator<Item = GlyphInstance>,
+        draw: &crate::primitive::GlyphRunDraw,
+        context: EmitContext,
+        bounds: Bounds,
+    ) -> PrimitiveId {
+        let (slot, dirty) = self.glyph_runs.ingest_run(draw);
+        self.record_glyph_run(slot, dirty, context, bounds)
+    }
+
+    /// Ingest a run of one glyph, `glyph` where it draws in `color`, as
+    /// [`ingest_glyph_run`](Self::ingest_glyph_run).
+    pub fn ingest_glyph(
+        &mut self,
+        glyph: crate::primitive::GlyphInstanceData,
+        color: crate::primitive::Rgba,
         atlas: TextureId,
         lane: crate::primitive::GlyphLane,
         context: EmitContext,
         bounds: Bounds,
     ) -> PrimitiveId {
-        let (slot, dirty) = self.glyph_runs.ingest_run(glyphs, atlas, lane);
+        let (slot, dirty) = self.glyph_runs.ingest_one(glyph, color, atlas, lane);
+        self.record_glyph_run(slot, dirty, context, bounds)
+    }
+
+    fn record_glyph_run(
+        &mut self,
+        slot: u32,
+        dirty: super::store::DirtyPlanes,
+        context: EmitContext,
+        bounds: Bounds,
+    ) -> PrimitiveId {
         self.apply_planes(dirty);
         if let Some(entry) = self.glyph_runs.run(slot) {
             self.ingest_stats.glyph_instances += entry.count;

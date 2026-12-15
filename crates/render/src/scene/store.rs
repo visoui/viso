@@ -32,8 +32,9 @@ use std::sync::Arc;
 
 use crate::primitive::{
     AnalyticCapsuleInstance, AnalyticEllipseInstance, AnalyticLineInstance, AnalyticRRectInstance,
-    GlyphInstance, GradientInstance, ImageInstance, MeshVertex, Path, PathGeometry, Point,
-    ProgramSlot, ProgramTextures, QuadInstance, Rgba, ShaderDraw, ShadowInstance,
+    GlyphInstance, GlyphInstanceData, GlyphQuads, GlyphRunDraw, GradientInstance, ImageInstance,
+    MeshVertex, Path, PathGeometry, Point, ProgramSlot, ProgramTextures, QuadInstance, Rgba,
+    ShaderDraw, ShadowInstance, glyph_instance,
 };
 
 use super::ids::{
@@ -99,12 +100,18 @@ impl ImageEntry {
     }
 }
 
-/// A retained glyph run: a contiguous range of glyph instances in the run
-/// store's shared instance vector, plus the atlas they sample.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// A retained glyph run: the quads it shares with the text that draws them,
+/// where they draw, their color and the atlas they sample. The glyphs are
+/// kept once, by the text; the run's instances are made from them as it
+/// lowers.
+#[derive(Debug, Clone, PartialEq)]
 pub struct GlyphRunEntry {
-    /// First glyph instance index into [`GlyphRunStore::instances`].
-    pub start: u32,
+    /// The run's glyph quads, `origin` away from where they draw.
+    pub quads: GlyphQuads,
+    /// What moves each glyph to where it draws.
+    pub origin: Point,
+    /// Straight linear RGBA color for the whole run (paint plane).
+    pub color: Rgba,
     /// Number of glyph instances in this run.
     pub count: u32,
     /// The atlas the run samples (resource plane).
@@ -112,6 +119,32 @@ pub struct GlyphRunEntry {
     /// Which representation `atlas` holds, and so which pipeline draws the run.
     /// Both lanes share this store: the instances are the same bytes either way.
     pub lane: crate::primitive::GlyphLane,
+}
+
+impl GlyphRunEntry {
+    /// The entry retaining `draw`.
+    pub fn of(draw: &GlyphRunDraw) -> GlyphRunEntry {
+        GlyphRunEntry {
+            quads: draw.glyphs.clone(),
+            origin: draw.origin,
+            color: draw.color,
+            count: draw.glyphs.len() as u32,
+            atlas: draw.atlas,
+            lane: draw.lane,
+        }
+    }
+
+    /// Each glyph's GPU instance where it draws, in order.
+    pub fn instances(&self) -> impl ExactSizeIterator<Item = GlyphInstance> + '_ {
+        self.quads
+            .iter()
+            .map(|g| glyph_instance(g, self.origin, self.color))
+    }
+
+    /// Whether it draws as `draw` does, its quads aside.
+    fn placed_as(&self, draw: &GlyphRunDraw) -> bool {
+        self.origin == draw.origin
+    }
 }
 
 /// Which revision planes an ingested primitive moved at its slot.
@@ -1106,40 +1139,20 @@ impl ImageStore {
     }
 }
 
-/// Dense store of glyph runs. The runs' glyph instances are packed into
-/// one shared `instances` vector each frame (SoA-friendly: one contiguous
-/// upload). The previous frame's packed instances are kept in `prev` (buffers
-/// swapped at `begin_frame`) so a run's glyphs can be diffed position/uv/color
-/// against last frame without a per-run stable slot; the run entries themselves
-/// persist and are diffed for the atlas (resource plane).
-///
-/// A splice appends the glyphs of the runs it inserts and leaves those of the
-/// runs it removes where they were, so no other run's glyphs move; the next
-/// frame packs them again, or the store does once the glyphs left behind
-/// outnumber half of them.
+/// Dense store of glyph runs, in paint order. Each run shares its glyph
+/// quads with the text that draws them, so a run costs a handle, a place and
+/// a color however many glyphs it holds; a frame's walk diffs a run against
+/// the one its slot held, at once where the text hands back the same quads.
 #[derive(Debug, Default)]
 pub struct GlyphRunStore {
     runs: Vec<GlyphRunEntry>,
-    /// This frame's glyph instances, back to back in paint order but for
-    /// splices since.
-    instances: Vec<GlyphInstance>,
-    /// How many of `instances` no run reads: the glyphs of runs splices
-    /// removed.
-    holes: usize,
-    /// Last frame's packed instances, addressed by the retained run entries'
-    /// `[start, start+count)` ranges. Swapped with `instances` each frame.
-    prev: Vec<GlyphInstance>,
     cursor: usize,
 }
 
 impl GlyphRunStore {
-    /// Start a new frame: swap the packed instance buffer with last frame's (so
-    /// `prev` holds the ranges the retained run entries still point at), clear
-    /// the now-current buffer, and reset the cursor. Run entries persist.
+    /// Start a new frame: reset the cursor. Run entries persist for the walk
+    /// to diff against.
     pub fn begin_frame(&mut self) {
-        std::mem::swap(&mut self.instances, &mut self.prev);
-        self.instances.clear();
-        self.holes = 0;
         self.cursor = 0;
     }
 
@@ -1153,175 +1166,116 @@ impl GlyphRunStore {
         }
     }
 
-    /// Ingest a run: pack its glyph instances into this frame's buffer, then
-    /// diff against the retained run entry at the cursor. A run whose atlas and
-    /// every packed glyph instance match last frame bumps nothing; a differing
-    /// `rect_pos`/`rect_size`/`uv_*` bumps geometry, a differing `color` bumps
-    /// paint, a differing `atlas` bumps resource. Glyph count change → geometry.
-    pub fn ingest_run(
-        &mut self,
-        glyphs: impl Iterator<Item = GlyphInstance>,
-        atlas: viso_gpu::TextureId,
-        lane: crate::primitive::GlyphLane,
-    ) -> (u32, DirtyPlanes) {
-        let start = self.instances.len() as u32;
-        self.instances.extend(glyphs);
-        let count = self.instances.len() as u32 - start;
-        let now = &self.instances[start as usize..(start + count) as usize];
+    /// Ingest a run: diff it against the retained run entry at the cursor. A
+    /// run whose atlas, place, color and every glyph match last frame bumps
+    /// nothing; differing glyphs or place bump geometry, a differing color
+    /// bumps paint, a differing atlas or lane bumps resource.
+    pub fn ingest_run(&mut self, draw: &GlyphRunDraw) -> (u32, DirtyPlanes) {
         let index = self.cursor;
-
-        let dirty = if index < self.runs.len() {
-            let prev_entry = self.runs[index];
-            let s = prev_entry.start as usize;
-            let e = s + prev_entry.count as usize;
-            let prev_glyphs = self.prev.get(s..e).unwrap_or(&[]);
-            let count_changed = prev_entry.count != count;
-            let mut geometry = count_changed;
-            let mut paint = false;
-            if !count_changed {
-                for (a, b) in prev_glyphs.iter().zip(now) {
-                    if a.rect_pos != b.rect_pos
-                        || a.rect_size != b.rect_size
-                        || a.uv_pos != b.uv_pos
-                        || a.uv_size != b.uv_size
-                        || a.turn != b.turn
-                    {
-                        geometry = true;
-                    }
-                    if a.color != b.color {
-                        paint = true;
-                    }
-                }
-            }
-            self.runs[index] = GlyphRunEntry {
-                start,
-                count,
-                atlas,
-                lane,
-            };
-            DirtyPlanes {
-                geometry,
-                paint,
-                transform: false,
-                // A lane switch is a pipeline switch, which the resource plane
-                // already carries: it arrives with a different atlas.
-                resource: prev_entry.atlas != atlas || prev_entry.lane != lane,
-                appended: false,
-            }
-        } else {
-            self.runs.push(GlyphRunEntry {
-                start,
-                count,
-                atlas,
-                lane,
-            });
-            DirtyPlanes::APPENDED
-        };
         self.cursor += 1;
+        let Some(was) = self.runs.get_mut(index) else {
+            self.runs.push(GlyphRunEntry::of(draw));
+            return (index as u32, DirtyPlanes::APPENDED);
+        };
+        let dirty = Self::diff(was, draw);
+        if !was.quads.ptr_eq(&draw.glyphs) || dirty != DirtyPlanes::default() {
+            *was = GlyphRunEntry::of(draw);
+        }
         (index as u32, dirty)
     }
 
-    /// Whether `glyphs` can replace run `run`'s glyphs in place: as many, on
-    /// the same atlas and lane.
-    pub fn fits(
-        &self,
-        run: u32,
-        glyphs: impl ExactSizeIterator<Item = GlyphInstance>,
+    /// Ingest a run of one glyph, `glyph` where it draws: as
+    /// [`ingest_run`](Self::ingest_run), its quads made only when it differs
+    /// from the run its slot held.
+    pub fn ingest_one(
+        &mut self,
+        glyph: GlyphInstanceData,
+        color: Rgba,
         atlas: viso_gpu::TextureId,
         lane: crate::primitive::GlyphLane,
-    ) -> bool {
-        let Some(entry) = self.runs.get(run as usize) else {
-            return false;
-        };
-        entry.count as usize == glyphs.len() && entry.atlas == atlas && entry.lane == lane
+    ) -> (u32, DirtyPlanes) {
+        let same = self.runs.get(self.cursor).is_some_and(|was| {
+            was.quads.len() == 1
+                && was.quads[0] == glyph
+                && was.origin == Point::ZERO
+                && was.color == color
+                && was.atlas == atlas
+                && was.lane == lane
+        });
+        if same {
+            self.cursor += 1;
+            return (self.cursor as u32 - 1, DirtyPlanes::default());
+        }
+        self.ingest_run(&GlyphRunDraw {
+            glyphs: GlyphQuads::from([glyph]),
+            origin: Point::ZERO,
+            atlas,
+            color,
+            lane,
+        })
     }
 
-    /// Whether `glyphs` cover the rects run `run`'s glyphs cover, one for one.
-    pub fn covers(&self, run: u32, glyphs: impl Iterator<Item = GlyphInstance>) -> bool {
+    /// The planes `draw` moves from the run `was`.
+    fn diff(was: &GlyphRunEntry, draw: &GlyphRunDraw) -> DirtyPlanes {
+        DirtyPlanes {
+            geometry: !was.placed_as(draw) || was.quads != draw.glyphs,
+            paint: was.color != draw.color,
+            transform: false,
+            // A lane switch is a pipeline switch, which the resource plane
+            // already carries: it arrives with a different atlas.
+            resource: was.atlas != draw.atlas || was.lane != draw.lane,
+            appended: false,
+        }
+    }
+
+    /// Whether `draw` can replace run `run` in place: as many glyphs, on the
+    /// same atlas and lane.
+    pub fn fits(&self, run: u32, draw: &GlyphRunDraw) -> bool {
         let Some(entry) = self.runs.get(run as usize) else {
             return false;
         };
-        self.glyphs(entry).iter().zip(glyphs).all(|(a, b)| {
+        entry.count as usize == draw.glyphs.len()
+            && entry.atlas == draw.atlas
+            && entry.lane == draw.lane
+    }
+
+    /// Whether `draw`'s glyphs cover the rects run `run`'s glyphs cover, one
+    /// for one.
+    pub fn covers(&self, run: u32, draw: &GlyphRunDraw) -> bool {
+        let Some(entry) = self.runs.get(run as usize) else {
+            return false;
+        };
+        if entry.placed_as(draw) && entry.quads.ptr_eq(&draw.glyphs) {
+            return true;
+        }
+        entry.instances().zip(draw.instances()).all(|(a, b)| {
             a.rect_pos == b.rect_pos && a.rect_size == b.rect_size && a.turn == b.turn
         })
     }
 
-    /// Write `glyphs` over run `run`'s in place, outside a frame's walk; the
-    /// run [`fits`](Self::fits) them. Returns the planes it moved.
-    pub fn set(&mut self, run: u32, glyphs: impl Iterator<Item = GlyphInstance>) -> DirtyPlanes {
-        let entry = self.runs[run as usize];
-        let start = entry.start as usize;
-        let now = &mut self.instances[start..start + entry.count as usize];
-        let mut dirty = DirtyPlanes::default();
-        for (slot, g) in now.iter_mut().zip(glyphs) {
-            dirty.geometry |= slot.uv_pos != g.uv_pos
-                || slot.uv_size != g.uv_size
-                || slot.rect_pos != g.rect_pos
-                || slot.rect_size != g.rect_size
-                || slot.turn != g.turn;
-            dirty.paint |= slot.color != g.color;
-            *slot = g;
-        }
+    /// Put `draw` in place of run `run`, outside a frame's walk; the run
+    /// [`fits`](Self::fits) it. Returns the planes it moved.
+    pub fn set(&mut self, run: u32, draw: &GlyphRunDraw) -> DirtyPlanes {
+        let was = &mut self.runs[run as usize];
+        let dirty = Self::diff(was, draw);
+        *was = GlyphRunEntry::of(draw);
         dirty
     }
 
-    /// Replace the `removed` runs from `at` with `new` — each a glyph count, an
-    /// atlas and a lane, their glyphs back to back in `glyphs` — outside a
-    /// frame's walk. The new glyphs are appended; no other run's move.
+    /// Replace the `removed` runs from `at` with `new`, outside a frame's
+    /// walk.
     pub(crate) fn splice(
         &mut self,
         at: usize,
         removed: usize,
-        new: impl IntoIterator<Item = (u32, viso_gpu::TextureId, crate::primitive::GlyphLane)>,
-        glyphs: &[GlyphInstance],
+        new: impl IntoIterator<Item = GlyphRunEntry>,
     ) {
-        self.holes += self.runs[at..at + removed]
-            .iter()
-            .map(|r| r.count as usize)
-            .sum::<usize>();
-        let mut start = self.instances.len() as u32;
-        self.instances.extend_from_slice(glyphs);
-        let new = new.into_iter().map(|(count, atlas, lane)| {
-            let run = GlyphRunEntry {
-                start,
-                count,
-                atlas,
-                lane,
-            };
-            start += count;
-            run
-        });
         self.runs.splice(at..at + removed, new);
-        if self.holes > (self.instances.len() - self.holes) / 2 {
-            self.pack();
-        }
-    }
-
-    /// Pack the runs' glyphs back to back in run order, dropping those no run
-    /// reads.
-    fn pack(&mut self) {
-        self.prev.clear();
-        for run in &mut self.runs {
-            let start = run.start as usize;
-            run.start = self.prev.len() as u32;
-            self.prev
-                .extend_from_slice(&self.instances[start..start + run.count as usize]);
-        }
-        std::mem::swap(&mut self.instances, &mut self.prev);
-        self.prev.clear();
-        self.holes = 0;
     }
 
     /// The run entry at slot `run`, or `None` if out of range.
     pub fn run(&self, run: u32) -> Option<&GlyphRunEntry> {
         self.runs.get(run as usize)
-    }
-
-    /// The glyph instances of a run, or `&[]` if the range is out of bounds.
-    pub fn glyphs(&self, run: &GlyphRunEntry) -> &[GlyphInstance] {
-        let start = run.start as usize;
-        let end = start + run.count as usize;
-        self.instances.get(start..end).unwrap_or(&[])
     }
 
     /// Number of runs this frame.
@@ -3174,5 +3128,63 @@ mod tests {
         let dirty = store.set(id, recolored, source);
         assert!(dirty.paint && !dirty.geometry && !dirty.transform && !dirty.resource);
         assert_eq!(store.get(id).unwrap().instance.recolor, 1.0);
+    }
+
+    #[test]
+    fn a_glyph_run_shares_its_quads_and_is_diffed_against_them() {
+        use crate::primitive::{GlyphLane, Rect};
+        let quad = |x: f32| GlyphInstanceData {
+            rect: Rect::new(x, 0.0, 1.0, 10.0),
+            uv: Rect::new(0.0, 0.0, 0.1, 0.1),
+            turn: 0.0,
+            grow: 0.0,
+        };
+        let draw = |quads: &GlyphQuads, x: f32, color: Rgba| GlyphRunDraw {
+            glyphs: quads.clone(),
+            origin: Point::new(x, 0.0),
+            atlas: viso_gpu::TextureId::new(1),
+            color,
+            lane: GlyphLane::CoverageA8,
+        };
+        let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
+        let quads: GlyphQuads = (0..5).map(|i| quad(i as f32)).collect();
+        let mut store = GlyphRunStore::default();
+        let frame = |store: &mut GlyphRunStore, run: &GlyphRunDraw| {
+            store.begin_frame();
+            let d = store.ingest_run(run).1;
+            store.finish_frame();
+            d
+        };
+        assert!(frame(&mut store, &draw(&quads, 0.0, white)).appended);
+        assert!(
+            store.run(0).unwrap().quads.ptr_eq(&quads),
+            "shared, not copied"
+        );
+        // The same quads again, or equal ones: nothing moves.
+        assert_eq!(
+            frame(&mut store, &draw(&quads, 0.0, white)),
+            DirtyPlanes::default()
+        );
+        let equal: GlyphQuads = quads.iter().copied().collect();
+        assert_eq!(
+            frame(&mut store, &draw(&equal, 0.0, white)),
+            DirtyPlanes::default()
+        );
+        assert!(
+            store.run(0).unwrap().quads.ptr_eq(&equal),
+            "the text's own quads held"
+        );
+        // Moved, recolored, a glyph more.
+        assert!(frame(&mut store, &draw(&equal, 2.0, white)).geometry);
+        let d = frame(
+            &mut store,
+            &draw(&equal, 2.0, Rgba::new(0.0, 0.0, 0.0, 1.0)),
+        );
+        assert!(d.paint && !d.geometry);
+        let more: GlyphQuads = (0..6).map(|i| quad(i as f32)).collect();
+        assert!(frame(&mut store, &draw(&more, 2.0, white)).geometry);
+        let e = store.run(0).unwrap();
+        assert_eq!(e.count, 6);
+        assert_eq!(e.instances().nth(5).unwrap().rect_pos, [7.0, 0.0]);
     }
 }

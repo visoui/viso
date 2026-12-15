@@ -285,16 +285,18 @@ impl GlyphQuads :: pub fn ptr_eq(&self, other: &GlyphQuads) -> bool
 impl GlyphRunDraw :: pub fn instance(&self, glyph: &GlyphInstanceData) -> GlyphInstance
 impl GlyphRunDraw :: pub fn instances(&self) -> impl ExactSizeIterator<Item = GlyphInstance> + '_
 impl GlyphRunDraw :: pub fn placed(&self, i: usize) -> Option<GlyphInstanceData>
+impl GlyphRunEntry :: pub fn instances(&self) -> impl ExactSizeIterator<Item = GlyphInstance> + '_
+impl GlyphRunEntry :: pub fn of(draw: &GlyphRunDraw) -> GlyphRunEntry
 impl GlyphRunStore :: pub fn begin_frame(&mut self)
-impl GlyphRunStore :: pub fn covers(&self, run: u32, glyphs: impl Iterator<Item = GlyphInstance>) -> bool
+impl GlyphRunStore :: pub fn covers(&self, run: u32, draw: &GlyphRunDraw) -> bool
 impl GlyphRunStore :: pub fn finish_frame(&mut self) -> bool
-impl GlyphRunStore :: pub fn fits( &self, run: u32, glyphs: impl ExactSizeIterator<Item = GlyphInstance>, atlas: viso_gpu::TextureId, lane: crate::primitive::GlyphLane, ) -> bool
-impl GlyphRunStore :: pub fn glyphs(&self, run: &GlyphRunEntry) -> &[GlyphInstance]
-impl GlyphRunStore :: pub fn ingest_run( &mut self, glyphs: impl Iterator<Item = GlyphInstance>, atlas: viso_gpu::TextureId, lane: crate::primitive::GlyphLane, ) -> (u32, DirtyPlanes)
+impl GlyphRunStore :: pub fn fits(&self, run: u32, draw: &GlyphRunDraw) -> bool
+impl GlyphRunStore :: pub fn ingest_one( &mut self, glyph: GlyphInstanceData, color: Rgba, atlas: viso_gpu::TextureId, lane: crate::primitive::GlyphLane, ) -> (u32, DirtyPlanes)
+impl GlyphRunStore :: pub fn ingest_run(&mut self, draw: &GlyphRunDraw) -> (u32, DirtyPlanes)
 impl GlyphRunStore :: pub fn is_empty(&self) -> bool
 impl GlyphRunStore :: pub fn len(&self) -> usize
 impl GlyphRunStore :: pub fn run(&self, run: u32) -> Option<&GlyphRunEntry>
-impl GlyphRunStore :: pub fn set(&mut self, run: u32, glyphs: impl Iterator<Item = GlyphInstance>) -> DirtyPlanes
+impl GlyphRunStore :: pub fn set(&mut self, run: u32, draw: &GlyphRunDraw) -> DirtyPlanes
 impl Grade :: pub const NONE: Grade = Grade
 impl Grade :: pub fn balance(&self) -> [f32; 3]
 impl Grade :: pub fn grades(&self) -> bool
@@ -761,7 +763,8 @@ impl Scene :: pub fn ingest_analytic_shadow( &mut self, instance: ShadowInstance
 impl Scene :: pub fn ingest_backdrop_composite( &mut self, capture: usize, rect: Rect, opacity: f32, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_clip(&mut self, rect: Option<Rect>) -> bool
 impl Scene :: pub fn ingest_composite( &mut self, instance: ImageInstance, projection: Option<crate::primitive::Projection>, pass: usize, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
-impl Scene :: pub fn ingest_glyph_run( &mut self, glyphs: impl Iterator<Item = GlyphInstance>, atlas: TextureId, lane: crate::primitive::GlyphLane, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
+impl Scene :: pub fn ingest_glyph( &mut self, glyph: crate::primitive::GlyphInstanceData, color: crate::primitive::Rgba, atlas: TextureId, lane: crate::primitive::GlyphLane, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
+impl Scene :: pub fn ingest_glyph_run( &mut self, draw: &crate::primitive::GlyphRunDraw, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_gradient( &mut self, instance: GradientInstance, lut_texture: TextureId, cover: TextureId, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_image( &mut self, instance: ImageInstance, source: ImageSource, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
 impl Scene :: pub fn ingest_lines( &mut self, lines: &crate::primitive::LineMesh, context: EmitContext, bounds: Bounds, ) -> PrimitiveId
@@ -1019,13 +1022,14 @@ impl<T: Copy + 'static> InstancePool<T> :: pub fn resident_mut(&mut self) -> &mu
 impl<T: Copy + 'static> InstancePool<T> :: pub fn sync<B: GpuBackend>(&mut self, backend: &mut B, instances: &[T]) -> usize
 impl<T: Copy + 'static> InstancePool<T> :: pub fn sync_taking<B: GpuBackend>(&mut self, backend: &mut B, instances: &mut Vec<T>) -> usize
 impl<T: Copy + 'static> InstancePool<T> :: pub fn write_slots<B: GpuBackend>( &mut self, backend: &mut B, instances: &[T], ranges: impl Iterator<Item = (usize, usize)>, ) -> usize
-impl<T: Copy> LoweredArray<T> :: pub fn clear(&mut self)
-impl<T: Copy> LoweredArray<T> :: pub fn extend(&mut self, values: impl IntoIterator<Item = T>)
-impl<T: Copy> LoweredArray<T> :: pub fn extend_from_slice(&mut self, values: &[T])
-impl<T: Copy> LoweredArray<T> :: pub fn grow_to(&mut self, len: usize, value: T)
-impl<T: Copy> LoweredArray<T> :: pub fn push(&mut self, value: T)
-impl<T: Copy> LoweredArray<T> :: pub fn truncate(&mut self, at: usize)
-impl<T: Copy> LoweredArray<T> :: pub fn with_capacity(cap: usize) -> Self
+impl<T: Copy + 'static> LoweredArray<T> :: pub fn clear(&mut self)
+impl<T: Copy + 'static> LoweredArray<T> :: pub fn extend(&mut self, values: impl IntoIterator<Item = T>)
+impl<T: Copy + 'static> LoweredArray<T> :: pub fn extend_from_slice(&mut self, values: &[T])
+impl<T: Copy + 'static> LoweredArray<T> :: pub fn grow_to(&mut self, len: usize, value: T)
+impl<T: Copy + 'static> LoweredArray<T> :: pub fn push(&mut self, value: T)
+impl<T: Copy + 'static> LoweredArray<T> :: pub fn truncate(&mut self, at: usize)
+impl<T: Copy + 'static> LoweredArray<T> :: pub fn with_capacity(cap: usize) -> Self
+impl<T: Copy + 'static> LoweredArray<T> :: pub fn write(&mut self, at: usize, values: impl ExactSizeIterator<Item = T>) -> Option<usize>
 pub const BODY_PAGE: usize = 32
 pub const CELL_PX: f32 = 16.0
 pub const CLUSTER_MESH_TRIANGLES: usize = 65536
@@ -1987,9 +1991,11 @@ pub struct GlyphRunDraw :: pub lane: GlyphLane
 pub struct GlyphRunDraw :: pub origin: Point
 pub struct GlyphRunEntry
 pub struct GlyphRunEntry :: pub atlas: viso_gpu::TextureId
+pub struct GlyphRunEntry :: pub color: Rgba
 pub struct GlyphRunEntry :: pub count: u32
 pub struct GlyphRunEntry :: pub lane: crate::primitive::GlyphLane
-pub struct GlyphRunEntry :: pub start: u32
+pub struct GlyphRunEntry :: pub origin: Point
+pub struct GlyphRunEntry :: pub quads: GlyphQuads
 pub struct GlyphRunStore
 pub struct Grade
 pub struct Grade :: pub aberration: f32

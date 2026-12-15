@@ -2203,19 +2203,29 @@ impl FromIterator<GlyphInstanceData> for GlyphQuads {
     }
 }
 
+/// Lower `glyph` to its GPU instance, `origin` moving it to where it draws,
+/// in `color`.
+pub(crate) fn glyph_instance(
+    glyph: &GlyphInstanceData,
+    origin: Point,
+    color: Rgba,
+) -> GlyphInstance {
+    GlyphInstance {
+        rect_pos: [glyph.rect.x + origin.x, glyph.rect.y + origin.y],
+        rect_size: [glyph.rect.w, glyph.rect.h],
+        uv_pos: [glyph.uv.x, glyph.uv.y],
+        uv_size: [glyph.uv.w, glyph.uv.h],
+        color: [color.r, color.g, color.b, color.a],
+        turn: turn_of(glyph.turn),
+        grow: glyph.grow,
+    }
+}
+
 impl GlyphRunDraw {
     /// Lower one glyph to its GPU instance where it draws, applying the
     /// run's color.
     pub fn instance(&self, glyph: &GlyphInstanceData) -> GlyphInstance {
-        GlyphInstance {
-            rect_pos: [glyph.rect.x + self.origin.x, glyph.rect.y + self.origin.y],
-            rect_size: [glyph.rect.w, glyph.rect.h],
-            uv_pos: [glyph.uv.x, glyph.uv.y],
-            uv_size: [glyph.uv.w, glyph.uv.h],
-            color: [self.color.r, self.color.g, self.color.b, self.color.a],
-            turn: turn_of(glyph.turn),
-            grow: glyph.grow,
-        }
+        glyph_instance(glyph, self.origin, self.color)
     }
 
     /// Each glyph's GPU instance, in order.

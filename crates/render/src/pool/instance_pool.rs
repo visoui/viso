@@ -201,6 +201,75 @@ impl<T: Copy + 'static> InstancePool<T> {
         writes
     }
 
+    /// Upload the slots `kept` noted as changed since it was last synced,
+    /// the array being what the device buffer holds once it has: the pool
+    /// keeps no shadow of it. Coalesces and counts like [`sync`](Self::sync);
+    /// returns the number of `write_buffer` calls.
+    pub(crate) fn sync_kept<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        kept: &mut super::lowered::Kept<T>,
+    ) -> usize {
+        let len = kept.len;
+        if self.quiet_for(len) {
+            // The buffer it trades for holds nothing yet.
+            self.shrink(backend);
+            kept.synced = 0;
+        }
+        // What lies past the array is not drawn: it goes, and comes back as
+        // written anew.
+        kept.slots.truncate(len);
+        kept.synced = kept.synced.min(len);
+        let changed = core::mem::take(&mut kept.changed);
+        let whole = core::mem::take(&mut kept.all);
+        self.churned = false;
+        let mut writes = 0;
+        let mut uploaded_slots = 0;
+        if len > 0 && len > self.capacity {
+            self.grow(backend, len);
+            kept.synced = 0;
+        }
+        if len == 0 {
+        } else if whole || kept.synced == 0 {
+            self.upload_run(backend, 0, &kept.slots[..len]);
+            writes = 1;
+            uploaded_slots = len;
+        } else {
+            let mut changed = changed;
+            // Writes back over the array come after the ones in order.
+            if changed.windows(2).any(|w| w[1].0 < w[0].0) {
+                changed.sort_unstable();
+            }
+            let mut runs = Runs::default();
+            for &(start, end) in &changed {
+                let end = end.min(len);
+                if start >= end {
+                    continue;
+                }
+                if let Some(Range { start, len: n }) = runs.push_run(start, end - start) {
+                    self.upload_run(backend, start, &kept.slots[start..start + n]);
+                    writes += 1;
+                    uploaded_slots += n;
+                }
+            }
+            if let Some(Range { start, len: n }) = runs.finish() {
+                self.upload_run(backend, start, &kept.slots[start..start + n]);
+                writes += 1;
+                uploaded_slots += n;
+            }
+            kept.changed = changed;
+        }
+        kept.changed.clear();
+        kept.synced = len;
+        self.last_upload_bytes = uploaded_slots * Self::STRIDE;
+        #[cfg(test)]
+        {
+            self.shadow.clear();
+            self.shadow.extend_from_slice(&kept.slots[..len]);
+        }
+        writes
+    }
+
     /// Upload the slots of `instances` that differ from the shadow, leaving
     /// the shadow as it was.
     fn upload_changes<B: GpuBackend>(&mut self, backend: &mut B, instances: &[T]) -> usize {

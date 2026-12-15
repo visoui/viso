@@ -14,11 +14,13 @@
 //! back only the changed runs — so an unchanged frame performs zero uploads and
 //! a one-slot change performs one minimal upload.
 //!
-//! Where the backend maps its buffers ([`mapped_buffer`]), a leaf family's
-//! [`FamilyPool`] skips the shadow and the upload: the renderer lowers into a
-//! [`LoweredArray`] that lies in a buffer of a small ring no frame in flight
-//! reads, and the slots a frame did not rewrite are brought over from the
-//! buffer shown before it.
+//! A leaf family's [`FamilyPool`] keeps no shadow. Where the backend maps its
+//! buffers ([`mapped_buffer`]) it skips the upload too: the renderer lowers
+//! into a [`LoweredArray`] that lies in a buffer of a small ring no frame in
+//! flight reads, and the slots a frame did not rewrite are brought over from
+//! the buffer shown before it. Elsewhere the array is itself what the device
+//! buffer holds: a frame lowers over it, noting the slots whose bytes it
+//! changes, and those go up.
 //!
 //! [`write_buffer`]: viso_gpu::GpuBackend::write_buffer
 //! [`mapped_buffer`]: viso_gpu::GpuBackend::mapped_buffer

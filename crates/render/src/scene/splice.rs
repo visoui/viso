@@ -11,14 +11,12 @@
 
 use std::ops::Range;
 
-use viso_gpu::TextureId;
-
 use super::bounds::Bounds;
 use super::ids::{GeometryId, ImageId, MeshId, PathId};
 use super::ingest::Instance;
 use super::store::{self, StoreRef};
 use super::{EmitContext, PaintEntry, Scene};
-use crate::primitive::{GlyphInstance, GlyphLane, LineMesh, Mesh, Path};
+use crate::primitive::{LineMesh, Mesh, Path};
 
 /// The kinds of leaf, each the store it is slotted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,12 +88,8 @@ impl Leaf {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Draw {
     Instance(Instance),
-    /// A run of `count` glyphs, the next ones in the splice's glyph buffer.
-    Glyphs {
-        count: u32,
-        atlas: TextureId,
-        lane: GlyphLane,
-    },
+    /// The next run of the splice's glyph runs.
+    Glyphs,
     /// The next mesh of the splice's meshes.
     Mesh,
     /// The next line mesh of the splice's line meshes.
@@ -114,7 +108,7 @@ impl Draw {
             Draw::Instance(Instance::AnalyticLine(_)) => Leaf::AnalyticLine,
             Draw::Instance(Instance::AnalyticShadow(_)) => Leaf::AnalyticShadow,
             Draw::Instance(Instance::Image(..)) => Leaf::Image,
-            Draw::Glyphs { .. } => Leaf::GlyphRun,
+            Draw::Glyphs => Leaf::GlyphRun,
             Draw::Mesh => Leaf::Mesh,
             Draw::Lines => Leaf::Lines,
             Draw::Path => Leaf::Path,
@@ -134,7 +128,7 @@ pub(crate) struct Inserted {
 
 impl Scene {
     /// Replace the leaf entries `range` of the paint order with `new`, whose
-    /// glyph runs' glyphs are `glyphs` back to back and whose meshes, line
+    /// glyph runs are `runs` in order and whose meshes, line
     /// meshes and paths are `meshes`, `lines` and `paths` in order, each path
     /// tessellated at `device_scale`'s quality, and move the stream index of
     /// every entry after them by `shift`. Returns where the mesh, the line
@@ -143,7 +137,7 @@ impl Scene {
         &mut self,
         range: Range<usize>,
         new: &[Inserted],
-        glyphs: &[GlyphInstance],
+        runs: &[store::GlyphRunEntry],
         (meshes, lines, paths): (&[Mesh], &[LineMesh], &[&Path]),
         device_scale: f32,
         shift: i64,
@@ -202,7 +196,7 @@ impl Scene {
             }
         }
 
-        self.splice_stores(&at, &removed, &added, new, glyphs);
+        self.splice_stores(&at, &removed, &added, new, runs);
         let k = |leaf: Leaf| leaf as usize;
         let slots = [Leaf::Mesh, Leaf::Lines, Leaf::Path].map(|leaf| Slots {
             at: at[k(leaf)] as usize,
@@ -288,8 +282,9 @@ impl Scene {
         moved(&mut stats.analytic_capsule_instances, Leaf::AnalyticCapsule);
         moved(&mut stats.analytic_line_instances, Leaf::AnalyticLine);
         moved(&mut stats.analytic_shadow_instances, Leaf::AnalyticShadow);
-        stats.glyph_instances = (i64::from(stats.glyph_instances) + glyphs.len() as i64
-            - i64::from(gone_glyphs)) as u32;
+        let glyphs: u32 = runs.iter().map(|r| r.count).sum();
+        stats.glyph_instances =
+            (i64::from(stats.glyph_instances) + i64::from(glyphs) - i64::from(gone_glyphs)) as u32;
         stats.visible_primitives =
             (i64::from(stats.visible_primitives) + added_n as i64 - removed_n as i64) as u32;
         stats.dirty_primitives += added_n as u32;
@@ -304,7 +299,7 @@ impl Scene {
         removed: &[u32; LEAVES],
         added: &[u32; LEAVES],
         new: &[Inserted],
-        glyphs: &[GlyphInstance],
+        runs: &[store::GlyphRunEntry],
     ) {
         macro_rules! splice {
             ($leaf:ident, $store:ident) => {{
@@ -334,12 +329,8 @@ impl Scene {
         }
         let k = Leaf::GlyphRun as usize;
         if removed[k] > 0 || added[k] > 0 {
-            let new = new.iter().filter_map(|n| match n.draw {
-                Draw::Glyphs { count, atlas, lane } => Some((count, atlas, lane)),
-                _ => None,
-            });
             self.glyph_runs
-                .splice(at[k] as usize, removed[k] as usize, new, glyphs);
+                .splice(at[k] as usize, removed[k] as usize, runs.iter().cloned());
         }
     }
 }
