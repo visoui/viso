@@ -241,8 +241,12 @@ mod dir {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
+    use std::time::Duration;
 
     use super::PersistStore;
+
+    /// How long a flush waits for the writer to make what is queued durable.
+    const FLUSH_WAIT: Duration = Duration::from_secs(2);
 
     enum Job {
         Write(String, Vec<u8>),
@@ -361,8 +365,24 @@ mod dir {
 
         fn flush(&mut self) -> Result<(), String> {
             let (ack, done) = mpsc::channel();
-            if !self.send(Job::Flush(ack)) || done.recv().is_err() {
+            if !self.send(Job::Flush(ack)) {
                 return Err("the writer thread stopped".to_owned());
+            }
+            // Bounded: a flush runs on the loop thread as the app goes to the
+            // background or a window closes, and a slow or stalled disk (a
+            // network home, a sleeping drive) must not freeze it. What is not
+            // durable by then still lands, from the writer.
+            match done.recv_timeout(FLUSH_WAIT) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(format!(
+                        "the writes were not durable within {} s; they finish in the background",
+                        FLUSH_WAIT.as_secs()
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err("the writer thread stopped".to_owned());
+                }
             }
             let mut errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
             match errors.drain(..).next() {
