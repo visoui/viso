@@ -460,13 +460,16 @@ pub(crate) fn png_cicp(bytes: &[u8]) -> Option<(u8, u8)> {
         let len = u32::from_be_bytes(head[..4].try_into().ok()?) as usize;
         let kind = &head[4..8];
         if kind == b"cICP" {
-            let data = bytes.get(at + 8..at + 8 + len)?;
+            let data = bytes.get(at + 8..)?.get(..len)?;
             return (len >= 2).then(|| (data[0], data[1]));
         }
         if kind == b"IDAT" || kind == b"IEND" {
             return None;
         }
-        at = at.checked_add(12 + len)?;
+        at = len
+            .checked_add(12)
+            .and_then(|n| at.checked_add(n))
+            .filter(|&n| n <= bytes.len())?;
     }
     None
 }

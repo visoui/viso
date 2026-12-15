@@ -133,7 +133,11 @@ fn frames_fit(bytes: &[u8], width: usize, height: usize) -> Result<(), AssetErro
             b"IEND" => break,
             _ => {}
         }
-        let Some(next) = at.checked_add(12 + len) else {
+        let Some(next) = len
+            .checked_add(12)
+            .and_then(|n| at.checked_add(n))
+            .filter(|&n| n <= bytes.len())
+        else {
             break;
         };
         at = next;
@@ -155,7 +159,12 @@ fn actl(bytes: &[u8]) -> Option<(u32, u32)> {
                 return Some((frames, plays));
             }
             b"IDAT" | b"IEND" => return None,
-            _ => at = at.checked_add(12 + len)?,
+            _ => {
+                at = len
+                    .checked_add(12)
+                    .and_then(|n| at.checked_add(n))
+                    .filter(|&n| n <= bytes.len())?
+            }
         }
     }
     None
@@ -265,4 +274,20 @@ fn rgba(pixels: &[u8], channels: usize, out: &mut Vec<u8>) -> Result<(), AssetEr
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chunk_claiming_more_bytes_than_there_are_ends_the_walk() {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&u32::MAX.to_be_bytes());
+        bytes.extend_from_slice(b"tEXt");
+        bytes.extend_from_slice(&[0; 16]);
+        assert_eq!(actl(&bytes), None);
+        assert!(frames_fit(&bytes, 1, 1).is_ok());
+        assert_eq!(crate::decode::profile::png_cicp(&bytes), None);
+    }
 }
