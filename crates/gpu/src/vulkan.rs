@@ -497,7 +497,11 @@ pub struct VulkanBackend {
     /// Framebuffers replaced while a submitted frame may still use them, with
     /// the epoch they were replaced in.
     dead_framebuffers: Vec<(Epoch, vk::Framebuffer)>,
+    /// The pools bind groups' sets come from, and how many sets each holds
+    /// live: a set freed goes back to its pool, which the next allocation
+    /// fills again before a new pool opens.
     descriptor_pools: Vec<vk::DescriptorPool>,
+    descriptor_live: Vec<u32>,
     slots: [FrameSlot; FRAMES_IN_FLIGHT],
     /// The slot being recorded or next to record.
     slot: usize,
@@ -1164,6 +1168,7 @@ impl VulkanBackend {
             render_passes: Vec::new(),
             dead_framebuffers: Vec::new(),
             descriptor_pools: Vec::new(),
+            descriptor_live: Vec::new(),
             slots,
             slot: 0,
             recording: None,
@@ -2670,7 +2675,12 @@ impl VulkanBackend {
                     }
                     ResourceKind::BindGroup => {
                         if let Some(g) = self.bind_groups.remove(entry.id) {
-                            let _ = self.device.free_descriptor_sets(g.pool, &[g.set]);
+                            if self.device.free_descriptor_sets(g.pool, &[g.set]).is_ok()
+                                && let Some(at) =
+                                    self.descriptor_pools.iter().position(|&p| p == g.pool)
+                            {
+                                self.descriptor_live[at] -= 1;
+                            }
                         }
                     }
                 }
@@ -2783,16 +2793,28 @@ impl VulkanBackend {
         }
     }
 
-    /// Allocate one descriptor set, opening a new pool when the last is full.
+    /// One descriptor set from `pool`, or `None` when it has no room.
+    fn allocate_set_in(&self, pool: vk::DescriptorPool) -> Option<vk::DescriptorSet> {
+        let layouts = [self.set_layout];
+        let info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(pool)
+            .set_layouts(&layouts);
+        // SAFETY: `pool` and `set_layout` are live objects of this device.
+        let sets = unsafe { self.device.allocate_descriptor_sets(&info) }.ok()?;
+        Some(sets[0])
+    }
+
+    /// Allocate one descriptor set from a pool with room, newest first,
+    /// opening a new pool only when none has.
     fn allocate_set(&mut self) -> (vk::DescriptorSet, vk::DescriptorPool) {
-        if let Some(&pool) = self.descriptor_pools.last() {
-            let layouts = [self.set_layout];
-            let info = vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(pool)
-                .set_layouts(&layouts);
-            // SAFETY: `pool` and `set_layout` are live objects of this device.
-            if let Ok(sets) = unsafe { self.device.allocate_descriptor_sets(&info) } {
-                return (sets[0], pool);
+        for at in (0..self.descriptor_pools.len()).rev() {
+            if self.descriptor_live[at] >= SETS_PER_POOL {
+                continue;
+            }
+            let pool = self.descriptor_pools[at];
+            if let Some(set) = self.allocate_set_in(pool) {
+                self.descriptor_live[at] += 1;
+                return (set, pool);
             }
         }
         // Every set of the shared layout holds each of its slots.
@@ -2818,8 +2840,12 @@ impl VulkanBackend {
         // shared layout.
         let pool = unsafe { self.device.create_descriptor_pool(&info, None) }
             .expect("failed to create a Vulkan descriptor pool");
+        let set = self
+            .allocate_set_in(pool)
+            .expect("a fresh Vulkan descriptor pool holds a set");
         self.descriptor_pools.push(pool);
-        self.allocate_set()
+        self.descriptor_live.push(1);
+        (set, pool)
     }
 
     /// The descriptor sets of a program draw, written from its bind group and
@@ -4882,6 +4908,7 @@ impl Drop for VulkanBackend {
             for pool in self.descriptor_pools.drain(..) {
                 self.device.destroy_descriptor_pool(pool, None);
             }
+            self.descriptor_live.clear();
             if let Some(disk) = &mut self.disk_cache {
                 disk.save(&self.device, self.pipeline_cache);
             }
