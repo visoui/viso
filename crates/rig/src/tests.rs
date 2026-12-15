@@ -20,6 +20,24 @@ fn cubic_spline_keys_pass_through_their_values() {
     assert!(sample(&channel, 3, 0.5)[0] < 1.5);
 }
 
+#[test]
+fn a_time_or_key_that_is_no_number_samples_without_a_panic() {
+    let channel = |times: Vec<f32>| Channel {
+        node: 0,
+        path: ChannelPath::Weights,
+        interpolation: Interpolation::Linear,
+        times,
+        values: vec![1.0, 2.0, 3.0],
+    };
+    let keys = channel(vec![0.0, 1.0, 2.0]);
+    assert!(sample(&keys, 1, f32::NAN)[0].is_finite());
+    let mut out = [0.0];
+    sample_weights(&keys, f32::NAN, 1.0, &mut out);
+    let broken = channel(vec![f32::NAN, 1.0, 2.0]);
+    sample(&broken, 1, 0.5);
+    sample_weights(&broken, 0.5, 1.0, &mut out);
+}
+
 /// A chain of three nodes, each a unit along `+y` from its parent.
 fn chain() -> ModelRig {
     let node = |name: &str, parent: Option<u32>, children: Vec<u32>| ModelNode {

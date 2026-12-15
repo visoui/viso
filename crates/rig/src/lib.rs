@@ -547,12 +547,18 @@ fn sample_weights(channel: &Channel, time: f32, weight: f32, out: &mut [f32]) {
     let value_part = usize::from(cubic);
     let last = times.len() - 1;
     let mut put = |i: usize, v: f32| out[i] += (v - out[i]) * weight;
-    if time <= times[0] || last == 0 || time >= times[last] {
-        let k = if time <= times[0] { 0 } else { last };
+    // A time that is no number samples the first key.
+    if !(time > times[0]) || last == 0 || time >= times[last] {
+        let k = if time > times[0] { last } else { 0 };
         (0..lanes).for_each(|i| put(i, at(k, value_part, i)));
         return;
     }
-    let k = times.partition_point(|&t| t <= time) - 1;
+    // A time or key that is no number finds no key after it: the first
+    // span stands in.
+    let k = times
+        .partition_point(|&t| t <= time)
+        .saturating_sub(1)
+        .min(last - 1);
     let (t0, t1) = (times[k], times[k + 1]);
     let dt = t1 - t0;
     let s = if dt > 0.0 { (time - t0) / dt } else { 0.0 };
@@ -592,14 +598,19 @@ fn sample(channel: &Channel, lanes: usize, time: f32) -> [f32; 4] {
     if times.is_empty() {
         return [0.0, 0.0, 0.0, 1.0];
     }
-    if time <= times[0] || last == 0 {
+    // A time that is no number samples the first key.
+    if !(time > times[0]) || last == 0 {
         return at(0, value_part);
     }
     if time >= times[last] {
         return at(last, value_part);
     }
-    // The key at or before `time`.
-    let k = times.partition_point(|&t| t <= time) - 1;
+    // The key at or before `time`; a time or key that is no number finds
+    // no key after it, and the first span stands in.
+    let k = times
+        .partition_point(|&t| t <= time)
+        .saturating_sub(1)
+        .min(last - 1);
     let (t0, t1) = (times[k], times[k + 1]);
     let dt = t1 - t0;
     let s = if dt > 0.0 { (time - t0) / dt } else { 0.0 };
