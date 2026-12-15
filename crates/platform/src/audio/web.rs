@@ -32,6 +32,11 @@ const STOPPED: u32 = 2;
 /// Set once the output is gone: the processor lets the device go.
 const CLOSED: u32 = 4;
 
+/// How long (ms) the page waits out a rendering block. A block takes a few
+/// milliseconds; one still rendering past this does not end (its worklet
+/// trapped, or the browser froze it), and the page stops waiting for it.
+const BLOCK_WAIT_MS: f64 = 100.0;
+
 /// What [`__viso_audio`] answers when the block is silent.
 const SILENT: u32 = 0;
 /// What [`__viso_audio`] answers once it let the device go.
@@ -109,8 +114,17 @@ impl Output {
         render: AudioRender,
         _format: AudioFormat,
     ) -> Result<(), AudioError> {
-        self.stop();
-        // SAFETY: stopped, so the processor does not touch it.
+        match self.halt() {
+            None => {
+                return Err(AudioError::Device(
+                    "the audio worklet does not finish its block".to_owned(),
+                ));
+            }
+            Some(true) => self.audio.stop(),
+            Some(false) => {}
+        }
+        // SAFETY: stopped with no block rendering, so the processor does not
+        // touch it.
         unsafe { *self.device.render.get() = Some(render) };
         self.device.state.fetch_and(!STOPPED, Ordering::Release);
         self.audio.start();
@@ -118,27 +132,36 @@ impl Output {
     }
 
     pub(super) fn stop(&mut self) {
-        if self.halt() {
+        if self.halt() != Some(false) {
             self.audio.stop();
         }
     }
 
     /// Sets [`STOPPED`] and waits out a rendering block, then drops the
-    /// render; whether it was rendering.
-    fn halt(&self) -> bool {
+    /// render; whether it was rendering, or `None` when the block did not
+    /// end within [`BLOCK_WAIT_MS`]: the render stays where the block may
+    /// still reach it, and later blocks are silent.
+    fn halt(&self) -> Option<bool> {
         let was = self.device.state.fetch_or(STOPPED, Ordering::AcqRel);
         // At most one block: the page may not wait, so it spins.
+        let mut since = None;
         while self.device.state.load(Ordering::Acquire) & BUSY != 0 {
+            let now = js_sys::Date::now();
+            if now - *since.get_or_insert(now) > BLOCK_WAIT_MS {
+                return None;
+            }
             std::hint::spin_loop();
         }
         // SAFETY: stopped with no block rendering, so the processor no longer
         // touches it.
         drop(unsafe { (*self.device.render.get()).take() });
-        was & STOPPED == 0
+        Some(was & STOPPED == 0)
     }
 }
 
 impl Drop for Output {
+    /// A block that did not end keeps the render: the processor drops it
+    /// with the device should it ever run again.
     fn drop(&mut self) {
         self.halt();
         self.device.state.fetch_or(CLOSED, Ordering::Release);
