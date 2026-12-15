@@ -1320,7 +1320,7 @@ fn mount_behavior(
                     host,
                     node,
                     &routes,
-                    control_of(package, index as u32),
+                    control_of(package, index as u32).map(std::sync::Arc::new),
                     &Scope::EMPTY,
                 );
             }

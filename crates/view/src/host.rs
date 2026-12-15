@@ -508,16 +508,33 @@ impl ViewHost {
         native: Option<&'static NativeCode>,
         inputs: Vec<(usize, Value)>,
     ) -> Result<ViewHost, HostError> {
-        let kinds = crate::kinds::ALL;
+        let vm = ViewHost::linked_vm(&module, &natives, capabilities, native)?;
         ViewHost::assemble(
             module,
             component,
             natives,
-            capabilities,
+            vm,
             native,
             inputs,
-            kinds,
+            crate::kinds::ALL,
         )
+    }
+
+    /// An interpreter of `module` linked against `natives` granted
+    /// `capabilities`, running `native` in place of the interpreter when
+    /// given.
+    fn linked_vm(
+        module: &Rc<Module>,
+        natives: &Natives,
+        capabilities: &[&str],
+        native: Option<&'static NativeCode>,
+    ) -> Result<Vm, HostError> {
+        let mut vm = Vm::new(Rc::clone(module), Budget::default());
+        vm.link(natives, capabilities).map_err(HostError::Link)?;
+        if let Some(native) = native {
+            vm.install_native(native).map_err(HostError::Native)?;
+        }
+        Ok(vm)
     }
 
     /// A host for component `component` of `module`, the view this host runs
@@ -564,12 +581,13 @@ impl ViewHost {
         Ok(next)
     }
 
-    /// [`linked_with`](Self::linked_with) for nodes of just `kinds`.
+    /// [`linked_with`](Self::linked_with) on `vm`, an interpreter of
+    /// `module` linked against `natives`, for nodes of just `kinds`.
     fn assemble(
         module: Rc<Module>,
         component: &str,
         natives: Arc<Natives>,
-        capabilities: &[&str],
+        mut vm: Vm,
         native: Option<&'static NativeCode>,
         inputs: Vec<(usize, Value)>,
         kinds: &'static [&'static Kind],
@@ -580,11 +598,6 @@ impl ViewHost {
         let layout = module.layout(index);
         let handlers = layout.handlers.clone();
         let states = layout.states.len();
-        let mut vm = Vm::new(Rc::clone(&module), Budget::default());
-        vm.link(&natives, capabilities).map_err(HostError::Link)?;
-        if let Some(native) = native {
-            vm.install_native(native).map_err(HostError::Native)?;
-        }
         if let Some(clipboard) = crate::clipboard::service() {
             vm.services_mut().insert(clipboard);
         }
@@ -2117,21 +2130,37 @@ pub fn __embedded(
     links: __Links<'_>,
     inputs: Vec<(&'static str, MountedInput)>,
 ) -> Rc<RefCell<ViewHost>> {
+    /// What every mount of one embedded module shares: the module, and once
+    /// one mounted, its natives and an interpreter linked against them that
+    /// each later mount starts from a twin of.
+    struct Embedded {
+        key: usize,
+        module: Rc<Module>,
+        linked: Option<(Arc<Natives>, Vm)>,
+    }
     thread_local! {
-        static MODULES: RefCell<Vec<(usize, Rc<Module>)>> = const { RefCell::new(Vec::new()) };
+        static MODULES: RefCell<Vec<Embedded>> = const { RefCell::new(Vec::new()) };
     }
     let key = bytes.as_ptr().addr();
-    let module = MODULES.with(|modules| {
+    let (module, linked) = MODULES.with(|modules| {
         let mut modules = modules.borrow_mut();
-        if let Some((_, module)) = modules.iter().find(|(k, _)| *k == key) {
-            return Rc::clone(module);
+        if let Some(embedded) = modules.iter().find(|e| e.key == key) {
+            let linked = embedded
+                .linked
+                .as_ref()
+                .map(|(natives, vm)| (Arc::clone(natives), vm.twin()));
+            return (Rc::clone(&embedded.module), linked);
         }
         let module =
             Rc::new(Module::decode_static(bytes).unwrap_or_else(|error| {
                 panic!("an embedded behavior module does not load: {error}")
             }));
-        modules.push((key, Rc::clone(&module)));
-        module
+        modules.push(Embedded {
+            key,
+            module: Rc::clone(&module),
+            linked: None,
+        });
+        (module, None)
     });
     let grant: Vec<&str> = module.capabilities().iter().map(|c| &**c).collect();
     let layout = module
@@ -2146,25 +2175,38 @@ pub fn __embedded(
         .zip(&inputs)
         .filter_map(|(slot, (_, input))| Some(((*slot)?, input.value.clone())))
         .collect();
-    let host = embedded_natives(links.standard, links.libraries)
-        .map_err(HostError::Link)
-        .and_then(|natives| {
-            // A development build reloads into any kind.
-            let kinds = if cfg!(feature = "hot-reload") {
-                crate::kinds::ALL
-            } else {
-                links.kinds
-            };
-            ViewHost::assemble(
-                Rc::clone(&module),
-                component,
-                natives,
-                &grant,
-                native,
-                values,
-                kinds,
-            )
-        });
+    let linked = match linked {
+        Some(linked) => Ok(linked),
+        None => embedded_natives(links.standard, links.libraries)
+            .map_err(HostError::Link)
+            .and_then(|natives| {
+                let vm = ViewHost::linked_vm(&module, &natives, &grant, native)?;
+                let twin = vm.twin();
+                MODULES.with(|modules| {
+                    if let Some(embedded) = modules.borrow_mut().iter_mut().find(|e| e.key == key) {
+                        embedded.linked = Some((Arc::clone(&natives), twin));
+                    }
+                });
+                Ok((natives, vm))
+            }),
+    };
+    let host = linked.and_then(|(natives, vm)| {
+        // A development build reloads into any kind.
+        let kinds = if cfg!(feature = "hot-reload") {
+            crate::kinds::ALL
+        } else {
+            links.kinds
+        };
+        ViewHost::assemble(
+            Rc::clone(&module),
+            component,
+            natives,
+            vm,
+            native,
+            values,
+            kinds,
+        )
+    });
     match host {
         Ok(mut host) => {
             host.link_widgets(links.widgets);

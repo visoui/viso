@@ -9,6 +9,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::{Decode, DecodeError, Decoder, Encode, Encoder};
@@ -98,6 +99,20 @@ impl<T: Decode> Decode for Box<T> {
     #[inline]
     fn decode(dec: &mut Decoder<'_>) -> Result<Self, DecodeError> {
         T::decode(dec).map(Box::new)
+    }
+}
+
+impl<T: Encode> Encode for Arc<T> {
+    #[inline]
+    fn encode(&self, enc: &mut Encoder) {
+        (**self).encode(enc);
+    }
+}
+
+impl<T: Decode> Decode for Arc<T> {
+    #[inline]
+    fn decode(dec: &mut Decoder<'_>) -> Result<Self, DecodeError> {
+        T::decode(dec).map(Arc::new)
     }
 }
 

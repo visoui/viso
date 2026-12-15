@@ -130,6 +130,19 @@ pub fn mount_values(
     host: &Rc<RefCell<ViewHost>>,
     nodes: &[(NodeId, Control)],
 ) {
+    let nodes: Vec<(NodeId, Arc<Control>)> = nodes
+        .iter()
+        .map(|(node, control)| (*node, Arc::new(control.clone())))
+        .collect();
+    mount_shared_values(cx, host, &nodes);
+}
+
+/// [`mount_values`] of controls shared with the handlers of their nodes.
+pub(crate) fn mount_shared_values(
+    cx: &mut StructureCx<'_>,
+    host: &Rc<RefCell<ViewHost>>,
+    nodes: &[(NodeId, Arc<Control>)],
+) {
     let Ok(mut view) = host.try_borrow_mut() else {
         return;
     };
@@ -137,7 +150,7 @@ pub fn mount_values(
     let mut shown: Vec<Shown> = nodes
         .iter()
         .map(|(node, control)| {
-            let mut shown = Shown::new(*node, control.clone(), Scope::EMPTY, &view, cx);
+            let mut shown = Shown::new(*node, Arc::clone(control), Scope::EMPTY, &view, cx);
             if let Some(before) = prior
                 .iter()
                 .find(|before| before.node == *node && before.control.kind == control.kind)
@@ -164,7 +177,7 @@ pub fn mount_values(
         ) else {
             continue;
         };
-        let control = Control::new(before.control.kind);
+        let control = Arc::new(Control::new(before.control.kind));
         let mut reset = Shown::new(before.node, control, Scope::EMPTY, &view, cx);
         reset.shows = Some(shows.clone());
         reset.seeded = true;
@@ -212,15 +225,15 @@ pub fn __mount_values(
     nodes: &[Option<NodeId>],
     controls: &[Control],
 ) {
-    let nodes: Vec<(NodeId, Control)> = nodes
+    let nodes: Vec<(NodeId, Arc<Control>)> = nodes
         .iter()
         .zip(controls)
-        .filter_map(|(node, control)| Some(((*node)?, control.clone())))
+        .filter_map(|(node, control)| Some(((*node)?, Arc::new(control.clone()))))
         .collect();
     if let Ok(mut view) = host.try_borrow_mut() {
         view.set_root(root);
     }
-    cx.structure(|cx| mount_values(cx, host, &nodes));
+    cx.structure(|cx| mount_shared_values(cx, host, &nodes));
 }
 
 /// Appends the cells the entries `control` delivers read in `scope` to `out`.
@@ -635,7 +648,7 @@ const _: () = {
 /// A node showing a value of the view.
 pub(crate) struct Shown {
     node: NodeId,
-    control: Control,
+    control: Arc<Control>,
     /// The store's interaction cell, when its styles follow interaction
     /// states.
     interaction: Option<StateId>,
@@ -646,7 +659,7 @@ pub(crate) struct Shown {
     /// The value, lower bound, upper bound, fit, tint, look, `semantics.*`,
     /// presence, text style, field and caption values it
     /// shows, `None` before the first delivery.
-    shows: Option<[Value; SHOWN]>,
+    shows: Option<Shows>,
     /// Whether [`shows`](Self::shows) is what the node showed before a hot
     /// reload mounted it again: the next delivery skips the values equal to
     /// it and delivers the others as a first delivery.
@@ -675,7 +688,7 @@ impl Shown {
     /// Node `node`, showing the values of `control`'s entries in `scope`.
     pub(crate) fn new(
         node: NodeId,
-        control: Control,
+        control: Arc<Control>,
         scope: Scope,
         host: &ViewHost,
         cx: &mut StructureCx<'_>,
@@ -809,7 +822,8 @@ impl Shown {
         // draws the node through the new one even when its parameters hold.
         let paint_program = control.paint_shader.and_then(|at| host.shader(at)).cloned();
         let repainted = swapped(&paint_program, &self.paint_program);
-        let prior = self.shows.as_ref();
+        let prior = self.shows.as_ref().map(Shows::unpack);
+        let prior = prior.as_ref();
         let first = prior.is_none() || std::mem::take(&mut self.seeded);
         // Outside its inputs both are the default, unless the values came
         // from the node a reload replaced.
@@ -1342,13 +1356,13 @@ impl Shown {
                 .all(|at| !changed(at))
             && !repaint
         {
-            self.shows = Some(shows);
+            Shows::keep(&mut self.shows, &shows, self.given);
             return;
         }
         if let Some(state) = self.kind.state {
             state(&mut delivery);
         }
-        self.shows = Some(shows);
+        Shows::keep(&mut self.shows, &shows, self.given);
         self.program = program;
     }
 }
@@ -1367,6 +1381,47 @@ pub(crate) struct Delivery<'d, 'c> {
 
 /// The code a kind of control runs on a delivery.
 pub(crate) type Deliver = fn(&mut Delivery<'_, '_>);
+
+/// The values a node showed, each one besides the default at its place: a
+/// node shows a few of the [`SHOWN`] values, so it keeps those alone.
+#[derive(Clone)]
+pub(crate) struct Shows(Box<[(u8, Value)]>);
+
+impl Shows {
+    /// Every value, the default where none is kept.
+    fn unpack(&self) -> [Value; SHOWN] {
+        let mut out: [Value; SHOWN] = std::array::from_fn(|_| Value::default());
+        for (at, value) in &self.0 {
+            out[*at as usize] = value.clone();
+        }
+        out
+    }
+
+    /// Keeps `values` in `shows`: those `given` marks, a bit each, and any
+    /// other besides the default. A node's given values stay the same, so a
+    /// delivery after the first writes them where they are.
+    fn keep(shows: &mut Option<Shows>, values: &[Value; SHOWN], given: u128) {
+        let set = || {
+            values
+                .iter()
+                .enumerate()
+                .filter(move |&(at, value)| given & 1 << at != 0 || !matches!(value, Value::Nil))
+        };
+        let count = set().count();
+        match shows {
+            Some(Shows(kept)) if kept.len() == count => {
+                for (slot, (at, value)) in kept.iter_mut().zip(set()) {
+                    *slot = (at as u8, value.clone());
+                }
+            }
+            _ => {
+                *shows = Some(Shows(
+                    set().map(|(at, value)| (at as u8, value.clone())).collect(),
+                ));
+            }
+        }
+    }
+}
 
 /// The values a node shows, as one delivery sees them.
 #[derive(Clone, Copy)]

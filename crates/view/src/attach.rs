@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use viso_behavior::Value;
 use viso_ui::{
@@ -27,10 +28,11 @@ pub fn attach(
     control: Option<Control>,
     scope: &Scope,
 ) -> Handle {
+    let control = control.map(Arc::new);
     hear_opens(cx, host, node.id(), routes, scope);
-    let routes = &sink(host, node.id(), routes, control.as_ref(), scope);
-    let control_kind = control.as_ref().map(|c| c.kind);
-    let (keys, pointers) = split(routes, control.as_ref());
+    let routes = &sink(host, node.id(), routes, control.as_deref(), scope);
+    let control_kind = control.as_deref().map(|c| c.kind);
+    let (keys, pointers) = split(routes, control.as_deref());
     let wait = tap_wait(routes);
     if let Some(pointers) = pointers {
         let handler = handler(host, pointers, control.clone(), wait.clone(), scope);
@@ -49,7 +51,7 @@ pub fn attach(
                         | EventRoute::Reordered
                         | EventRoute::Tap
                 )
-        }) || control.as_ref().is_some_and(|c| c.responds());
+        }) || control.as_deref().is_some_and(|c| c.responds());
         cx.on_key(node, handler(host, keys, control, wait, scope));
         if focus {
             cx.focusable(node, true);
@@ -92,24 +94,24 @@ pub fn attach_node(
     host: &Rc<RefCell<ViewHost>>,
     id: NodeId,
     routes: &[Route],
-    control: Option<Control>,
+    control: Option<Arc<Control>>,
     scope: &Scope,
 ) {
     store.clear_event_handlers(id);
-    let routes = &sink(host, id, routes, control.as_ref(), scope);
+    let routes = &sink(host, id, routes, control.as_deref(), scope);
     match notices(host, routes, scope) {
         Some((kinds, watcher)) => store.watch(id, kinds, watcher),
         None => store.unwatch(id),
     }
-    let control_kind = control.as_ref().map(|c| c.kind);
-    let (keys, pointers) = split(routes, control.as_ref());
+    let control_kind = control.as_deref().map(|c| c.kind);
+    let (keys, pointers) = split(routes, control.as_deref());
     let wait = tap_wait(routes);
     if let Some(pointers) = pointers {
         let handler = handler(host, pointers, control.clone(), wait.clone(), scope);
         store.set_pointer_handler(id, Box::new(handler));
     }
     if let Some(keys) = keys {
-        let focus = takes_focus(&keys, control.as_ref());
+        let focus = takes_focus(&keys, control.as_deref());
         let handler = handler(host, keys, control, wait, scope);
         store.set_key_handler(id, Box::new(handler));
         if focus {
@@ -352,7 +354,7 @@ fn split(routes: &[Route], control: Option<&Control>) -> (Option<Vec<Route>>, Op
 fn handler(
     host: &Rc<RefCell<ViewHost>>,
     routes: Vec<Route>,
-    control: Option<Control>,
+    control: Option<Arc<Control>>,
     wait: Option<TapWait>,
     scope: &Scope,
 ) -> impl FnMut(&mut EventCx<'_>) + 'static {

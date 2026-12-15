@@ -3,6 +3,7 @@
 //! and the item template a `VirtualList` mounts a window of.
 
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -225,7 +226,7 @@ pub enum ItemTemplate {
         /// Its handler routes.
         routes: Vec<Route>,
         /// Its built-in response, for a native control node.
-        control: Option<Box<Control>>,
+        control: Option<Arc<Control>>,
         /// The key its component's actions and handlers reach it by as a
         /// `NodeRef`, `None` when they reach it by none.
         node_ref: Option<u32>,
@@ -541,7 +542,7 @@ impl Decode for ViewRegions {
                                 routes.push(Route::decode(dec)?);
                             }
                             let control = if dec.read_bool()? {
-                                Some(Box::new(Control::decode(dec)?))
+                                Some(Arc::new(Control::decode(dec)?))
                             } else {
                                 None
                             };
@@ -802,7 +803,7 @@ mod tests {
                             node: Box::new(node(AotNodeKind::Leaf, 0)),
                             edges: vec![],
                             routes: vec![],
-                            control: Some(Box::new(Control::new(crate::view::ControlKind::Check))),
+                            control: Some(Arc::new(Control::new(crate::view::ControlKind::Check))),
                             node_ref: None,
                         }],
                     }],

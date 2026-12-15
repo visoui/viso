@@ -889,7 +889,9 @@ impl Application for ManyRowsApp {
 #[test]
 #[ignore = "a probe: run in release with --nocapture"]
 fn dsl_for_rows_with_their_own_state() {
+    let before = live();
     let mut app = drive_scripted::<ManyRowsApp>(vec![redraw(), redraw()], STEP);
+    let held = live() - before;
     let (tap, tap_a) = timed_allocs(&mut app, 10, || click(10.0, 10.0));
     let (own, own_a) = timed_allocs(&mut app, 10, || click(10.0, 22.0));
     let (hover, hover_a) = timed_allocs(&mut app, 20, || {
@@ -909,9 +911,45 @@ fn dsl_for_rows_with_their_own_state() {
         ]
     });
     println!(
-        "a for of 2000 instances with their own state: unrelated write {tap:.3} ms / \
+        "a for of 2000 instances with their own state: held {:.0} KiB each; unrelated write {tap:.3} ms / \
          {tap_a:.0} allocs; a row's own state {own:.3} ms / {own_a:.0}; \
          hover from row to row {hover:.3} ms / {hover_a:.0}, beside the rows {outside:.3} ms / \
-         {outside_a:.0}"
+         {outside_a:.0}",
+        held as f64 / 1024.0 / 2000.0
+    );
+}
+
+#[test]
+#[ignore = "a probe: run in release with --nocapture"]
+fn view_instances_at_scale() {
+    use viso::ui::{BindingTable, SemanticProjector, StateStore, TextEdits, VirtualLists};
+    let mut store = viso::ui::NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let mut roots = Vec::new();
+    let build = viso::view!("fixtures/counter.vs");
+    let mut cx = BuildCx::with_reactive(
+        &mut store,
+        &mut states,
+        &mut bindings,
+        &mut lists,
+        &mut text_edits,
+        &mut projectors,
+    );
+    roots.push(build(&mut cx).root);
+    let before = live();
+    let a = allocs();
+    let t = Instant::now();
+    for _ in 0..1000 {
+        roots.push(build(&mut cx).root);
+    }
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "1000 view! instances: {ms:.2} ms, {:.0} allocs and {:.1} KiB held each",
+        (allocs() - a) as f64 / 1000.0,
+        (live() - before) as f64 / 1024.0 / 1000.0
     );
 }

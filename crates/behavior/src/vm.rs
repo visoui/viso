@@ -593,6 +593,8 @@ pub struct Vm {
     animations: Vec<u64>,
     detail: String,
     graph: Rc<ReadGraph>,
+    /// Whether `graph` was made with `@const` natives linked.
+    constant_graph: bool,
     /// Another VM's read graph found equal to `graph`: an instance it made
     /// caches here too.
     equal_graph: Option<Rc<ReadGraph>>,
@@ -632,9 +634,16 @@ type Step<T> = Result<T, FaultKind>;
 impl Vm {
     /// An interpreter for `module` with `budget` per invocation.
     pub fn new(module: Rc<Module>, budget: Budget) -> Vm {
+        let graph = Rc::new(ReadGraph::new(&module, |_| false));
+        Vm::with_graph(module, budget, graph)
+    }
+
+    /// An interpreter for `module` reading through `graph`, linked to nothing.
+    fn with_graph(module: Rc<Module>, budget: Budget, graph: Rc<ReadGraph>) -> Vm {
         Vm {
             linked: vec![None; module.natives().len()].into(),
-            graph: Rc::new(ReadGraph::new(&module, |_| false)),
+            graph,
+            constant_graph: false,
             equal_graph: None,
             unequal_graph: None,
             memo: false,
@@ -730,6 +739,22 @@ impl Vm {
         vm.kernels = self.kernels;
         vm.deferring = self.deferring;
         Ok(vm)
+    }
+
+    /// Another interpreter of this one's module, sharing it and its read
+    /// graph: linked, granted, budgeted and compiled as this one, with no
+    /// services and none of its values. A second view of one module starts
+    /// from it instead of resolving its natives and building its graph again.
+    pub fn twin(&self) -> Vm {
+        let mut vm = Vm::with_graph(Rc::clone(&self.module), self.budget, Rc::clone(&self.graph));
+        vm.constant_graph = self.constant_graph;
+        vm.linked = self.linked.clone();
+        vm.granted = self.granted.clone();
+        vm.native = self.native.clone();
+        vm.resumable = self.resumable.clone();
+        vm.kernels = self.kernels;
+        vm.deferring = self.deferring;
+        vm
     }
 
     /// Whether chunk `chunk` runs as installed compiled code.
@@ -832,12 +857,19 @@ impl Vm {
         self.linked = linked;
         self.granted = capabilities.iter().map(|&c| c.into()).collect();
         // The `@const` natives are known now: constants calling them cache.
+        // With none linked, the graph is the one made without them.
+        let constant = |l: &Linked| l.function.constant && l.denied.is_none();
+        let constants = self.linked.iter().flatten().any(constant);
+        if !constants && !self.constant_graph {
+            return Ok(());
+        }
+        self.constant_graph = constants;
         let graph = ReadGraph::new(&self.module, |i| {
             self.linked
                 .get(i as usize)
                 .copied()
                 .flatten()
-                .is_some_and(|l| l.function.constant && l.denied.is_none())
+                .is_some_and(|l| constant(&l))
         });
         if graph != *self.graph {
             self.graph = Rc::new(graph);

@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use viso_behavior::aot::NativeCode;
 use viso_behavior::native::NativeLibrary;
@@ -29,7 +30,7 @@ use crate::host::{HostError, ViewHost, package_natives};
 use crate::regions::mount_regions;
 use crate::scope::Scope;
 use crate::shaders::load_kept;
-use crate::values::mount_values;
+use crate::values::mount_shared_values;
 
 pub use viso_schema::view::package::{
     ViewAsset, ViewControl, ViewEnv, ViewHandler, ViewPackage, ViewPackageView, ViewShader,
@@ -272,7 +273,7 @@ fn mount<'a>(
     }
     crate::__mount_persisted(&host, store, states);
     let mut routes: Vec<Route> = Vec::new();
-    let mut shown: Vec<(NodeId, Control)> = Vec::with_capacity(view.control_count());
+    let mut shown: Vec<(NodeId, Arc<Control>)> = Vec::with_capacity(view.control_count());
     let mut handlers = view.handlers().peekable();
     let mut controls = view.controls().peekable();
     loop {
@@ -286,10 +287,12 @@ fn mount<'a>(
         while let Some(handler) = handlers.next_if(|h| h.node == node) {
             routes.push(handler.route);
         }
-        let control = controls.next_if(|c| c.node == node).map(|c| c.control);
+        let control = controls
+            .next_if(|c| c.node == node)
+            .map(|c| Arc::new(c.control));
         if let Some(Some(id)) = node_ids.get(node as usize).copied() {
             if let Some(control) = &control {
-                shown.push((id, control.clone()));
+                shown.push((id, Arc::clone(control)));
             }
             attach_node(store, &host, id, &routes, control, &Scope::EMPTY);
         }
@@ -313,7 +316,7 @@ fn mount<'a>(
     if !regions.is_empty() {
         mount_regions(&mut cx, Rc::new(regions), &host, &node_ids, &cells);
     }
-    mount_values(&mut cx, &host, &shown);
+    mount_shared_values(&mut cx, &host, &shown);
     if reaches {
         let named: Vec<(u32, NodeId)> = view
             .named()

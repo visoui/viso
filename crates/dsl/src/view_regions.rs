@@ -637,7 +637,7 @@ impl Builder<'_> {
             .controls
             .binary_search_by_key(&key, |(k, _)| *k)
             .ok()
-            .map(|i| Box::new(self.controls[i].1.clone()));
+            .map(|i| std::sync::Arc::new(self.controls[i].1.clone()));
         let at = out.len();
         out.push(ItemTemplate::Node {
             node: Box::new(aot_node(node)),

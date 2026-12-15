@@ -43,6 +43,7 @@ mod rows;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use viso_behavior::{Fault, FaultKind, Text, Value};
 use viso_ende::{Decode, DecodeError, Decoder, Encoder};
@@ -53,7 +54,6 @@ use viso_ui::state::StateKey;
 use viso_ui::{BuildCx, DirtyClass, NodeId, NodeStore, StateId, StateValue, StructureCx, Template};
 
 use crate::attach::attach_node;
-use crate::control::Control;
 use crate::effects::mount_effect;
 use crate::host::ViewHost;
 use crate::nodes::NamedNodes;
@@ -927,7 +927,7 @@ impl Patch<'_, '_> {
                         self.host,
                         id,
                         routes,
-                        control.as_deref().cloned(),
+                        control.clone(),
                         &frag.scope,
                     );
                 }
@@ -1211,7 +1211,7 @@ impl Patch<'_, '_> {
                     self.host,
                     id,
                     routes,
-                    control.as_deref().cloned(),
+                    control.clone(),
                     &frag_scope,
                 );
                 routed.push((id, index as u32));
@@ -1219,7 +1219,7 @@ impl Patch<'_, '_> {
             if let Some(control) = control
                 && let Ok(mut host) = self.host.try_borrow_mut()
             {
-                let control = Control::clone(control);
+                let control = Arc::clone(control);
                 let mut node = Shown::new(id, control, frag_scope.clone(), &host, self.cx);
                 node.deliver(self.cx, &mut host);
                 shown.push(node);
