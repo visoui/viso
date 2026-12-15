@@ -1466,6 +1466,7 @@ impl VirtualListState {
         let host = match self.pool.pop() {
             Some(parked) => {
                 cx.store.arena_append_child(self.canvas, parked);
+                cx.store.set_parked(parked, false);
                 // Drop the row instance the parked host held, so the new row
                 // takes over its blocks.
                 cx.store
@@ -1971,6 +1972,9 @@ fn park(store: &mut NodeStore, pool: &mut Vec<NodeId>, host: NodeId) {
         store.mark_dirty(canvas, DirtyClass::SEMANTICS);
     }
     store.clear_row_offset(host);
+    // What the row held stays until the host is reused: a spinner or a
+    // shimmer in it must not keep the frames beating meanwhile.
+    store.set_parked(host, true);
     pool.push(host);
 }
 

@@ -158,10 +158,12 @@ impl Spring {
     /// within `rest`: whether its energy could carry it no further than
     /// `rest` from there. A spring loses energy as it moves, so a settled
     /// mass stays within `rest` from then on.
+    /// A mass at no number, or moving at none, is settled: what it moves
+    /// toward is taken, rather than stepping a value that never comes to rest.
     pub fn settled(&self, x: f32, v: f32, rest: f32) -> bool {
         let (omega, _) = self.parameters();
         let reach = v / omega;
-        x * x + reach * reach <= rest * rest
+        !(x * x + reach * reach > rest * rest) || !(x.is_finite() && v.is_finite())
     }
 
     /// The progress of a move from rest at `t` seconds: `0` at the start,

@@ -818,6 +818,9 @@ pub struct NodeStore {
     /// it has been folded or paged — so a child of any other parent is in
     /// layout without asking the folds and pages. One bit a node.
     pub(crate) choosers: SlotBits,
+    /// The row hosts a virtual list parked out of the tree for reuse: what
+    /// they hold does not show, so it beats no frames.
+    parked: SlotBits,
     /// The colors the window's theme gives the controls.
     palette: Palette,
     /// Cold: by slot, whether a color of the node names a theme token, one
@@ -1528,6 +1531,7 @@ impl NodeStore {
             + self.estimated.held_bytes()
             + self.laid.held_bytes()
             + self.choosers.held_bytes()
+            + self.parked.held_bytes()
             + self.row_lane.held_bytes()
             + boxed_bytes(&self.grid_tracks)
             + self.box_rules.len() * size_of::<(BoxRules, Vec2)>()
@@ -5524,12 +5528,23 @@ impl NodeStore {
         }
         let mut at = Some(id);
         while let Some(node) = at {
-            if self.hidden(node) || self.opacity(node) <= 0.0 {
+            if self.hidden(node)
+                || self.opacity(node) <= 0.0
+                || self.parked.get(self.arena.slot(node))
+            {
                 return false;
             }
             at = self.arena.parent(node);
         }
         true
+    }
+
+    /// Marks row host `id` parked out of the tree for reuse, or back in it:
+    /// nothing under a parked host [`shows`](Self::shows).
+    pub(crate) fn set_parked(&mut self, id: NodeId, parked: bool) {
+        if self.arena.is_live(id) {
+            self.parked.set(self.arena.slot(id), parked);
+        }
     }
 
     /// Whether the slot `i` is out of layout and paint.
@@ -7054,6 +7069,7 @@ impl NodeStore {
         self.settled.set(i, false);
         self.laid.set(i, false);
         self.choosers.set(i, false);
+        self.parked.set(i, false);
         self.folds.forget(i as u32);
         self.paged.forget(i as u32);
         self.fields.forget(i as u32);
@@ -10346,6 +10362,31 @@ mod tests {
         let mut want = vec![a, b];
         want.sort_by_key(|r| r.index());
         assert_eq!(roots, want);
+    }
+
+    #[test]
+    fn nothing_under_a_parked_row_host_shows() {
+        let mut store = NodeStore::new();
+        let (root, host, leaf) = {
+            let mut cx = BuildCx::new(&mut store);
+            let mut ids = (None, None);
+            let root = cx
+                .flex(FlexStyle::default(), |cx| {
+                    let host = cx.flex(FlexStyle::default(), |cx| {
+                        ids.1 = Some(cx.leaf(LeafStyle::default()).id());
+                    });
+                    ids.0 = Some(host.id());
+                })
+                .id();
+            (root, ids.0.unwrap(), ids.1.unwrap())
+        };
+        assert!(store.shows(leaf));
+        store.arena_detach(host);
+        store.set_parked(host, true);
+        assert!(!store.shows(leaf), "a spinner in a parked row beats nothing");
+        store.arena_append_child(root, host);
+        store.set_parked(host, false);
+        assert!(store.shows(leaf));
     }
 
     #[test]

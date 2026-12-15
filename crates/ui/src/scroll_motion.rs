@@ -315,6 +315,10 @@ impl Motion {
         const HARD_FULL: f64 = 8000.0;
         const GLIDE_RATE: f64 = 0.9997;
         const GLIDE_TIME: f64 = 0.25;
+        // A rate that slows nothing (one, or not a number) would travel
+        // forever, through a travel of 0/0: it slows as little as a rate can.
+        let decaying = |r: f64| if r > 0.0 && r < 1.0 { r } else { 0.999_99 };
+        let (rate, hard_rate) = (decaying(rate), decaying(hard_rate));
         let base = rate;
         let hard = if hard_rate > base {
             ((self.velocity.abs() - HARD_START) / (HARD_FULL - HARD_START)).clamp(0.0, 1.0)
@@ -1131,7 +1135,10 @@ impl NodeStore {
                 let e = (e + c * dt) * decay;
                 let v = (v - glide.rate * c * dt) * decay;
                 glide.velocity[k] = v;
-                let at = if e.abs() < GLIDE_NEAR && v.abs() < GLIDE_STILL {
+                // A target or velocity not a number arrives where it stands.
+                let at = if !(target.is_finite() && e.is_finite() && v.is_finite()) {
+                    f64::from(now.on(axis))
+                } else if e.abs() < GLIDE_NEAR && v.abs() < GLIDE_STILL {
                     target
                 } else {
                     arrived = false;
