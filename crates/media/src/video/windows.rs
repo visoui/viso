@@ -21,7 +21,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -600,17 +600,23 @@ impl Canvas {
 /// loop's thread from the [`SharedPictures`] made with it.
 pub struct SharedCanvas {
     canvas: Canvas,
-    shots: Sender<Shot>,
+    /// At most [`SHOTS`] pictures wait for the loop: one it does not take
+    /// (its window hidden, the video off screen) holds no more frames than
+    /// that.
+    shots: SyncSender<Shot>,
     /// Buffers shown and done with, to fill again.
     refill: Receiver<Vec<u8>>,
     wants_rows: Arc<AtomicBool>,
 }
 
+/// How many drawn pictures wait for the loop before the next are dropped.
+const SHOTS: usize = 3;
+
 impl SharedCanvas {
     /// A canvas on a device of its own, and where its pictures are taken.
     pub fn new() -> windows::core::Result<(SharedCanvas, SharedPictures)> {
         let canvas = Canvas::new()?;
-        let (shots, taken) = mpsc::channel();
+        let (shots, taken) = mpsc::sync_channel(SHOTS);
         let (spent, refill) = mpsc::channel();
         let wants_rows = Arc::new(AtomicBool::new(false));
         Ok((
@@ -671,7 +677,7 @@ impl SharedCanvas {
         else {
             return false;
         };
-        let _ = self.shots.send(Shot {
+        let _ = self.shots.try_send(Shot {
             rows,
             slot,
             width,
