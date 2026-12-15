@@ -51,6 +51,7 @@
 //! });
 //! ```
 
+use crate::controls::number_cell::{float_like, held_number};
 use std::cell::RefCell;
 use std::rc::Rc;
 use viso_ui::ColorToken;
@@ -226,11 +227,7 @@ impl Slider {
 
 /// The float a cell holds, `or` for any other value.
 fn float(value: Option<StateValue>, or: f64) -> f64 {
-    match value {
-        Some(StateValue::Float(v)) => f64::from(v),
-        Some(StateValue::Int(v)) => f64::from(v),
-        _ => or,
-    }
+    held_number(value).unwrap_or(or)
 }
 
 /// The marks a slider over `grid` draws when asked to.
@@ -307,13 +304,18 @@ impl Component for Slider {
                     input => input.apply(current, &grid, Thumb::High),
                 };
                 if let Some(next) = next {
-                    ev.set(cell, StateValue::Float(next as f32));
+                    let held = ev.get(cell);
+                    let value = float_like(held, next);
+                    if held == Some(value) {
+                        return;
+                    }
+                    ev.set(cell, value);
                     // A stepped slider ticks at each detent it reaches.
                     if grid.step.is_some() {
                         ev.feedback(Haptic::Selection);
                     }
                     if let Some(f) = cb.borrow_mut().as_mut() {
-                        f(ev, next as f32);
+                        f(ev, float(Some(value), next) as f32);
                     }
                 }
             }
@@ -508,10 +510,13 @@ impl Component for RangeSlider {
                     Thumb::Low => next.min(other),
                     Thumb::High => next.max(other),
                 };
-                if next == current {
+                let held = ev.get(cells[i]);
+                let value = float_like(held, next);
+                if next == current || held == Some(value) {
                     return;
                 }
-                ev.set(cells[i], StateValue::Float(next as f32));
+                ev.set(cells[i], value);
+                let next = float(Some(value), next);
                 if grid.step.is_some() {
                     ev.feedback(Haptic::Selection);
                 }

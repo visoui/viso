@@ -38,6 +38,7 @@
 //! range.build(&mut cx);
 //! ```
 
+use crate::controls::number_cell::{held_number, int_like};
 use std::cell::RefCell;
 use std::rc::Rc;
 use viso_ui::ColorToken;
@@ -168,20 +169,17 @@ impl SegmentedControl {
 
 /// The segment an int cell's value selects, `None` for none.
 fn chosen(value: Option<StateValue>) -> Option<u32> {
-    match value {
-        Some(StateValue::Int(i)) => u32::try_from(i).ok(),
-        _ => None,
-    }
+    held_number(value).and_then(|i| u32::try_from(i.round() as i64).ok())
 }
 
 /// Select segment `index` into `cell` and fire `on_change`, unless it is
 /// selected already.
 fn select(cb: &SharedChange, ev: &mut EventCx<'_>, cell: StateId, index: usize) {
-    let next = StateValue::Int(index as i32);
-    if ev.get(cell) == Some(next) {
+    let held = ev.get(cell);
+    if chosen(held) == Some(index as u32) {
         return;
     }
-    ev.set(cell, next);
+    ev.set(cell, int_like(held, index as i64));
     ev.feedback(Haptic::Selection);
     if let Some(f) = cb.borrow_mut().as_mut() {
         f(ev, index);

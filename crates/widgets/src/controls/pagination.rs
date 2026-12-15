@@ -27,6 +27,7 @@
 //! pages.build(&mut cx);
 //! ```
 
+use crate::controls::number_cell::{held_number, int_like};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -162,10 +163,7 @@ impl Pagination {
 }
 
 fn page_of(v: Option<StateValue>) -> u32 {
-    match v {
-        Some(StateValue::Int(p)) => p.max(1) as u32,
-        _ => 1,
-    }
+    held_number(v).map_or(1, |p| p.round().max(1.0) as u32)
 }
 
 struct Pager {
@@ -181,7 +179,7 @@ impl Pager {
         if page == page_of(ev.get(self.cell)) {
             return;
         }
-        ev.set(self.cell, StateValue::Int(page as i32));
+        ev.set(self.cell, int_like(ev.get(self.cell), i64::from(page)));
         if let Some(f) = self.on_change.borrow_mut().as_mut() {
             f(ev, page);
         }

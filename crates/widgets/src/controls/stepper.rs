@@ -29,6 +29,7 @@
 //! guests.build(&mut cx);
 //! ```
 
+use crate::controls::number_cell::{float_like, held_number};
 use std::cell::RefCell;
 use std::rc::Rc;
 use viso_ui::ColorToken;
@@ -125,12 +126,9 @@ impl Bounds {
     }
 }
 
-/// A float cell's number, `0` for any other value.
+/// A number cell's number, `0` for any other value.
 fn number(value: Option<StateValue>) -> f64 {
-    match value {
-        Some(StateValue::Float(v)) => f64::from(v),
-        _ => 0.0,
-    }
+    held_number(value).unwrap_or(0.0)
 }
 
 impl Stepper {
@@ -244,8 +242,13 @@ impl Component for Stepper {
                 else {
                     return;
                 };
-                let next = next as f32;
-                ev.set(cell, StateValue::Float(next));
+                let held = ev.get(cell);
+                let written = float_like(held, next);
+                if held == Some(written) {
+                    return;
+                }
+                ev.set(cell, written);
+                let next = number(Some(written)) as f32;
                 ev.feedback(Haptic::Selection);
                 if let Some(f) = on_change.borrow_mut().as_mut() {
                     f(ev, next);

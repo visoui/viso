@@ -25,6 +25,7 @@
 //! stars.build(&mut cx);
 //! ```
 
+use crate::controls::number_cell::{held_number, int_like};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -171,10 +172,7 @@ impl Rating {
 }
 
 fn score(v: Option<StateValue>) -> u32 {
-    match v {
-        Some(StateValue::Int(n)) => n.max(0) as u32,
-        _ => 0,
-    }
+    held_number(v).map_or(0, |n| n.round().max(0.0) as u32)
 }
 
 impl Component for Rating {
@@ -243,7 +241,7 @@ impl Component for Rating {
                 if score(ev.get(cell)) == to {
                     return;
                 }
-                ev.set(cell, StateValue::Int(to as i32));
+                ev.set(cell, int_like(ev.get(cell), i64::from(to)));
                 ev.feedback(Haptic::Selection);
                 if let Some(f) = on_change.borrow_mut().as_mut() {
                     f(ev, to);

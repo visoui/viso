@@ -33,6 +33,7 @@ mod modal;
 mod multi_select;
 mod navigation_stack;
 mod notice;
+mod number_cell;
 mod number_field;
 mod pagination;
 mod popup;

@@ -342,6 +342,47 @@ fn the_keys_step_and_the_thumb_eases_there() {
     assert_eq!(s.store.semantics(s.root).unwrap().role, Role::Slider);
 }
 
+/// A slider bound to a cell its app made `Int`, the cell's id told once
+/// it is built.
+struct Bound(Rc<std::cell::Cell<Option<viso::ui::StateId>>>);
+
+impl Component for Bound {
+    fn build(&self, cx: &mut BuildCx<'_>) {
+        let cell = cx.state(viso::ui::StateValue::Int(50));
+        self.0.set(Some(cell));
+        slider("Volume")
+            .range(0.0, 100.0)
+            .step(2.5)
+            .size(Sizing::fill())
+            .bind(cell)
+            .build(cx);
+    }
+}
+
+#[test]
+fn a_slider_bound_to_an_int_cell_keeps_it_an_int() {
+    let id = Rc::new(std::cell::Cell::new(None));
+    let mut s = Driven::new(Bound(Rc::clone(&id)));
+    let cell = id.get().expect("built");
+    let int = viso::ui::State::<i32>::from_id(cell);
+    focus_node(&mut s.store, s.root);
+    s.key(Key::Right);
+    assert_eq!(
+        int.get(&mut s.states),
+        Some(53),
+        "52.5, rounded, still an Int"
+    );
+    s.pointer(60.0, 12.0, PointerPhase::Down, false);
+    s.pointer(60.0, 12.0, PointerPhase::Up, false);
+    assert_eq!(int.get(&mut s.states), Some(25), "a press on the track");
+    s.key(Key::End);
+    assert_eq!(
+        s.states.get(cell),
+        Some(viso::ui::StateValue::Int(100)),
+        "the cell is never made a Float"
+    );
+}
+
 #[test]
 fn a_range_keeps_its_thumbs_apart_each_a_slider_of_its_own() {
     let heard = Rc::new(RefCell::new(Vec::new()));
