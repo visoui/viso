@@ -144,8 +144,9 @@ pub(crate) fn font_hinting() -> bool {
 
 /// The system face an SVG's text run asks for: the first of its families
 /// the platform has (a generic one by its role), else the platform's UI
-/// face, covering `sample`. Each answer is kept for the process, so a
-/// document's runs, and every document after, reuse the face's bytes.
+/// face, covering `sample`. Each answer is kept for the process by the
+/// script the run needs past ASCII, so a document's runs, and every document
+/// after, reuse it; a face two scripts both found is held once.
 #[cfg(not(viso_converted_svg))]
 pub(crate) fn svg_face(
     query: &viso_render::svg::FontQuery<'_>,
@@ -158,12 +159,19 @@ pub(crate) fn svg_face(
         FontRole, FontSlant, FontWeight, FontWidth, SystemFontProvider, SystemFontQuery, Variations,
     };
 
-    type Key = (Vec<String>, u16, bool, Option<char>);
+    type Key = (Vec<String>, u16, bool, Option<Result<&'static str, char>>);
     static FACES: OnceLock<Mutex<HashMap<Key, Option<viso_render::svg::SvgFace>>>> =
         OnceLock::new();
-    // A run all of Latin letters shares one face; one past them asks for a
-    // face covering its first such character.
-    let script = sample.chars().find(|c| !c.is_ascii());
+    // A run all of ASCII shares one face; one past it asks for a face of the
+    // script it reaches there, or, with no script there (an emoji, a
+    // symbol), for one covering that character.
+    let script = sample.find(|c: char| !c.is_ascii()).map(|at| {
+        let rest = &sample[at..];
+        match viso_text::fallback::FontFallback::run_script(rest).short_name() {
+            "Zyyy" | "Zinh" => Err(rest.chars().next().unwrap_or_default()),
+            script => Ok(script),
+        }
+    });
     let key: Key = (
         query.families.iter().map(|f| f.to_string()).collect(),
         query.weight,
@@ -202,19 +210,24 @@ pub(crate) fn svg_face(
             name => ask(Some(name), FontRole::Ui),
         })
         .or_else(|| ask(None, FontRole::Ui));
+    let Ok(mut faces) = faces.lock() else {
+        return None;
+    };
     let face = found.map(|f| {
         let variations = f.variations.unwrap_or_else(|| {
             Variations::for_style(&f.bytes, f.index, weight, FontWidth::NORMAL, slant)
         });
+        // A face already held, for another script or style, lends its bytes.
+        let held = faces.values().flatten().find(|held| {
+            held.index == f.index && held.bytes.len() == f.bytes.len() && *held.bytes == *f.bytes
+        });
         viso_render::svg::SvgFace {
-            bytes: f.bytes.into(),
+            bytes: held.map_or_else(|| f.bytes.into(), |held| held.bytes.clone()),
             index: f.index,
             variations,
         }
     });
-    if let Ok(mut faces) = faces.lock() {
-        faces.insert(key, face.clone());
-    }
+    faces.insert(key, face.clone());
     face
 }
 
