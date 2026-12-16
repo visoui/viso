@@ -21,7 +21,8 @@
 //!
 //! A directory outside the trees the stream covers restarts the stream over
 //! the new set of roots, from the last event it reported, so nothing between
-//! is lost.
+//! is lost. The restart waits for the next wait, so a scan adding many such
+//! directories restarts it once.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -248,6 +249,9 @@ pub(super) struct Events {
     /// The event the first stream started after: a later stream replays
     /// from the last event reported, or from here.
     base: Option<FSEventStreamEventId>,
+    /// The roots changed since the stream was made: the next wait makes it
+    /// again.
+    restart: bool,
     /// The group of each watched directory, by path.
     groups: HashMap<PathBuf, u32>,
     /// The group of each watched file, by path.
@@ -349,6 +353,7 @@ impl Events {
             stream: None,
             roots: Vec::new(),
             base: None,
+            restart: false,
             groups: HashMap::new(),
             files: HashMap::new(),
             vnodes: HashMap::new(),
@@ -373,9 +378,13 @@ impl Events {
         if !self.roots.iter().any(|root| dir.starts_with(root)) {
             self.roots.retain(|root| !root.starts_with(dir));
             self.roots.push(dir.to_owned());
-            // At once, so a change made while the rest of the tree is
-            // scanned is reported.
-            self.start();
+            // The stream the next wait makes replays from here, so a change
+            // made while the rest of the tree is scanned is reported.
+            if self.base.is_none() {
+                // SAFETY: a plain query.
+                self.base = Some(unsafe { FSEventsGetCurrentEventId() });
+            }
+            self.restart = true;
         }
         Some(group)
     }
@@ -434,6 +443,7 @@ impl Events {
     /// Makes the stream again over `roots`, from the last event the old one
     /// reported.
     fn start(&mut self) {
+        self.restart = false;
         let since = {
             let inbox = self.shared.inbox.lock().unwrap_or_else(|e| e.into_inner());
             inbox.last.or(self.base)
@@ -524,6 +534,9 @@ impl Events {
     /// Blocks until a watched tree changes, [`Wake::wake`] is called or
     /// `timeout` passes, and pushes the groups that changed to `touched`.
     pub(super) fn wait(&mut self, timeout: Option<Duration>, touched: &mut Vec<u32>) {
+        if self.restart {
+            self.start();
+        }
         // SAFETY: `kevent` is plain data; the kernel overwrites the entries it
         // reports.
         let mut out: [libc::kevent; 32] = unsafe { std::mem::zeroed() };
