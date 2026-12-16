@@ -3692,7 +3692,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "viso"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "objc2-core-foundation",
@@ -3723,7 +3723,7 @@ dependencies = [
 
 [[package]]
 name = "viso-android-env"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jni 0.22.4",
  "ndk-context",
@@ -3731,7 +3731,7 @@ dependencies = [
 
 [[package]]
 name = "viso-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-build",
  "block2 0.6.2",
@@ -3753,7 +3753,7 @@ dependencies = [
 
 [[package]]
 name = "viso-behavior"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fixed_decimal",
  "icu_calendar",
@@ -3770,7 +3770,7 @@ dependencies = [
 
 [[package]]
 name = "viso-call"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -3789,7 +3789,7 @@ dependencies = [
 
 [[package]]
 name = "viso-camera"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-build",
  "block2 0.6.2",
@@ -3815,11 +3815,11 @@ dependencies = [
 
 [[package]]
 name = "viso-common"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "viso-dev-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viso-ende",
  "viso-gpu-abi",
@@ -3830,11 +3830,11 @@ dependencies = [
 
 [[package]]
 name = "viso-diag"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "viso-dsl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "icu_locale_core",
  "icu_locale_fallback",
@@ -3852,11 +3852,11 @@ dependencies = [
 
 [[package]]
 name = "viso-ende"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "viso-example-call"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viso",
  "viso-audio",
@@ -3872,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "viso-example-call-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3880,7 +3880,7 @@ dependencies = [
 
 [[package]]
 name = "viso-example-call-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tungstenite",
  "viso-example-call-protocol",
@@ -3888,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "viso-glyph-a8"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "skrifa",
@@ -3897,7 +3897,7 @@ dependencies = [
 
 [[package]]
 name = "viso-gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ash",
  "bitflags",
@@ -3921,18 +3921,18 @@ dependencies = [
 
 [[package]]
 name = "viso-gpu-abi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bitflags",
 ]
 
 [[package]]
 name = "viso-handle"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "viso-image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "gif",
@@ -3954,7 +3954,7 @@ dependencies = [
 
 [[package]]
 name = "viso-lexer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "icu_properties",
  "viso-diag",
@@ -3962,7 +3962,7 @@ dependencies = [
 
 [[package]]
 name = "viso-local-notification"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-build",
  "block2 0.6.2",
@@ -3982,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "viso-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3994,14 +3994,14 @@ dependencies = [
 
 [[package]]
 name = "viso-math"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "viso-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "jni-sys 0.4.1",
@@ -4022,7 +4022,7 @@ dependencies = [
 
 [[package]]
 name = "viso-net"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "android-build",
  "block2 0.6.2",
@@ -4039,7 +4039,7 @@ dependencies = [
 
 [[package]]
 name = "viso-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "accesskit",
  "accesskit_android",
@@ -4076,7 +4076,7 @@ dependencies = [
 
 [[package]]
 name = "viso-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "miniz_oxide",
@@ -4093,14 +4093,14 @@ dependencies = [
 
 [[package]]
 name = "viso-rig"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viso-math",
 ]
 
 [[package]]
 name = "viso-rtc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4132,21 +4132,21 @@ dependencies = [
 
 [[package]]
 name = "viso-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viso-platform",
 ]
 
 [[package]]
 name = "viso-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viso-ende",
 ]
 
 [[package]]
 name = "viso-services"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "jni-sys 0.4.1",
@@ -4163,7 +4163,7 @@ dependencies = [
 
 [[package]]
 name = "viso-shader"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viso-diag",
  "viso-ende",
@@ -4173,11 +4173,11 @@ dependencies = [
 
 [[package]]
 name = "viso-spirv"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "viso-svg"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "miniz_oxide",
  "viso-ende",
@@ -4186,7 +4186,7 @@ dependencies = [
 
 [[package]]
 name = "viso-text"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "icu_locale_core",
@@ -4204,7 +4204,7 @@ dependencies = [
 
 [[package]]
 name = "viso-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viso-ende",
  "viso-math",
@@ -4216,7 +4216,7 @@ dependencies = [
 
 [[package]]
 name = "viso-ui-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4228,7 +4228,7 @@ dependencies = [
 
 [[package]]
 name = "viso-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "objc2 0.6.5",
@@ -4244,7 +4244,7 @@ dependencies = [
 
 [[package]]
 name = "viso-view"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "viso-behavior",
  "viso-dev-protocol",
@@ -4255,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "viso-widgets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pulldown-cmark",
  "viso-math",
