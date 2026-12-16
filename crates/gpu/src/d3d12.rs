@@ -255,6 +255,10 @@ const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAIT
 const FRAME_WAIT_MS: u32 = 1000;
 /// How many shared textures stay open: a few players' slots.
 const OPENED_SHARED: usize = 16;
+/// How long a shared texture's copy waits for its writer's fence: far past
+/// what a healthy writer takes, short enough that one that never signals
+/// costs a dropped picture, not a stalled queue.
+const SHARED_WAIT_MS: u32 = 50;
 
 /// A buffer: a CPU-visible resource mapped for its lifetime, the one draws
 /// bind now.
@@ -738,6 +742,8 @@ pub struct D3D12Backend {
     shader_cache: Vec<CompiledStage>,
     fence: ID3D12Fence,
     fence_event: HANDLE,
+    /// The event a shared texture's copy waits on its writer's fence with.
+    shared_event: HANDLE,
     /// The last value signalled on `fence`.
     fence_value: u64,
     slots: [FrameSlot; FRAMES_IN_FLIGHT],
@@ -772,9 +778,6 @@ pub struct D3D12Backend {
     /// in completes; the texture and fence the copy reads are kept alive as
     /// long, opened or not.
     held: Vec<(Epoch, ExternalHold, ID3D12Resource, ID3D12Fence)>,
-    /// The fence values the next submission waits for on the GPU: the
-    /// pictures it copies are written by then.
-    waits: Vec<(ID3D12Fence, u64)>,
 }
 
 impl Default for D3D12Backend {
@@ -849,7 +852,7 @@ impl D3D12Backend {
         };
         // SAFETY: plain object creation on a live device with descriptions that
         // borrow locals for the duration of each call.
-        let (queue, fence, fence_event) = unsafe {
+        let (queue, fence, fence_event, shared_event) = unsafe {
             let queue: ID3D12CommandQueue = device
                 .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
                     Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -858,7 +861,8 @@ impl D3D12Backend {
                 .ok()?;
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?;
             let event = CreateEventW(None, false, false, PCWSTR::null()).ok()?;
-            (queue, fence, event)
+            let shared = CreateEventW(None, false, false, PCWSTR::null()).ok()?;
+            (queue, fence, event, shared)
         };
         let root_signature = create_root_signature(&device);
         let scene_root_signature = serialize_scene_root_signature(&device).unwrap_or_else(|e| {
@@ -929,6 +933,7 @@ impl D3D12Backend {
             shader_cache: Vec::new(),
             fence,
             fence_event,
+            shared_event,
             fence_value: 0,
             slots,
             slot: 0,
@@ -970,7 +975,6 @@ impl D3D12Backend {
             clock: None,
             opened: Vec::new(),
             held: Vec::new(),
-            waits: Vec::new(),
         };
         backend.clock = backend.create_clock();
         Some(backend)
@@ -1383,12 +1387,8 @@ impl D3D12Backend {
         self.fence_value += 1;
         let slot = &mut self.slots[self.slot];
         // SAFETY: both lists were reset by `ensure_recording` and are closed here
-        // exactly once before execution; the waits are on live shared fences
-        // their writers signal.
+        // exactly once before execution.
         unsafe {
-            for (fence, value) in self.waits.drain(..) {
-                let _ = self.queue.Wait(&fence, value);
-            }
             slot.upload.Close().expect("close the upload command list");
             slot.draw.Close().expect("close the draw command list");
             self.queue.ExecuteCommandLists(&slot.lists);
@@ -1466,11 +1466,16 @@ impl D3D12Backend {
 
     /// Copies the shared texture `opened[at]` into texture `id` once its
     /// writer has signalled `image`'s fence value, holding it until the copy
-    /// completes.
+    /// completes. A writer that has not signalled within [`SHARED_WAIT_MS`]
+    /// leaves `id` as it was: the queue never waits on a fence another
+    /// device signals, so one that never does cannot stall every frame after.
     fn copy_shared(&mut self, id: TextureId, at: usize, image: &ExternalImage) {
         let ExternalImage::DxgiShared { value, .. } = *image else {
             return;
         };
+        if !self.written(&self.opened[at].fence, value) {
+            return;
+        }
         self.let_go_completed();
         let dst = self.texture(id).resource.clone();
         let opened = &self.opened[at];
@@ -1498,9 +1503,29 @@ impl D3D12Backend {
                 TEXTURE_REST,
             )]);
         }
-        self.waits.push((fence.clone(), value));
         let epoch = self.recording.unwrap_or(self.current_epoch);
         self.held.push((epoch, hold, src, fence));
+    }
+
+    /// Whether the shared fence `fence` reaches `value` within
+    /// [`SHARED_WAIT_MS`].
+    fn written(&self, fence: &ID3D12Fence, value: u64) -> bool {
+        // SAFETY: the fence and event are live; the event is auto-reset, and
+        // a signal an earlier wait that timed out left is told apart by the
+        // value read after it.
+        unsafe {
+            if fence.GetCompletedValue() >= value {
+                return true;
+            }
+            if fence
+                .SetEventOnCompletion(value, self.shared_event)
+                .is_err()
+            {
+                return false;
+            }
+            WaitForSingleObject(self.shared_event, SHARED_WAIT_MS);
+            fence.GetCompletedValue() >= value
+        }
     }
 
     /// Lets go of the shared textures no copy in flight reads.
@@ -3648,6 +3673,7 @@ impl Drop for D3D12Backend {
                 let _ = CloseHandle(s.waitable);
             }
             let _ = CloseHandle(self.fence_event);
+            let _ = CloseHandle(self.shared_event);
         }
     }
 }

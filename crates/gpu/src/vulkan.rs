@@ -85,6 +85,10 @@ const FRAMES_IN_FLIGHT: usize = 2;
 
 /// The most damage rects a present names; more name the whole image.
 const PRESENT_RECTS: usize = 8;
+/// How long `begin_frame` waits for a swapchain image before skipping the
+/// frame: a compositor that keeps every image (a hidden window under FIFO)
+/// then costs the UI thread this a frame, not the time until it gives one.
+const ACQUIRE_WAIT_NS: u64 = 100_000_000;
 /// The smallest staging chunk a frame slot allocates for texture uploads.
 const STAGING_CHUNK: u64 = 4 << 20;
 /// Descriptor sets per descriptor pool; a full pool is followed by a new one.
@@ -376,6 +380,8 @@ struct VulkanSurface {
     /// The presents before the current swapchain: a present id is waited on
     /// only once the swapchain it was given to presented it.
     swapchain_from: u64,
+    /// How long the last acquire waited for its image.
+    waited: std::time::Duration,
 }
 
 /// A host-visible buffer texture uploads are copied out of.
@@ -4462,6 +4468,7 @@ impl GpuBackend for VulkanBackend {
                 compositor_turns: false,
                 presents: 0,
                 swapchain_from: 0,
+                waited: std::time::Duration::ZERO,
             })
             .into()
     }
@@ -4544,12 +4551,18 @@ impl GpuBackend for VulkanBackend {
                 let _ = unsafe { wait.wait_for_present(swapchain, id, 100_000_000) };
             }
         }
+        let started = std::time::Instant::now();
         // SAFETY: the slot's acquire semaphore is unsignalled — its last wait
         // completed before the slot was reopened — and the swapchain is live.
         let result = unsafe {
-            self.swapchain_fn()
-                .acquire_next_image(swapchain, u64::MAX, acquire, vk::Fence::null())
+            self.swapchain_fn().acquire_next_image(
+                swapchain,
+                ACQUIRE_WAIT_NS,
+                acquire,
+                vk::Fence::null(),
+            )
         };
+        self.surface_mut(surface).waited = started.elapsed();
         let image = match result {
             Ok((image, suboptimal)) => {
                 let s = self.surface_mut(surface);
@@ -4566,6 +4579,9 @@ impl GpuBackend for VulkanBackend {
                 self.lost.set(true);
                 return None;
             }
+            // No image came within the wait: the acquire semaphore stays
+            // unsignalled, and the frame is tried again later.
+            Err(vk::Result::TIMEOUT) | Err(vk::Result::NOT_READY) => return None,
             Err(e) => panic!("Vulkan swapchain acquire failed: {e}"),
         };
         let presented = self.surface(surface).images[image as usize].presented > 0;
@@ -4711,6 +4727,10 @@ impl GpuBackend for VulkanBackend {
 
     fn is_lost(&self) -> bool {
         self.lost.get()
+    }
+
+    fn acquire_wait(&self, surface: SurfaceId) -> std::time::Duration {
+        self.surface(surface).waited
     }
 
     fn abandon_frame(&mut self, _surface: SurfaceId) {
