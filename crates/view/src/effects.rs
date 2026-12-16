@@ -19,8 +19,8 @@ use std::rc::Rc;
 use viso_behavior::{ComponentEffect, EffectRun, Value};
 use viso_ui::adaptive::AdaptiveEnv;
 use viso_ui::{
-    BuildCx, Cleanup, ComputeCx, EffectCx, EffectOrigin, EffectStore, NodeId, NodeStore, StateId,
-    StateValue, TaskFuture, TaskId,
+    BuildCx, Cleanup, ComputeCx, EffectCx, EffectOrigin, EffectStore, NodeId, StateId, StateValue,
+    StructureCx, TaskFuture, TaskId,
 };
 
 use crate::host::{StateCells, ViewHost};
@@ -31,7 +31,8 @@ use crate::scope::Scope;
 /// the empty scope. They first run in the next flush. The root also owns the
 /// tasks the view starts outside region content, and the session its
 /// module's systems make.
-pub fn mount_effects(store: &mut NodeStore, host: &Rc<RefCell<ViewHost>>, owner: NodeId) {
+pub fn mount_effects(cx: &mut StructureCx<'_>, host: &Rc<RefCell<ViewHost>>, owner: NodeId) {
+    let store = &mut *cx.store;
     let effects = match host.try_borrow_mut() {
         Ok(mut view) => {
             view.set_root(owner);
@@ -56,14 +57,14 @@ pub fn mount_effects(store: &mut NodeStore, host: &Rc<RefCell<ViewHost>>, owner:
     };
     let scope = Rc::new(Scope::EMPTY);
     for effect in effects {
-        mount_effect(store, host, effect, Rc::clone(&scope), owner);
+        mount_effect(cx, host, effect, Rc::clone(&scope), owner);
     }
 }
 
 /// [`mount_effects`] for the view a macro expansion built, on its root `root`.
 #[doc(hidden)]
 pub fn __mount_effects(cx: &mut BuildCx<'_>, host: &Rc<RefCell<ViewHost>>, root: NodeId) {
-    cx.structure(|cx| mount_effects(cx.store, host, root));
+    cx.structure(|cx| mount_effects(cx, host, root));
 }
 
 /// Cancels every effect mounted against the view `host` runs, each running
@@ -84,16 +85,23 @@ pub fn release_effects(host: &Rc<RefCell<ViewHost>>, effects: &mut EffectStore) 
 /// closures share, through which its mounter moves it to another scope. An
 /// effect region content mounts is owned by the node it mounts on alone: the
 /// hot reload of a view with regions rebuilds the view, freeing that node.
+///
+/// Dependencies that call a closure value, whose reads are not known, wake
+/// it on every cell of the view: a dynamic fallback, counted as it mounts.
 pub(crate) fn mount_effect(
-    store: &mut NodeStore,
+    cx: &mut StructureCx<'_>,
     host: &Rc<RefCell<ViewHost>>,
     effect: ComponentEffect,
     scope: Rc<Scope>,
     owner: NodeId,
 ) -> Option<Rc<Mount>> {
+    let store = &mut *cx.store;
     let (epoch, loads) = host
         .try_borrow_mut()
         .map(|mut view| {
+            if effect.deps.is_some_and(|deps| view.reads_opaque(deps)) {
+                cx.bindings.counters().record_dynamic_fallback();
+            }
             let store = match effect.resource.and_then(|load| load.shared) {
                 Some(pool) => view.pool(pool),
                 None => Rc::default(),

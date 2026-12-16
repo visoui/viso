@@ -1402,7 +1402,7 @@ fn mount_behavior(
             crate::nodes::mount_nodes(&mut cx, host, &named);
         }
         if let Some(root) = rt.root {
-            mount_effects(rt.store, host, root);
+            mount_effects(&mut cx, host, root);
         }
     }
     *rt.view = host;

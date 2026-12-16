@@ -1278,13 +1278,8 @@ impl Patch<'_, '_> {
             let scope = Rc::new(frag_scope.clone());
             for effect in &template.effects {
                 if let Some(id) = anchored(&built, effect.anchor, owner)
-                    && let Some(mount) = mount_effect(
-                        self.cx.store,
-                        self.host,
-                        effect.effect,
-                        Rc::clone(&scope),
-                        id,
-                    )
+                    && let Some(mount) =
+                        mount_effect(self.cx, self.host, effect.effect, Rc::clone(&scope), id)
                 {
                     effects.push((id, mount));
                 }

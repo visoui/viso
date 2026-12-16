@@ -325,7 +325,7 @@ fn mount<'a>(
         crate::nodes::mount_nodes(&mut cx, &host, &named);
     }
     if let Some(root) = root {
-        mount_effects(cx.store, &host, root);
+        mount_effects(&mut cx, &host, root);
     }
     Ok(LoadedView {
         root,

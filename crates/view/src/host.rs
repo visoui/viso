@@ -1304,6 +1304,13 @@ impl ViewHost {
             .is_ok_and(|chunk| self.vm.reads(chunk).states.contains(&slot))
     }
 
+    /// Whether pure entry `entry` calls a closure value, so its reads are not
+    /// known.
+    pub(crate) fn reads_opaque(&self, entry: u32) -> bool {
+        self.chunk(entry, ChunkKind::RegionEntry)
+            .is_ok_and(|chunk| self.vm.reads(chunk).opaque)
+    }
+
     /// Appends to `out` the cells whose change can change the value of pure
     /// entry `entry` in `scope`: the cell of each state it reads, following its
     /// calls, or every cell of the view and of `scope` when it calls a closure
