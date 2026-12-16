@@ -638,50 +638,45 @@ impl NodeStore {
         if std::mem::take(&mut table.font_moved) {
             table.mark(LengthDeps::FONT_SIZE);
         }
-        let mut at = 0;
-        while at < self.lengths().bindings.len() {
+        // Each list first drops its dead nodes' entries in one pass, keeping
+        // its order: removing them one by one would shift the rest for each,
+        // and a fold reads the bindings, searched by index, whole.
+        let mut kept = 0;
+        for at in 0..self.lengths().bindings.len() {
             let binding = self.lengths().bindings[at];
-            if !self.arena().is_live(binding.node) {
-                let table = self.lengths_mut();
-                table.bindings.remove(at);
+            let live = self.arena().is_live(binding.node);
+            let table = self.lengths_mut();
+            if live {
+                table.bindings[kept] = binding;
+                kept += 1;
+            } else {
                 table.release(binding.slot);
-                continue;
-            }
-            at += 1;
-            if !binding.pending {
-                continue;
-            }
-            self.lengths_mut().bindings[at - 1].pending = false;
-            let lengths = self.lengths().lengths(binding.slot);
-            self.fold_binding(binding.node, &lengths);
-        }
-        let mut at = 0;
-        while at < self.lengths().grids.len() {
-            let grid = self.lengths().grids[at];
-            if !self.arena().is_live(grid.node) {
-                self.lengths_mut().grids.remove(at);
-                continue;
-            }
-            at += 1;
-            if grid.pending {
-                self.lengths_mut().grids[at - 1].pending = false;
-                self.fold_grid_tracks(grid.node);
             }
         }
-        let mut at = 0;
-        while at < self.lengths().translates.len() {
-            let translate = self.lengths().translates[at];
-            if !self.arena().is_live(translate.node) {
-                self.lengths_mut().translates.remove(at);
-                continue;
-            }
-            at += 1;
-            if translate.pending {
-                self.lengths_mut().translates[at - 1].pending = false;
-                let offset = self.fold_offset(translate.node, translate.terms);
-                self.present(translate.node, LookValue::Translate(offset));
+        self.lengths_mut().bindings.truncate(kept);
+        for at in 0..kept {
+            let binding = self.lengths().bindings[at];
+            if binding.pending {
+                self.lengths_mut().bindings[at].pending = false;
+                let lengths = self.lengths().lengths(binding.slot);
+                self.fold_binding(binding.node, &lengths);
             }
         }
+        let mut grids = std::mem::take(&mut self.lengths_mut().grids);
+        grids.retain(|grid| self.arena().is_live(grid.node));
+        for grid in grids.iter_mut().filter(|grid| grid.pending) {
+            grid.pending = false;
+            self.fold_grid_tracks(grid.node);
+        }
+        self.lengths_mut().grids = grids;
+        let mut translates = std::mem::take(&mut self.lengths_mut().translates);
+        translates.retain(|translate| self.arena().is_live(translate.node));
+        for translate in translates.iter_mut().filter(|t| t.pending) {
+            translate.pending = false;
+            let offset = self.fold_offset(translate.node, translate.terms);
+            self.present(translate.node, LookValue::Translate(offset));
+        }
+        self.lengths_mut().translates = translates;
         self.lengths_mut().pending = false;
     }
 
@@ -1164,6 +1159,71 @@ mod tests {
         let mut redo = Vec::new();
         store.relayout_dirty(root, surface(), &mut scratch, &mut redo);
         store.bounds(id).w
+    }
+
+    #[test]
+    fn freed_bindings_drop_at_once_and_the_rest_fold_against_their_font() {
+        let mut store = NodeStore::new();
+        let mut items = Vec::new();
+        let mut column = None;
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            cx.flex(FlexStyle::default(), |cx| {
+                let inner = cx.flex(
+                    FlexStyle {
+                        axis: Axis::Column,
+                        align: Align::Start,
+                        ..FlexStyle::default()
+                    },
+                    |cx| {
+                        for _ in 0..8 {
+                            let handle = cx.leaf(leaf(Length::Fit));
+                            cx.bind_lengths(
+                                handle,
+                                NodeLengths {
+                                    width: Some(LengthTerms::em(2.0) + LengthTerms::px(4.0)),
+                                    ..NodeLengths::default()
+                                },
+                            );
+                            items.push(handle.id());
+                        }
+                    },
+                );
+                cx.bind_lengths(
+                    inner,
+                    NodeLengths {
+                        font_size: Some(LengthTerms::dp(10.0)),
+                        ..NodeLengths::default()
+                    },
+                );
+                column = Some(inner.id());
+            })
+            .id()
+        };
+        store.layout(root, surface(), &mut Vec::new());
+        assert_eq!(store.bounds(items[7]).w, 24.0);
+        let mut effects = crate::reactive::EffectStore::default();
+        for &item in &items[1..7] {
+            store.free_tree(item, &mut effects, &mut Vec::new());
+        }
+        store.clear_dirty();
+        store.set_length_env(LengthEnv {
+            scale_factor: 2.0,
+            ..LengthEnv::default()
+        });
+        for &item in [items[0], items[7]].iter() {
+            assert_eq!(
+                width_of(&mut store, root, item),
+                22.0,
+                "em reads the column's font"
+            );
+        }
+        assert_eq!(
+            store.lengths().bindings.len(),
+            3,
+            "the column and two leaves"
+        );
+        assert!(column.is_some());
     }
 
     #[test]
