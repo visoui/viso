@@ -4545,7 +4545,8 @@ mod tests {
     #[test]
     fn a_drag_s_pasteboard_offers_its_files_and_its_text() {
         use objc2_app_kit::{NSPasteboardItem, NSPasteboardWriting};
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let name = format!("viso-test-{}-drag", std::process::id());
+        let pasteboard = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
         // SAFETY: the pasteboard type names are immutable AppKit constants.
         let (file, string) = unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypeString) };
         let item = NSPasteboardItem::new();

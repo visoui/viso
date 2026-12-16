@@ -194,13 +194,18 @@ impl ImageProvider {
 mod tests {
     use super::*;
 
-    fn board() -> Retained<NSPasteboard> {
-        NSPasteboard::pasteboardWithUniqueName()
+    /// A pasteboard named for this process and `tag`, which no other test or
+    /// process running at the same time shares.
+    fn board(tag: &str) -> Retained<NSPasteboard> {
+        let name = format!("viso-test-{}-{tag}", std::process::id());
+        let pasteboard = NSPasteboard::pasteboardWithName(&NSString::from_str(&name));
+        pasteboard.clearContents();
+        pasteboard
     }
 
     #[test]
     fn a_copy_reads_back_from_the_pasteboard_once_another_app_holds_it() {
-        let pasteboard = board();
+        let pasteboard = board("copy");
         let image = ClipboardImage::rgba(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 64]).unwrap();
         let data = ClipboardData {
             image: Some(image.clone()),
@@ -233,7 +238,7 @@ mod tests {
 
     #[test]
     fn a_tiff_reads_as_png() {
-        let pasteboard = board();
+        let pasteboard = board("tiff");
         let (_, _, png, tiff) = types();
         let file = ClipboardImage::rgba(1, 1, vec![1, 2, 3, 255])
             .unwrap()
