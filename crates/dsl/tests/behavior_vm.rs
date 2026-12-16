@@ -909,17 +909,22 @@ fn a_faulted_transaction_discards_what_it_computed() {
 
 #[test]
 fn a_computed_reaching_itself_is_a_reactive_cycle() {
-    let (mut vm, mut c) = instance(
-        r#"
+    let source = r#"
 component C {
     state a = 1;
     computed x: I64 = a + again();
     fn again() -> I64 { x }
     view { Text("{x}") }
 }
-"#,
-        "C",
-    );
+"#;
+    // The compiler names the cycle; the VM still stops it, should one run.
+    let compiled = compile_file(source, &origin());
+    let codes: Vec<_> = compiled.errors().map(|d| d.code).collect();
+    assert_eq!(codes, ["E2105"]);
+    let module = Rc::new(compiled.behavior.bytecode().expect("verified bytecode"));
+    let index = module.component("C").expect("component");
+    let mut vm = Vm::new(module, Budget::default());
+    let mut c = vm.instantiate(index, []).expect("instantiate");
     let fault = call(&mut vm, &mut c, "x", &[]).unwrap_err();
     assert_eq!(fault.kind, FaultKind::ReactiveCycle);
     assert_eq!(fault.kind.code(), "E4202");

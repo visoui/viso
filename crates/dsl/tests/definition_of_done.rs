@@ -287,6 +287,68 @@ fn a_state_forward_reference_is_one_rule() {
     );
 }
 
+/// The messages of `src`'s errors of `code`.
+fn messages(src: &str, code: &str) -> Vec<String> {
+    Document::new(src, &origin())
+        .diagnostics()
+        .iter()
+        .filter(|d| d.code == code)
+        .map(|d| d.message.clone())
+        .collect()
+}
+
+#[test]
+fn a_state_initializer_reads_no_computed_and_no_resource() {
+    let direct = "export component C { computed c: I64 = 1; state a = c; view { Text {} } }";
+    let [message] = &messages(direct, "E2104")[..] else {
+        panic!("{:#?}", codes(direct));
+    };
+    assert!(message.contains("the computed `c`"), "{message}");
+    let through = "export component C { computed c: I64 = 1; fn f() -> I64 { c } \
+                   state a: I64 = f(); view { Text {} } }";
+    let [message] = &messages(through, "E2104")[..] else {
+        panic!("{:#?}", codes(through));
+    };
+    assert!(message.contains("through `f` -> `c`"), "{message}");
+    let resource = "task fetch() -> Result<I64, String> { Ok(1) }\n\
+                    export component C { resource r: Resource<I64, String> { load = fetch(); key = 0; } \
+                    state a = r; view { Text {} } }";
+    let [message] = &messages(resource, "E2104")[..] else {
+        panic!("{:#?}", codes(resource));
+    };
+    assert!(message.contains("the resource `r`"), "{message}");
+    let fine = "export component C { state base = 1; fn f() -> I64 { base * 2 } state a: I64 = f(); \
+                computed c: I64 = a; view { Text {} } }";
+    assert_eq!(
+        codes(fine),
+        [] as [&str; 0],
+        "a fn reading earlier state is fine"
+    );
+}
+
+#[test]
+fn a_computed_reading_itself_is_a_cycle_through_fns_too() {
+    let itself = "export component C { computed a: I64 = a + 1; view { Text {} } }";
+    let [message] = &messages(itself, "E2105")[..] else {
+        panic!("{:#?}", codes(itself));
+    };
+    assert!(message.contains("`a` -> `a`"), "{message}");
+    let through = "export component C { state s = 1; computed a: I64 = f() + s; \
+                   fn f() -> I64 { g() } fn g() -> I64 { a } view { Text {} } }";
+    let [message] = &messages(through, "E2105")[..] else {
+        panic!("{:#?}", codes(through));
+    };
+    assert!(message.contains("`a` -> `f` -> `g` -> `a`"), "{message}");
+    let recursion = "export component C { state s = 3; \
+                     fn f(n: I64) -> I64 { if n <= 0 { 0 } else { f(n - 1) } } \
+                     computed a: I64 = f(s); view { Text {} } }";
+    assert_eq!(
+        codes(recursion),
+        [] as [&str; 0],
+        "a recursive fn is no cycle"
+    );
+}
+
 #[test]
 fn preserve_and_key_are_separate_syntax() {
     let src = r#"component C { view { if a preserve "p" { } for x in xs key x { } } }"#;

@@ -6,13 +6,16 @@
 //!
 //! - **State initialization order.** A `state`'s initializer may read only *source-earlier*
 //!   state; reading a *later* state is `E2104` (there is no "dependencies are clear so a
-//!   forward read is fine" exception — a forward derivation must be a `computed`). Omitting a
+//!   forward read is fine" exception — a forward derivation must be a `computed`), and so is
+//!   reading a `computed` or a `resource`, directly or through the `fn`s it calls. Omitting a
 //!   private state's type is allowed only when its initializer types to a single concrete
 //!   type; a type that cannot be uniquely inferred is a compile error.
 //! - **Computed dependency graph.** A `computed` may reference source-earlier *or* later
-//!   computeds, so lowering builds the whole computed-on-computed dependency graph,
-//!   topologically sorts the computeds into evaluation order, and reports a cycle as `E2105`
-//!   with the full cycle path carried in the diagnostic's related spans.
+//!   computeds, so lowering builds the whole computed-on-computed dependency graph, an edge
+//!   for each computed read directly or through the `fn`s called, topologically sorts the
+//!   computeds into evaluation order, and reports a cycle, a computed reading itself
+//!   included, as `E2105` with the full cycle path, fns and all, in the message and the
+//!   diagnostic's related spans.
 //!
 //! Both passes need to know, for a member's initializer/body, which reactive sources it
 //! reads and what type it has — and the mapping from a member's *name* to its durable
@@ -22,7 +25,7 @@
 //! classification and graph passes unit-testable against a stub before the end-to-end `lower`
 //! (the capability/`lower` section) wires the real tables in.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use viso_behavior::native::SlotCardinality;
 
@@ -84,7 +87,14 @@ pub(crate) fn lower_component(
         view: None,
         derived: DerivedReads::default(),
     };
-    schema.derived = derived_reads(decl, refs, env);
+    let members = derived_members(decl, env);
+    let direct = direct_reads(decl, refs, env, &members);
+    schema.derived = DerivedReads::new(direct.clone());
+    let is_derived = |symbol: SymbolId| members.contains_key(&symbol);
+    let with_derived = WithDerived {
+        env,
+        derived: &is_derived,
+    };
 
     // Classify members into buckets in source order, lowering each to its node. State and
     // computed carry the extra ordering/topology work below, so collect their raw shapes
@@ -142,6 +152,14 @@ pub(crate) fn lower_component(
                     percent.extend(cx.take_percent_defs());
                     diagnostics.extend(cx.into_diagnostics());
                     let reads = collect_reads(refs, env, &init);
+                    let mentions = collect_reads_in(refs, &with_derived, init.syntax());
+                    if let Some(reached) =
+                        reached(&mentions, &direct, &members, |kind| kind != DerivedKind::Fn)
+                            .into_iter()
+                            .next()
+                    {
+                        diagnostics.push(init_reads_derived(span, &reached, &members));
+                    }
                     (expected.unwrap_or(inferred), reads)
                 } else {
                     // No initializer: the type must be the annotation (or unknown).
@@ -223,7 +241,6 @@ pub(crate) fn lower_component(
                 meta.reactive_reads = reads.clone();
                 computed_order.push(ComputedEntry {
                     symbol,
-                    reads,
                     span,
                     node: HirComputed {
                         name: member_name,
@@ -325,36 +342,143 @@ pub(crate) fn lower_component(
     // Computed topology: build the computed-on-computed graph, topologically sort, and on a
     // cycle emit E2105 with the full path. The schema's computeds are stored in evaluation
     // order (or, when a cycle blocks a total order, source order for the tangled members).
-    schema.computeds = order_computeds(computed_order, diagnostics);
+    schema.computeds = order_computeds(computed_order, &direct, &members, diagnostics);
 
     schema
 }
 
-/// The transitive reads of `decl`'s derived members: each `computed` and `fn` reads
-/// the states and inputs it names plus whatever the derived members it names read.
-fn derived_reads(decl: &ComponentDecl, refs: &[ResolvedRef], env: &dyn MemberEnv) -> DerivedReads {
-    let derived: Vec<(SymbolId, crate::syntax::SyntaxNode)> = decl
-        .members()
+/// What a member a read can follow is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DerivedKind {
+    Computed,
+    Fn,
+    Resource,
+}
+
+/// The `computed`s, `fn`s and `resource`s of `decl`, by symbol: what each is and its
+/// name.
+fn derived_members(
+    decl: &ComponentDecl,
+    env: &dyn MemberEnv,
+) -> BTreeMap<SymbolId, (DerivedKind, String)> {
+    decl.members()
         .filter_map(|member| {
-            let (name, node) = match &member {
-                Member::Computed(c) => (token_text(c.name()), c.syntax().clone()),
-                Member::Fn(f) => (token_text(f.name()), f.syntax().clone()),
+            let (kind, name) = match &member {
+                Member::Computed(c) => (DerivedKind::Computed, token_text(c.name())),
+                Member::Fn(f) => (DerivedKind::Fn, token_text(f.name())),
+                Member::Resource(r) => (DerivedKind::Resource, token_text(r.name())),
                 _ => return None,
             };
-            Some((env.member_symbol(&name)?, node))
+            Some((env.member_symbol(&name)?, (kind, name)))
         })
-        .collect();
-    let symbols: BTreeSet<SymbolId> = derived.iter().map(|(s, _)| *s).collect();
-    let is_derived = |symbol: SymbolId| symbols.contains(&symbol);
+        .collect()
+}
+
+/// What each `computed` and `fn` of `decl` names: the states and inputs it reads and
+/// the computeds and fns it mentions.
+fn direct_reads(
+    decl: &ComponentDecl,
+    refs: &[ResolvedRef],
+    env: &dyn MemberEnv,
+    members: &BTreeMap<SymbolId, (DerivedKind, String)>,
+) -> BTreeMap<SymbolId, BTreeSet<SymbolId>> {
+    let is_derived = |symbol: SymbolId| {
+        members
+            .get(&symbol)
+            .is_some_and(|(kind, _)| *kind != DerivedKind::Resource)
+    };
     let with = WithDerived {
         env,
         derived: &is_derived,
     };
-    DerivedReads::new(
-        derived
-            .iter()
-            .map(|(symbol, node)| (*symbol, collect_reads_in(refs, &with, node)))
-            .collect(),
+    decl.members()
+        .filter_map(|member| {
+            let (name, node) = match &member {
+                Member::Computed(c) => (token_text(c.name()), c.body()?.syntax().clone()),
+                Member::Fn(f) => (token_text(f.name()), f.syntax().clone()),
+                _ => return None,
+            };
+            Some((
+                env.member_symbol(&name)?,
+                collect_reads_in(refs, &with, &node),
+            ))
+        })
+        .collect()
+}
+
+/// The members of a kind `stop` takes that `mentions` reaches, following the `fn`s it
+/// calls, each with the fns on the shortest way to it, in the order found.
+fn reached(
+    mentions: &BTreeSet<SymbolId>,
+    direct: &BTreeMap<SymbolId, BTreeSet<SymbolId>>,
+    members: &BTreeMap<SymbolId, (DerivedKind, String)>,
+    stop: impl Fn(DerivedKind) -> bool,
+) -> Vec<(SymbolId, Vec<SymbolId>)> {
+    let mut found = Vec::new();
+    let mut seen: BTreeSet<SymbolId> = BTreeSet::new();
+    let mut queue: VecDeque<(SymbolId, Vec<SymbolId>)> =
+        mentions.iter().map(|&m| (m, Vec::new())).collect();
+    while let Some((symbol, via)) = queue.pop_front() {
+        if !seen.insert(symbol) {
+            continue;
+        }
+        let Some((kind, _)) = members.get(&symbol) else {
+            continue;
+        };
+        if stop(*kind) {
+            found.push((symbol, via));
+        } else if *kind == DerivedKind::Fn {
+            let mut through = via.clone();
+            through.push(symbol);
+            for &next in direct.get(&symbol).into_iter().flatten() {
+                queue.push_back((next, through.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// `name`, or `name` and the `fn`s `via` led to it through, for a message.
+fn path_text(
+    via: &[SymbolId],
+    to: SymbolId,
+    members: &BTreeMap<SymbolId, (DerivedKind, String)>,
+) -> String {
+    via.iter()
+        .chain(std::iter::once(&to))
+        .filter_map(|symbol| members.get(symbol))
+        .map(|(_, name)| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(" -> ")
+}
+
+/// The `E2104` of a `state` initializer at `span` that reads a computed or a resource,
+/// `reached` with the fns it went through.
+fn init_reads_derived(
+    span: TextRange,
+    reached: &(SymbolId, Vec<SymbolId>),
+    members: &BTreeMap<SymbolId, (DerivedKind, String)>,
+) -> Diagnostic {
+    let (to, via) = reached;
+    let what = match members.get(to).map(|(kind, _)| *kind) {
+        Some(DerivedKind::Resource) => "resource",
+        _ => "computed",
+    };
+    let path = path_text(via, *to, members);
+    let through = if via.is_empty() {
+        String::new()
+    } else {
+        format!(" (through {path})")
+    };
+    let name = members.get(to).map_or("", |(_, name)| name.as_str());
+    Diagnostic::error(
+        "E2104",
+        span,
+        format!(
+            "a `state` initializer may not read the {what} `{name}`{through}: states are set \
+             before any computed or resource has a value — read the states it derives from, \
+             or make this a `computed`"
+        ),
     )
 }
 
@@ -372,7 +496,6 @@ struct StateEntry {
 /// A `computed` member captured for the topology pass.
 struct ComputedEntry {
     symbol: Option<SymbolId>,
-    reads: BTreeSet<SymbolId>,
     span: TextRange,
     node: HirComputed,
 }
@@ -424,6 +547,8 @@ fn check_state_order(states: &[StateEntry], diagnostics: &mut Vec<Diagnostic>) {
 /// schema stays well-formed for later passes.
 fn order_computeds(
     computeds: Vec<ComputedEntry>,
+    direct: &BTreeMap<SymbolId, BTreeSet<SymbolId>>,
+    members: &BTreeMap<SymbolId, (DerivedKind, String)>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<HirComputed> {
     let n = computeds.len();
@@ -435,14 +560,18 @@ fn order_computeds(
         }
     }
 
-    // Edges: `deps[i]` = the computed indices `i` depends on (reads that are computeds).
-    let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    // Edges: `deps[i]` = the computed indices `i` depends on: the computeds it reads,
+    // itself included, directly or through the `fn`s it calls, each with those fns.
+    let mut deps: Vec<Vec<(usize, Vec<SymbolId>)>> = vec![Vec::new(); n];
     for (i, c) in computeds.iter().enumerate() {
-        for &read in &c.reads {
-            if let Some(&j) = index_of.get(&read)
-                && j != i
-            {
-                deps[i].push(j);
+        let Some(mentions) = c.symbol.and_then(|symbol| direct.get(&symbol)) else {
+            continue;
+        };
+        for (to, via) in reached(mentions, direct, members, |kind| {
+            kind == DerivedKind::Computed
+        }) {
+            if let Some(&j) = index_of.get(&to) {
+                deps[i].push((j, via));
             }
         }
     }
@@ -462,6 +591,7 @@ fn order_computeds(
                 start,
                 &deps,
                 &computeds,
+                members,
                 &mut visit_state,
                 &mut order,
                 &mut stack,
@@ -482,8 +612,9 @@ fn order_computeds(
 #[allow(clippy::too_many_arguments)]
 fn dfs(
     node: usize,
-    deps: &[Vec<usize>],
+    deps: &[Vec<(usize, Vec<SymbolId>)>],
     computeds: &[ComputedEntry],
+    members: &BTreeMap<SymbolId, (DerivedKind, String)>,
     visit_state: &mut [u8],
     order: &mut Vec<usize>,
     stack: &mut Vec<usize>,
@@ -492,19 +623,21 @@ fn dfs(
 ) {
     visit_state[node] = 1;
     stack.push(node);
-    for &next in &deps[node] {
+    for (next, _) in &deps[node] {
+        let next = *next;
         match visit_state[next] {
             0 => dfs(
                 next,
                 deps,
                 computeds,
+                members,
                 visit_state,
                 order,
                 stack,
                 reported,
                 diagnostics,
             ),
-            1 => report_cycle(next, stack, computeds, reported, diagnostics),
+            1 => report_cycle(next, stack, deps, computeds, members, reported, diagnostics),
             _ => {}
         }
     }
@@ -520,7 +653,9 @@ fn dfs(
 fn report_cycle(
     entry: usize,
     stack: &[usize],
+    deps: &[Vec<(usize, Vec<SymbolId>)>],
     computeds: &[ComputedEntry],
+    members: &BTreeMap<SymbolId, (DerivedKind, String)>,
     reported: &mut Vec<BTreeSet<usize>>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -532,18 +667,28 @@ fn report_cycle(
     }
     reported.push(member_set);
 
+    // The path, each step with the `fn`s it goes through.
+    let mut path = vec![format!("`{}`", computeds[cycle[0]].node.name)];
+    for (at, &from) in cycle.iter().enumerate() {
+        let to = cycle.get(at + 1).copied().unwrap_or(entry);
+        let via = deps[from]
+            .iter()
+            .find(|(next, _)| *next == to)
+            .map_or(&[][..], |(_, via)| via.as_slice());
+        path.extend(
+            via.iter()
+                .filter_map(|symbol| members.get(symbol))
+                .map(|(_, name)| format!("`{name}`")),
+        );
+        path.push(format!("`{}`", computeds[to].node.name));
+    }
     let mut diag = Diagnostic::error(
         "E2105",
         computeds[entry].span,
         format!(
             "`computed` members form a dependency cycle: {}; a `computed` cannot \
              transitively depend on itself",
-            cycle
-                .iter()
-                .chain(std::iter::once(&entry))
-                .map(|&m| format!("`{}`", computeds[m].node.name))
-                .collect::<Vec<_>>()
-                .join(" -> ")
+            path.join(" -> ")
         ),
     );
     // The full cycle path, in traversal order, closing back to the entry.

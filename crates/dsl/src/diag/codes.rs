@@ -907,11 +907,13 @@ component Page {
         code: "E2104",
         severity: Severity::Error,
         stage: Stage::Type,
-        title: "State Initializer Forward Reference",
-        explanation: "A `state` initializer may read only the states declared before it in source order. \
-            States are initialized once, top to bottom, so reading a later state would observe \
-            a value that does not exist yet. Computed values are evaluated on demand and may \
-            refer forward; states may not.",
+        title: "State Initializer Reads Too Early",
+        explanation: "A `state` initializer may read only the states declared before it in source order, \
+            inputs, constants and functions of those. States are initialized once, top to \
+            bottom, so reading a later state would observe a value that does not exist yet, \
+            and no `computed` or `resource` has a value before the states it derives from \
+            are set, also when the initializer reaches one through a `fn`. Computed values \
+            are evaluated on demand and may refer forward; states may not.",
         example: Example::Source(
             r#"component A {
     state total = count * 2;
