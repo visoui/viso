@@ -2,9 +2,10 @@
 //!
 //! The app installs one. A view host that has no [`Persist`] service of its
 //! own when it mounts persists through it, loading before the tree is built,
-//! storing each committed change, and registering a suspend hook on its
-//! window's store that makes the writes durable when the app goes to the
-//! background or the window closes. A host whose component persists nothing
+//! storing what its commits changed a second after the first of them, and
+//! registering a suspend hook on its window's store that stores what still
+//! waits and makes the writes durable when the app goes to the background or
+//! the window closes. A host whose component persists nothing
 //! yet holds the service too, so a hot reload that adds a persisted state
 //! loads it. What did not load or store is
 //! queued for the app to report ([`take_persist_reports`]).
@@ -20,6 +21,17 @@ use crate::ViewHost;
 thread_local! {
     static STORE: RefCell<Option<SharedStore>> = const { RefCell::new(None) };
     static REPORTS: RefCell<Vec<PersistReport>> = const { RefCell::new(Vec::new()) };
+    /// Why the app has no store to install, until a view persisting a state
+    /// mounts and reports it.
+    static ABSENT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Records why the app installs no store: the first view that persists a
+/// state reports it, once, rather than starting from its initializers in
+/// silence.
+#[doc(hidden)]
+pub fn __persistence_absent(why: Option<String>) {
+    ABSENT.with(|absent| *absent.borrow_mut() = why);
 }
 
 /// Installs `store` as the one the views of this thread persist through,
@@ -66,11 +78,20 @@ pub fn __mount_persisted(
 ) {
     let mut view = host.borrow_mut();
     let first = !view.persist_decided();
-    if first
-        && view.services_mut().get_mut::<Persist>().is_none()
-        && let Some(shared) = installed_persistence()
-    {
-        view.services_mut().insert(Persist::new(shared));
+    if first && view.services_mut().get_mut::<Persist>().is_none() {
+        match installed_persistence() {
+            Some(shared) => view.services_mut().insert(Persist::new(shared)),
+            None if view.persists() => {
+                if let Some(why) = ABSENT.with(|absent| absent.borrow_mut().take()) {
+                    queue_persist_reports(vec![PersistReport {
+                        key: "".into(),
+                        code: "E9111",
+                        message: why,
+                    }]);
+                }
+            }
+            None => {}
+        }
     }
     view.load_persisted(states);
     view.link_shared(states);

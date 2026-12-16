@@ -376,6 +376,9 @@ pub struct ViewHost {
     /// The resources mounted, which a `reload()` finds by their state.
     pub(crate) resources: Vec<std::rc::Weak<crate::resources::Resource>>,
     persist: Persisting,
+    /// Whether a store of the changed `@persist` states is waiting out
+    /// [`PERSIST_DELAY`].
+    persist_due: bool,
     persist_reports: Vec<PersistReport>,
     /// The encoded bytes of each asset the view can show, by resource,
     /// ascending.
@@ -425,6 +428,12 @@ struct Sink {
     routes: Box<[crate::attach::Route]>,
     scope: Scope,
 }
+
+/// How long a view waits after a write to a `@persist` state before it
+/// stores the states that changed: the writes in between, a drag's or a
+/// typist's, coalesce into one encode and one write, as a game stores at most
+/// once a second. A suspend, and the view going, store what is left at once.
+const PERSIST_DELAY: Duration = Duration::from_secs(1);
 
 /// Where a view's `@persist` states load from and are stored, decided at the
 /// first [`ViewHost::load_persisted`].
@@ -681,6 +690,7 @@ impl ViewHost {
             pools: Vec::new(),
             resources: Vec::new(),
             persist: Persisting::Unmounted,
+            persist_due: false,
             persist_reports: Vec::new(),
             assets: Vec::new(),
             shaders: Vec::new(),
@@ -1752,27 +1762,57 @@ impl ViewHost {
             _ => None,
         };
         if !self.written.is_empty() {
-            self.store_written();
+            self.store_written(cells);
         }
     }
 
-    /// Stores each `@persist` state the last dispatch wrote, or a cell it is
-    /// linked to may have changed, if its value changed: a write to another
-    /// state compares and encodes none.
-    fn store_written(&mut self) {
+    /// Has the `@persist` states stored [`PERSIST_DELAY`] from now when the
+    /// last dispatch wrote one, or changed a cell one is linked to: a write
+    /// to another state compares and encodes none, and the writes until then
+    /// are stored together. Where `cells` runs no tasks they are stored now.
+    fn store_written(&mut self, cells: &mut dyn StateCells) {
         let (Persisting::Active(persistence), Some(index)) =
-            (&mut self.persist, self.instance.component())
+            (&self.persist, self.instance.component())
         else {
             return;
         };
+        if self.persist_due {
+            return;
+        }
         let module = Rc::clone(self.vm.module());
-        for slot in module.layout(index).persist.iter() {
+        let changed = module.layout(index).persist.iter().any(|slot| {
             let at = slot.slot as usize;
-            if (self.written.contains(&at) || self.mirror.get(at).is_some_and(Option::is_some))
-                && let Some(value) = self.instance.states().get(at)
-            {
-                persistence.store_changed(slot, value);
-            }
+            self.written.contains(&at)
+                || (self.mirror.get(at).is_some_and(Option::is_some)
+                    && self
+                        .instance
+                        .states()
+                        .get(at)
+                        .is_some_and(|value| persistence.differs(slot, value)))
+        });
+        if !changed {
+            return;
+        }
+        let host = Weak::clone(&self.this);
+        let future: TaskFuture = Box::pin(async move {
+            crate::timers::sleep(PERSIST_DELAY).await;
+            Some(Box::new(move |cx: &mut UpdateCx<'_>| {
+                let Some(host) = host.upgrade() else {
+                    return;
+                };
+                let Ok(mut host) = host.try_borrow_mut() else {
+                    return;
+                };
+                host.persist_due = false;
+                host.sync(&Scope::EMPTY, &*cx);
+                host.store_persisted();
+            }) as viso_ui::Continuation)
+        });
+        let spawned = self.root.and_then(|root| cells.spawn(root, future));
+        if spawned.is_some() {
+            self.persist_due = true;
+        } else {
+            self.store_persisted();
         }
     }
 
@@ -1916,6 +1956,7 @@ impl ViewHost {
         }
         self.sync(&Scope::EMPTY, cells);
         self.store_persisted();
+        self.persist_due = false;
         if let Persisting::Active(persistence) = &mut self.persist
             && let Err(message) = persistence.flush()
         {
@@ -1931,6 +1972,13 @@ impl ViewHost {
     /// states persist.
     pub fn persist_decided(&self) -> bool {
         !matches!(self.persist, Persisting::Unmounted)
+    }
+
+    /// Whether the component marks a state `@persist`.
+    pub fn persists(&self) -> bool {
+        self.instance
+            .component()
+            .is_some_and(|index| !self.vm.module().layout(index).persist.is_empty())
     }
 
     /// Whether the states persist through a [`Persist`] service.
@@ -2135,6 +2183,11 @@ impl ViewHost {
     /// assets, `next`'s own taking over the same resources; the shader table
     /// is `next`'s, which its controls index.
     pub fn reload(&mut self, mut next: ViewHost) {
+        // A rebuild cancels the delayed store with the root it frees.
+        if self.persist_due {
+            self.store_persisted();
+            self.persist_due = false;
+        }
         *next.vm.services_mut() = std::mem::take(self.vm.services_mut());
         next.events = std::mem::take(&mut self.events);
         next.event_sink = self.event_sink.take();
@@ -2156,6 +2209,16 @@ impl ViewHost {
         next.assets = std::mem::take(&mut self.assets);
         next.set_assets(given);
         *self = next;
+    }
+}
+
+impl Drop for ViewHost {
+    /// A view going stores the `@persist` writes still waiting out
+    /// [`PERSIST_DELAY`]; its task went with its root.
+    fn drop(&mut self) {
+        if self.persist_due {
+            self.store_persisted();
+        }
     }
 }
 

@@ -323,8 +323,13 @@ fn a_view_without_a_store_of_its_own_persists_through_the_installed_one() {
     load(&mut rt);
     assert_eq!(rt.store.suspend_hook_count(), 1);
     rt.click();
-    assert_eq!(store.keys(), ["clicks", "title"], "stored at the commit");
+    assert!(
+        store.keys().is_empty(),
+        "the writes wait to coalesce: {:?}",
+        store.keys()
+    );
     rt.store.suspend(&rt.states);
+    assert_eq!(store.keys(), ["clicks", "title"], "stored at the suspend");
     assert!(rt.reports().is_empty());
     assert_eq!(
         rt.store.suspend_hook_count(),
@@ -384,6 +389,68 @@ fn an_ungranted_view_reports_and_stores_nothing() {
     assert!(store.keys().is_empty());
     rt.reload(SOURCE);
     assert!(rt.reports().is_empty(), "each state reports once");
+}
+
+#[test]
+fn an_app_with_no_place_for_its_data_says_so_once() {
+    viso_view::install_persistence(None);
+    viso_view::__persistence_absent(Some("no place here".into()));
+    let blob = build_view_package_for(SOURCE, &origin(), profile(true)).expect("packages");
+    let quiet = build_view_package_for(
+        "export component Plain { state n = 0; view { Text(\"{n}\") } }",
+        &origin(),
+        profile(true),
+    )
+    .expect("packages");
+    let load = |blob: &[u8]| {
+        let mut rt = Rt::default();
+        let view = load_view_with(
+            blob,
+            &mut rt.store,
+            &mut rt.states,
+            &mut rt.bindings,
+            &mut rt.lists,
+            ViewLoad::default(),
+        )
+        .expect("loads");
+        rt.view = view.host;
+        rt
+    };
+    drop(load(&quiet));
+    assert!(
+        viso_view::take_persist_reports().is_empty(),
+        "it persists nothing"
+    );
+    drop(load(&blob));
+    drop(load(&blob));
+    let reports = viso_view::take_persist_reports();
+    let messages: Vec<_> = reports.iter().map(|r| (r.code, &*r.message)).collect();
+    assert_eq!(messages, [("E9111", "no place here")], "once");
+    viso_view::__persistence_absent(None);
+}
+
+#[test]
+fn a_sensitive_state_does_not_persist() {
+    let source = r#"
+export component Login {
+    @persist("token")
+    @sensitive
+    state token = "";
+    view { Text(token) }
+}
+"#;
+    let compiled = compile_file_for(source, &origin(), Natives::standard(), profile(true));
+    let errors: Vec<_> = compiled.errors().collect();
+    let [error] = &errors[..] else {
+        panic!("{:#?}", compiled.diagnostics);
+    };
+    assert_eq!(error.code, "E9106");
+    assert!(
+        error.message.contains("`token` is `@sensitive`"),
+        "{}",
+        error.message
+    );
+    assert_eq!(error.related.len(), 1, "points at the other mark");
 }
 
 #[test]

@@ -179,9 +179,12 @@ mod tests {
             first.click();
             first.click();
             assert_eq!(first.label(), "2 in all, 2 this run");
-            assert!(memory.get("tally.count").is_some(), "stored at the commit");
-            assert_eq!(memory.keys(), ["tally.count"], "`taps` is not persisted");
+            assert!(
+                memory.get("tally.count").is_none(),
+                "the writes wait a second, to coalesce"
+            );
             first.store.suspend(&first.states);
+            assert_eq!(memory.keys(), ["tally.count"], "`taps` is not persisted");
             assert!(viso_view::take_persist_reports().is_empty());
             drop(first);
 

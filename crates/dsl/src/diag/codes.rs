@@ -3880,7 +3880,8 @@ system Timer implements FixedUpdate {
             key must be unique, the state's type must be persistable, the package must grant \
             the `storage.persist` capability, and the attribute applies only to `state`. A \
             component persisting state must be a view's own component, not one mounted inside \
-            another component's view, because each key holds one value.",
+            another component's view, because each key holds one value. A `@sensitive` state \
+            never reaches the disk, so it does not persist.",
         example: Example::Source(
             r#"import viso::game::{FixedUpdate, FixedFrame};
 

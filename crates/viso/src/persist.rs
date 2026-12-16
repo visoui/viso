@@ -1,9 +1,11 @@
 //! The store the app's views persist their `@persist` states, and its
 //! windows their places, through, installed at launch: a directory store in `persist/` under the app's data
 //! directory, opened the first time a state is persisted, or the page
-//! origin's `localStorage` on the web. Each view stores every committed
-//! change; a suspend — the app going to the background, a window closing,
-//! the loop ending — makes the writes durable.
+//! origin's `localStorage` on the web. Each view stores what its commits
+//! changed a second after the first of them; a suspend — the app going to
+//! the background, a window closing, the loop ending — stores what still
+//! waits and makes the writes durable. Where the OS names no place, the
+//! first view persisting a state reports it once.
 
 use viso_ui::{NodeStore, StateStore};
 use viso_view::persist::SharedStore;
@@ -14,6 +16,12 @@ use viso_view::persist::{DirStore, LazyStore};
 /// names no place for it.
 pub(crate) fn install(app: &str) {
     let store = store(app);
+    viso_view::__persistence_absent(store.is_none().then(|| {
+        format!(
+            "the OS names no place for the data of `{app}` here, so the `@persist` states \
+             start from their initializers and are not stored"
+        )
+    }));
     crate::places::install(store.clone());
     viso_view::install_persistence(store);
 }

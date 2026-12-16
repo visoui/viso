@@ -335,6 +335,26 @@ fn read_conversion(dec: &mut Decoder<'_>, depth: u32) -> Result<Conversion, Deco
     })
 }
 
+/// Whether `ty` reaches a native type, not through a declaration.
+fn reaches_native(ty: &TypeDesc) -> bool {
+    match ty {
+        TypeDesc::Native(_) => true,
+        TypeDesc::Int(_)
+        | TypeDesc::F32
+        | TypeDesc::F64
+        | TypeDesc::Unit
+        | TypeDesc::Plain(_)
+        | TypeDesc::Named(_) => false,
+        TypeDesc::Tuple(types) => types.iter().any(reaches_native),
+        TypeDesc::List(t)
+        | TypeDesc::Option(t)
+        | TypeDesc::Range(t)
+        | TypeDesc::RangeInclusive(t) => reaches_native(t),
+        TypeDesc::Result(a, b) | TypeDesc::Resource(a, b) => reaches_native(a) || reaches_native(b),
+        TypeDesc::Fn(params, ret) => params.iter().any(reaches_native) || reaches_native(ret),
+    }
+}
+
 fn write_sources(enc: &mut Encoder, fields: &[FieldSource]) {
     write_list(enc, fields, |enc, field| match field {
         FieldSource::Old(index, c) => {
@@ -445,6 +465,43 @@ impl ValueSchema {
             visiting: Vec::new(),
         }
         .equal(&self.root, &other.root)
+    }
+
+    /// The schema with each record and enum given the identity of the one of
+    /// its name in `current`, a schema whose identities another fingerprint
+    /// version minted: identities of two versions are never compared, so
+    /// they pair by name. `None` when a declaration has no one of its name
+    /// there, or shares its name, or the type reaches a native type, whose
+    /// identity pairs with nothing else.
+    pub fn paired_by_name(&self, current: &ValueSchema) -> Option<ValueSchema> {
+        let mut decls = self.decls.to_vec();
+        for decl in &mut decls {
+            let named = |schema: &ValueSchema| {
+                let mut of = schema.decls.iter().filter(|d| d.name == decl.name);
+                match (of.next(), of.next()) {
+                    (Some(one), None) => Some(one.id),
+                    _ => None,
+                }
+            };
+            named(self)?;
+            decl.id = named(current)?;
+        }
+        let native = |ty: &TypeDesc| reaches_native(ty);
+        let fields = |fields: &[FieldDesc]| fields.iter().any(|f| native(&f.ty));
+        let reaches = native(&self.root)
+            || self.decls.iter().any(|decl| match &decl.body {
+                DeclBody::Record(f) => fields(f),
+                DeclBody::Enum(variants) => variants.iter().any(|v| match &v.payload {
+                    PayloadDesc::Unit => false,
+                    PayloadDesc::Tuple(types) => types.iter().any(native),
+                    PayloadDesc::Record(f) => fields(f),
+                }),
+                DeclBody::Opaque => false,
+            });
+        (!reaches).then(|| ValueSchema {
+            root: self.root.clone(),
+            decls: decls.into(),
+        })
     }
 
     /// Every chunk the schema names: its field defaults.
@@ -954,6 +1011,29 @@ mod tests {
             ty,
             default,
         }
+    }
+
+    #[test]
+    fn identities_of_another_version_pair_by_name() {
+        let old = record(vec![field("best", I32, None)]);
+        let mut current = old.clone();
+        current.decls[0].id = StableId { hi: 7, lo: 7 };
+        assert!(!old.same(&current), "the identities differ");
+        let paired = old.paired_by_name(&current).expect("pairs");
+        assert!(paired.same(&current));
+
+        let mut renamed = current.clone();
+        renamed.decls[0].name = "Other".into();
+        assert_eq!(old.paired_by_name(&renamed), None, "no one of its name");
+        let mut twice = current.clone();
+        twice.decls = vec![current.decls[0].clone(), current.decls[0].clone()].into();
+        assert_eq!(old.paired_by_name(&twice), None, "two of its name");
+        let native = record(vec![field("clip", TypeDesc::Native(5), None)]);
+        assert_eq!(
+            native.paired_by_name(&native),
+            None,
+            "a native pairs with nothing"
+        );
     }
 
     #[test]

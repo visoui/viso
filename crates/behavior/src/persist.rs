@@ -489,30 +489,26 @@ impl Stored {
         enc.into_bytes()
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Stored, DecodeError> {
+    /// The stored value, and the [`FINGERPRINT_VERSION`] its schema's
+    /// identities were minted with.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<(Stored, u32), DecodeError> {
         let mut dec = Decoder::new(bytes);
         let offset = dec.position();
-        let (at, found) = match *dec.read_array::<4>()? {
-            MAGIC => (dec.position(), dec.read_u32()?),
-            MAGIC_V1 => (offset, 1),
+        let version = match *dec.read_array::<4>()? {
+            MAGIC => dec.read_u32()?,
+            MAGIC_V1 => 1,
             _ => return Err(DecodeError::Malformed { offset }),
         };
-        if found != FINGERPRINT_VERSION {
-            return Err(DecodeError::Version {
-                offset: at,
-                found,
-                expected: FINGERPRINT_VERSION,
-            });
-        }
         let spelling = dec.read_str()?.into();
         let schema = ValueSchema::decode(&mut dec)?;
         let value = read_value(&mut dec)?;
         dec.finish()?;
-        Ok(Stored {
+        let stored = Stored {
             spelling,
             schema,
             value,
-        })
+        };
+        Ok((stored, version))
     }
 
     /// The value as one of `slot`'s type: kept when the type is the same,
@@ -609,15 +605,19 @@ impl Persistence {
         let Some(blob) = self.store.load(&slot.key)? else {
             return Ok(None);
         };
-        let stored = Stored::decode(&blob).map_err(|error| match error {
-            DecodeError::Version {
-                found, expected, ..
-            } => format!(
-                "it was stored by a build whose type identities are of fingerprint version \
-                 {found}, and this build's are of version {expected}, so it is not loaded"
-            ),
-            _ => "the stored value is malformed".to_owned(),
-        })?;
+        let (mut stored, version) =
+            Stored::decode(&blob).map_err(|_| "the stored value is malformed".to_owned())?;
+        // Identities another version minted pair with this build's by name.
+        if version != FINGERPRINT_VERSION {
+            stored.schema = stored.schema.paired_by_name(&slot.schema).ok_or_else(|| {
+                format!(
+                    "it was stored by a build whose type identities are of fingerprint version \
+                     {version}, and this build's are of version {FINGERPRINT_VERSION}; its \
+                     records and enums do not pair with this build's by name, so it is not \
+                     loaded"
+                )
+            })?;
+        }
         stored.into_slot(slot, module, vm, instance).map(Some)
     }
 
@@ -629,6 +629,11 @@ impl Persistence {
     /// Whether the value of `key` was loaded or stored.
     pub fn knows(&self, key: &str) -> bool {
         self.written.contains_key(key)
+    }
+
+    /// Whether `value` is not what the store holds for `slot`.
+    pub fn differs(&self, slot: &PersistSlot, value: &Value) -> bool {
+        self.written.get(&slot.key) != Some(value)
     }
 
     /// Stores `value` for `slot` unless it is what the store holds; returns
@@ -695,7 +700,7 @@ mod tests {
             value: Value::List(Rc::new(vec![Value::Str(Rc::new("a".into()))])),
         };
         let blob = stored.encode();
-        assert_eq!(Stored::decode(&blob), Ok(stored));
+        assert_eq!(Stored::decode(&blob), Ok((stored, FINGERPRINT_VERSION)));
         for cut in 0..blob.len() {
             assert!(Stored::decode(&blob[..cut]).is_err());
         }
@@ -705,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blob_of_other_fingerprints_is_refused_and_one_from_before_them_is_read() {
+    fn a_blob_of_another_fingerprint_reads_with_its_version() {
         let stored = Stored {
             spelling: "F64".into(),
             schema: ValueSchema {
@@ -719,15 +724,11 @@ mod tests {
         bumped[4..8].copy_from_slice(&(FINGERPRINT_VERSION + 1).to_le_bytes());
         assert_eq!(
             Stored::decode(&bumped),
-            Err(DecodeError::Version {
-                offset: 4,
-                found: FINGERPRINT_VERSION + 1,
-                expected: FINGERPRINT_VERSION,
-            })
+            Ok((stored.clone(), FINGERPRINT_VERSION + 1))
         );
         let mut before = MAGIC_V1.to_vec();
         before.extend_from_slice(&blob[8..]);
-        assert_eq!(Stored::decode(&before), Ok(stored));
+        assert_eq!(Stored::decode(&before), Ok((stored, 1)));
     }
 
     #[test]

@@ -475,6 +475,22 @@ impl Domains {
                             continue;
                         };
                         let name = name_of(s.name());
+                        if let Some(sensitive) = has_attribute(member.syntax(), "sensitive") {
+                            let mut error = Diagnostic::error(
+                                "E9106",
+                                attr.text_range(),
+                                format!(
+                                    "`{name}` is `@sensitive`, which the disk must never hold, \
+                                     so it cannot `@persist`"
+                                ),
+                            );
+                            error.related.push(Related::new(
+                                sensitive.text_range(),
+                                "marked sensitive here",
+                            ));
+                            diagnostics.push(error);
+                            continue;
+                        }
                         let symbol = env.member_symbol(&name);
                         let state = states
                             .iter()

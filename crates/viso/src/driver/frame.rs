@@ -178,6 +178,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         self.harness.adopt(&mut ws);
         self.adopt_tape(&ws);
         self.windows.push(ws);
+        // What the window's views could not load, or persist at all.
+        persist::report();
         // A link or file that came before the window opens now.
         self.open_pending(cx);
     }

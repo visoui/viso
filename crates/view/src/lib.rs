@@ -82,8 +82,8 @@ pub use package::{
     ViewPackageView, ViewShader, ViewState, load_static_view, load_view, load_view_with,
 };
 pub use persistence::{
-    __load_persisted, __mount_persisted, install_persistence, installed_persistence,
-    queue_persist_reports, take_persist_reports,
+    __load_persisted, __mount_persisted, __persistence_absent, install_persistence,
+    installed_persistence, queue_persist_reports, take_persist_reports,
 };
 pub use regions::{
     __mount_embedded, ArmTemplate, CLOSED, CellRef, EffectTemplate, EnvTemplate, GroupTemplate,
@@ -121,6 +121,7 @@ pub use widget::{RustWidget, WidgetEvents, WidgetImpl, check_widgets};
 /// sessions' leave to open devices.
 pub fn end_run() {
     install_persistence(None);
+    __persistence_absent(None);
     drop(take_persist_reports());
     install_clipboard(None);
     install_appearance(None);
