@@ -5930,6 +5930,46 @@ mod tests {
         assert_eq!(color_glyphs.len(), 1, "and draws once it is back");
     }
 
+    /// An Apple emoji, whose color strikes the face's bytes leave out, paints
+    /// on the worker from the face's live platform font: none is left to the
+    /// main thread.
+    #[cfg(all(
+        feature = "rasterizer",
+        any(target_os = "macos", target_os = "ios"),
+        not(feature = "headless")
+    ))]
+    #[test]
+    fn the_worker_paints_an_emoji_only_the_platform_draws() {
+        let mut gpu = headless();
+        let mut shaper = tiny_shaper();
+        let emoji = request("🥟", 20.0);
+        shaper.shape_at(&mut gpu, slot(0), &emoji, 1.0, None);
+        let mut updated = Vec::new();
+        let mut platform = false;
+        while shaper.has_pending_work() {
+            shaper.wait_idle();
+            shaper.pump(&mut gpu, Duration::MAX, Some(Duration::MAX), &mut updated);
+            platform |= (shaper.fate.iter()).any(|(key, fate)| {
+                key.kind == GlyphImageKind::ColorRgba8 && matches!(fate, Fate::Platform)
+            });
+        }
+        assert!(!platform, "the emoji is not left to the main thread");
+        let Content::Text { color_glyphs, .. } =
+            shaper.shape_at(&mut gpu, slot(0), &emoji, 1.0, None)
+        else {
+            panic!("text content");
+        };
+        assert_eq!(color_glyphs.len(), 1, "and draws");
+        let key = *shaper.color_uv.keys().next().expect("a painted emoji");
+        let (bytes, index) = shaper.face_bytes(key.face).expect("the face's bytes");
+        let face = ttf_parser::Face::parse(bytes, index).expect("a face");
+        let tables = face.tables();
+        assert!(
+            tables.sbix.is_none() && tables.cbdt.is_none() && tables.colr.is_none(),
+            "the face's bytes keep no color table"
+        );
+    }
+
     /// A glyph whose outline only the platform draws (PingFang's `hvgl`)
     /// rasterizes on the worker from the face's live platform font: none is
     /// left to the main thread's platform raster, and every one draws.

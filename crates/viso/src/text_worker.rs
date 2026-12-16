@@ -12,13 +12,14 @@
 //! What comes back is the paragraph's complete line set, which the main thread
 //! commits atomically in place of the last good one.
 //!
-//! Color glyphs a face's own tables paint are painted here too, and so are the
-//! glyphs of an outline only the platform draws (Apple's `hvgl`, PingFang's),
-//! through the live platform font the main thread hands over with the face.
-//! System fallback resolution and the platform's color glyphs stay on the main
-//! thread. When a cluster has no face yet, the worker reports it as a need; the
-//! main thread resolves it, hands the face over, and lays the paragraph out
-//! again.
+//! Color glyphs are painted here too, from the face's own tables or, when its
+//! bytes keep none (Apple's emoji strikes), through the live platform font the
+//! main thread hands over with the face; so are the glyphs of an outline only
+//! the platform draws (Apple's `hvgl`, PingFang's). System fallback resolution
+//! stays on the main thread, and so does a platform glyph of a face whose
+//! platform font the worker was not given. When a cluster has no face yet, the
+//! worker reports it as a need; the main thread resolves it, hands the face
+//! over, and lays the paragraph out again.
 
 use std::borrow::Borrow;
 use std::collections::VecDeque;
@@ -1304,21 +1305,29 @@ impl WorkerState {
         (key, platform.or(drawn))
     }
 
-    /// The color glyph `key` painted from its face's color tables.
+    /// The color glyph `key` painted from its face's color tables, or by the
+    /// platform when the face's bytes keep none (Apple's emoji strikes).
     #[cfg(feature = "rasterizer")]
     fn color_of(&mut self, key: GlyphKey) -> Colored {
         let painted = self.faces.get(&key.face).and_then(|face| {
             rasterize_color(&face.bytes, face.index, key.glyph, key.bucket)
                 .filter(|glyph| glyph.width > 0 && glyph.height > 0)
         });
+        let painted = painted.or_else(|| self.platform_color(key));
         (key, painted)
     }
 
-    /// No rasterizer paints a face's color tables: every color glyph is the
+    /// No rasterizer paints a face's color tables: a color glyph is the
     /// platform's.
     #[cfg(not(feature = "rasterizer"))]
     fn color_of(&mut self, key: GlyphKey) -> Colored {
-        (key, None)
+        (key, self.platform_color(key))
+    }
+
+    /// The color glyph `key` painted by the face's platform font.
+    fn platform_color(&mut self, key: GlyphKey) -> Option<ColorGlyph> {
+        (self.platform.paint(key.face, key.glyph, key.bucket))
+            .filter(|glyph| glyph.width > 0 && glyph.height > 0)
     }
 
     /// The quadratic curves of `key`'s glyph.

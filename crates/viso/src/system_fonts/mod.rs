@@ -311,6 +311,15 @@ mod declining {
         ) -> Option<viso_text::CoverageBitmap> {
             None
         }
+
+        pub fn paint(
+            &mut self,
+            _face: viso_text::FontFaceId,
+            _glyph: viso_text::GlyphId,
+            _pixels_per_em: u16,
+        ) -> Option<viso_text::ColorGlyph> {
+            None
+        }
     }
 
     impl viso_text::ColorGlyphRasterizer for NoColorRaster {

@@ -238,7 +238,8 @@ mod color {
     }
 
     /// A registered face's live `CTFont`, handed to the text worker so it
-    /// draws the face's proprietary-outline glyphs off the main thread.
+    /// draws the face's proprietary-outline and color glyphs off the main
+    /// thread.
     pub struct WorkerFont(CFRetained<CTFont>);
 
     // SAFETY: a `CTFont` is immutable, and Apple documents font objects as safe
@@ -304,13 +305,31 @@ mod color {
             pixels_per_em: u16,
             ink: u8,
         ) -> Option<viso_text::CoverageBitmap> {
+            rasterize_coverage_glyph(self.font(face, pixels_per_em)?, glyph.0, ink)
+        }
+
+        /// The color glyph `glyph` painted through CoreText, as
+        /// [`CoreTextColorRaster`] paints it; `None` when the face was not
+        /// handed over or the glyph paints nothing.
+        pub fn paint(
+            &mut self,
+            face: FontFaceId,
+            glyph: GlyphId,
+            pixels_per_em: u16,
+        ) -> Option<ColorGlyph> {
+            let ppem = clamp_ppem(pixels_per_em);
+            rasterize_glyph(self.font(face, ppem)?, glyph.0, ppem)
+        }
+
+        /// The handed-over `face` at `pixels_per_em`, sized on first use.
+        fn font(&mut self, face: FontFaceId, pixels_per_em: u16) -> Option<&CTFont> {
             let ppem = clamp_ppem(pixels_per_em);
             let entry = self.faces.get_mut(&face)?;
             let base = &entry.base.0;
             let font = (entry.by_ppem)
                 .entry(ppem)
                 .or_insert_with(|| WorkerFont(sized(base, ppem)));
-            rasterize_coverage_glyph(&font.0, glyph.0, ink)
+            Some(&font.0)
         }
     }
 
