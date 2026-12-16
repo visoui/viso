@@ -929,6 +929,14 @@ impl GradientStore {
         self.entries.get(id.index() as usize)
     }
 
+    /// The gradient-atlas row of each retained gradient that samples one.
+    pub(crate) fn lut_rows(&self) -> impl Iterator<Item = f32> + '_ {
+        self.entries
+            .iter()
+            .filter(|e| e.instance.use_lut != 0)
+            .map(|e| e.instance.lut_v)
+    }
+
     /// Number of live entries.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -1465,6 +1473,13 @@ pub const PARALLEL_PATH_COMMANDS: usize = 4096;
 const JOB_COMMANDS: usize = 1024;
 
 impl VectorPathStore {
+    /// The gradient-atlas row of each retained path a gradient paints.
+    pub(crate) fn lut_rows(&self) -> impl Iterator<Item = f32> + '_ {
+        self.entries
+            .iter()
+            .filter_map(|e| e.paint.ramp.map(|ramp| ramp.lut_v))
+    }
+
     /// Reset the cursor for a new frame, keeping entries (and their cached
     /// tessellations) to diff against.
     pub fn begin_frame(&mut self) {

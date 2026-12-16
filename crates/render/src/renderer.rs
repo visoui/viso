@@ -3763,15 +3763,34 @@ impl Renderer {
     /// The row of the gradient atlas holding `paint`'s ramp, and the atlas
     /// generation it was baked in.
     fn ramp_row(&mut self, paint: &crate::primitive::GradientPaint) -> (f32, u32) {
-        let (stops, interp, extend) = (&paint.stops, paint.interp, paint.extend);
+        self.lut_row(&paint.stops, paint.interp, paint.extend)
+            .unwrap_or((0.0, u32::MAX))
+    }
+
+    /// The gradient-atlas row baked with the ramp of `stops`, `interp` and
+    /// `extend`, and the atlas generation: a full atlas first frees every
+    /// row no retained gradient or path samples, so a ramp baked over is one
+    /// nothing draws any more. `None` when every row is sampled.
+    fn lut_row(
+        &mut self,
+        stops: &[crate::primitive::GradientStop],
+        interp: InterpolationSpace,
+        extend: viso_math::ExtendMode,
+    ) -> Option<(f32, u32)> {
+        if let LutAlloc::Row { v, epoch } = self.gradient_lut.alloc_ramp(stops, interp, extend) {
+            return Some((v, epoch));
+        }
+        let live = self
+            .scene
+            .gradients
+            .lut_rows()
+            .chain(self.scene.paths.lut_rows());
+        if self.gradient_lut.release(live) == 0 {
+            return None;
+        }
         match self.gradient_lut.alloc_ramp(stops, interp, extend) {
-            LutAlloc::Row { v, epoch } => (v, epoch),
-            // The atlas wiped and re-based on overflow; the retry lands in
-            // the freshly cleared atlas.
-            LutAlloc::Overflow => match self.gradient_lut.alloc_ramp(stops, interp, extend) {
-                LutAlloc::Row { v, epoch } => (v, epoch),
-                LutAlloc::Overflow => (0.0, u32::MAX),
-            },
+            LutAlloc::Row { v, epoch } => Some((v, epoch)),
+            LutAlloc::Overflow => None,
         }
     }
 
@@ -3925,18 +3944,8 @@ impl Renderer {
         // the renderer-internal atlas and samples it.
         let use_lut = gradient.stops.len() >= 3 || gradient.interp != InterpolationSpace::LinearRgb;
         let lut_v = if use_lut {
-            let (stops, interp, extend) = (&gradient.stops, gradient.interp, gradient.extend);
-            match self.gradient_lut.alloc_ramp(stops, interp, extend) {
-                LutAlloc::Row { v, .. } => v,
-                LutAlloc::Overflow => {
-                    // The atlas wiped and re-based on overflow; the
-                    // retry lands in the freshly cleared atlas.
-                    match self.gradient_lut.alloc_ramp(stops, interp, extend) {
-                        LutAlloc::Row { v, .. } => v,
-                        LutAlloc::Overflow => 0.0,
-                    }
-                }
-            }
+            self.lut_row(&gradient.stops, gradient.interp, gradient.extend)
+                .map_or(0.0, |(v, _)| v)
         } else {
             0.0
         };

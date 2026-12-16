@@ -10,13 +10,14 @@
 //!
 //! The bake is keyed ([`LutKey`]): a repeated gradient hits the same row with
 //! **zero** rebaking, so a static gradient is built once and never recreated
-//! per frame. Rows are assigned top to bottom; when the atlas fills it wipes
-//! generationally (the [`epoch`](GradientLutAtlas::epoch) bumps) and callers
-//! re-key.
+//! per frame. Rows are assigned top to bottom. A full atlas frees no row on its
+//! own: the caller, which knows which rows its draws still sample, hands
+//! those to [`release`](GradientLutAtlas::release), and every other row is
+//! free for the ramps to come, so no draw ever samples a row baked over.
 //!
 //! Structurally a sibling of [`ColorAtlas`](crate::color_atlas::ColorAtlas):
-//! the same CPU-backing / dirty-rect / generational-wipe lifecycle, but the
-//! packing is a trivial row cursor rather than a max-rects packer, and rows are
+//! the same CPU-backing / dirty-rect lifecycle, but the packing is a row
+//! cursor and a free list rather than a max-rects packer, and rows are
 //! content-addressed by [`LutKey`] instead of blitted from an external bitmap.
 //! Like the other atlases, the GPU [`TextureId`] is created once by the caller;
 //! this type never touches the device.
@@ -100,9 +101,9 @@ pub enum LutAlloc {
         /// The generation this row belongs to.
         epoch: u32,
     },
-    /// The atlas has no free row even after a wipe (more distinct live
-    /// gradients than [`GradientLutAtlas`] has rows). The atlas wiped
-    /// generationally; the caller re-keys its live gradients and retries.
+    /// The atlas has no free row. Nothing was baked over: the caller
+    /// [`release`](GradientLutAtlas::release)s the rows no draw samples and
+    /// retries.
     Overflow,
 }
 
@@ -126,13 +127,15 @@ pub struct GradientLutAtlas {
     texture: TextureId,
     /// Cache of baked keys → row index, so a repeated gradient never rebakes.
     cache: HashMap<LutKey, u32>,
-    /// Next free row (rows are assigned top to bottom until full).
+    /// Next row never used (rows are assigned top to bottom until full).
     next_row: u32,
+    /// Rows [`release`](Self::release) freed, taken before `next_row`.
+    free: Vec<u32>,
     /// Dirty row span since the last [`take_dirty`](Self::take_dirty), as
     /// `(first_row, row_count)`, or `None` when nothing changed.
     dirty: Option<(u32, u32)>,
-    /// Generational epoch; bumped on every overflow wipe so callers invalidate
-    /// row caches keyed on it.
+    /// Generational epoch; bumped whenever a release frees a row, so a key
+    /// holding a row's `v` tells the ramp baked there apart from the next.
     epoch: u32,
     /// The key a lookup builds in place, so a hit allocates nothing.
     probe: LutKey,
@@ -169,6 +172,7 @@ impl GradientLutAtlas {
             texture,
             cache: HashMap::new(),
             next_row: 0,
+            free: Vec::new(),
             dirty: None,
             epoch: 0,
             probe: LutKey::new(&[], InterpolationSpace::LinearRgb, ExtendMode::Clamp),
@@ -195,8 +199,8 @@ impl GradientLutAtlas {
         self.format.bytes_per_texel()
     }
 
-    /// The current generation. Bumps on every overflow wipe; callers key their
-    /// cached `lut_v` on it and re-alloc after a change.
+    /// The current generation. Bumps whenever a release frees a row; callers
+    /// key their cached `lut_v` on it.
     pub fn epoch(&self) -> u32 {
         self.epoch
     }
@@ -212,9 +216,9 @@ impl GradientLutAtlas {
     /// A cache hit returns the existing row's texture-`v` with **no** rebake —
     /// this is the "static gradient built once, never recreated per frame"
     /// guarantee. A miss bakes the ramp into the next free row (dirty rect
-    /// grown) and caches it. When no free row remains the atlas wipes
-    /// generationally and returns [`LutAlloc::Overflow`]; the caller re-keys and
-    /// retries.
+    /// grown) and caches it. When no free row remains it returns
+    /// [`LutAlloc::Overflow`], baking over nothing; the caller
+    /// [`release`](Self::release)s the rows it no longer samples and retries.
     pub fn alloc(&mut self, key: LutKey) -> LutAlloc {
         self.probe = key;
         self.alloc_probe()
@@ -239,12 +243,14 @@ impl GradientLutAtlas {
                 epoch: self.epoch,
             };
         }
-        if self.next_row >= self.rows {
-            self.wipe();
-            return LutAlloc::Overflow;
-        }
-        let row = self.next_row;
-        self.next_row += 1;
+        let row = match self.free.pop() {
+            Some(row) => row,
+            None if self.next_row < self.rows => {
+                self.next_row += 1;
+                self.next_row - 1
+            }
+            None => return LutAlloc::Overflow,
+        };
         let key = self.probe.clone();
         self.bake(row, &key);
         self.cache.insert(key, row);
@@ -272,6 +278,39 @@ impl GradientLutAtlas {
     /// The normalized texture-`v` of a row's center.
     fn row_v(&self, row: u32) -> f32 {
         (row as f32 + 0.5) / self.rows as f32
+    }
+
+    /// Frees every baked row whose texture-`v` `live` does not name, for the
+    /// ramps to come; returns how many it freed. `live` names each row a draw
+    /// still samples: a row it leaves out may be baked over by the next
+    /// [`alloc`](Self::alloc).
+    pub fn release(&mut self, live: impl IntoIterator<Item = f32>) -> u32 {
+        let mut held = vec![false; self.rows as usize];
+        for v in live {
+            let row = v * self.rows as f32 - 0.5;
+            if row.is_finite()
+                && row >= -0.25
+                && let Some(held) = held.get_mut(row.round() as usize)
+            {
+                *held = true;
+            }
+        }
+        let before = self.cache.len();
+        let free = &mut self.free;
+        self.cache.retain(|_, &mut row| {
+            let keep = held[row as usize];
+            if !keep {
+                free.push(row);
+            }
+            keep
+        });
+        let freed = (before - self.cache.len()) as u32;
+        if freed > 0 {
+            // Lowest first, so the rows fill from the top again.
+            self.free.sort_unstable_by(|a, b| b.cmp(a));
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+        freed
     }
 
     /// Bake `key`'s ramp into `row`: for each of [`LUT_WIDTH`] texels, fold the
@@ -321,16 +360,6 @@ impl GradientLutAtlas {
                 (lo, hi - lo)
             }
         });
-    }
-
-    /// Generational wipe: drop the cache, reset the cursor, clear the backing,
-    /// mark every row dirty, and bump the epoch.
-    fn wipe(&mut self) {
-        self.cache.clear();
-        self.next_row = 0;
-        self.pixels.iter_mut().for_each(|p| *p = 0);
-        self.dirty = Some((0, self.rows));
-        self.epoch = self.epoch.wrapping_add(1);
     }
 }
 
@@ -527,34 +556,34 @@ mod tests {
     }
 
     #[test]
-    fn overflow_wipes_and_bumps_epoch() {
-        let mut atlas = GradientLutAtlas::new(1, TextureId::new(0), TextureFormat::Rgba8Unorm);
-        assert!(matches!(
-            atlas.alloc(key(vec![
-                stop(0.0, 1.0, 0.0, 0.0, 1.0),
-                stop(1.0, 0.0, 0.0, 1.0, 1.0)
-            ])),
-            LutAlloc::Row { epoch: 0, .. }
-        ));
-        // Second distinct key: no free row → wipe.
-        assert_eq!(
-            atlas.alloc(key(vec![
-                stop(0.0, 0.0, 1.0, 0.0, 1.0),
-                stop(1.0, 1.0, 0.0, 0.0, 1.0)
-            ])),
-            LutAlloc::Overflow
-        );
+    fn a_full_atlas_bakes_over_only_the_rows_released() {
+        let mut atlas = GradientLutAtlas::new(2, TextureId::new(0), TextureFormat::Rgba8Unorm);
+        let ramp = |g: f32| {
+            key(vec![
+                stop(0.0, 1.0, g, 0.0, 1.0),
+                stop(1.0, 0.0, 0.0, 1.0, 1.0),
+            ])
+        };
+        let LutAlloc::Row { v: kept, epoch: 0 } = atlas.alloc(ramp(0.0)) else {
+            panic!("a free row");
+        };
+        let LutAlloc::Row { v: gone, .. } = atlas.alloc(ramp(0.5)) else {
+            panic!("a free row");
+        };
+        atlas.take_dirty();
+        // Full: nothing is baked over, the rows stay as they were.
+        assert_eq!(atlas.alloc(ramp(1.0)), LutAlloc::Overflow);
+        assert!(atlas.take_dirty().is_none(), "a full atlas bakes nothing");
+        // Only the row no draw samples is freed, and the next ramp takes it.
+        assert_eq!(atlas.release([kept]), 1);
         assert_eq!(atlas.epoch(), 1);
-        // After the wipe the whole texture is dirty and rows are free again.
-        let (x, y, w, h, _) = atlas.take_dirty().expect("wipe dirties all");
-        assert_eq!((x, y, w, h), (0, 0, LUT_WIDTH, 1));
-        assert!(matches!(
-            atlas.alloc(key(vec![
-                stop(0.0, 0.0, 1.0, 0.0, 1.0),
-                stop(1.0, 1.0, 0.0, 0.0, 1.0)
-            ])),
-            LutAlloc::Row { epoch: 1, .. }
-        ));
+        assert_eq!(atlas.alloc(ramp(1.0)), LutAlloc::Row { v: gone, epoch: 1 });
+        assert_eq!(
+            atlas.alloc(ramp(0.0)),
+            LutAlloc::Row { v: kept, epoch: 1 },
+            "the held ramp keeps its row"
+        );
+        assert_eq!(atlas.release([kept, gone]), 0);
     }
 
     #[test]
