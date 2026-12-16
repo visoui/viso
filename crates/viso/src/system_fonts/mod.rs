@@ -61,11 +61,14 @@ mod sample;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(viso_no_system_fonts)))]
 pub use coretext::{
     CoreTextColorRaster as PlatformColorRaster, CoreTextProvider as PlatformFontProvider,
-    LiveFontRegistry,
+    LiveFontRegistry, WorkerFont as PlatformWorkerFont, WorkerMasks as PlatformMasks,
 };
 
 #[cfg(any(not(any(target_os = "macos", target_os = "ios")), viso_no_system_fonts))]
-pub use declining::{LiveFontRegistry, NoColorRaster as PlatformColorRaster};
+pub use declining::{
+    LiveFontRegistry, NoColorRaster as PlatformColorRaster, NoMasks as PlatformMasks,
+    NoWorkerFont as PlatformWorkerFont,
+};
 
 #[cfg(all(target_os = "windows", not(viso_no_system_fonts)))]
 pub use directwrite::DirectWriteProvider as PlatformFontProvider;
@@ -266,10 +269,41 @@ mod declining {
 
         pub fn forget_face(&self, _face: viso_text::FontFaceId) {}
 
+        /// No face draws through the platform, so none goes to the worker.
+        pub fn worker_font(&self, _face: viso_text::FontFaceId) -> Option<NoWorkerFont> {
+            None
+        }
+
         /// Grayscale recovery of outlines the parser cannot read is a CoreText
         /// path (`hvgl`); nothing else needs it.
         pub fn rasterize_coverage_glyph(
             &self,
+            _face: viso_text::FontFaceId,
+            _glyph: viso_text::GlyphId,
+            _pixels_per_em: u16,
+            _ink: u8,
+        ) -> Option<viso_text::CoverageBitmap> {
+            None
+        }
+    }
+
+    /// The platform font a face hands the text worker: none is ever made.
+    #[derive(Debug)]
+    pub enum NoWorkerFont {}
+
+    /// The text worker's platform raster, which draws nothing.
+    #[derive(Debug, Default)]
+    pub struct NoMasks;
+
+    impl NoMasks {
+        pub fn insert(&mut self, _face: viso_text::FontFaceId, font: NoWorkerFont) {
+            match font {}
+        }
+
+        pub fn forget(&mut self, _face: viso_text::FontFaceId) {}
+
+        pub fn rasterize(
+            &mut self,
             _face: viso_text::FontFaceId,
             _glyph: viso_text::GlyphId,
             _pixels_per_em: u16,

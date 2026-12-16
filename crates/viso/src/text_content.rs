@@ -3243,6 +3243,7 @@ impl TextShaper {
             .flatten();
         self.worker_faces.insert(face);
         self.outbox.push(ToWorker::Face { face, data, baked });
+        self.offer_platform_font(face);
         true
     }
 
@@ -4003,12 +4004,23 @@ impl TextShaper {
             == Some(face)
     }
 
-    fn register_color_face(&self, face: FontFaceId) {
+    fn register_color_face(&mut self, face: FontFaceId) {
         if let Some(metrics) = self.resolver.face_metrics(face)
             && let Some(name) = &metrics.postscript_name
         {
             self.color_raster
                 .register_face(face, name, metrics.glyph_count);
+            self.offer_platform_font(face);
+        }
+    }
+
+    /// Hand the worker `face`'s live platform font once the worker holds the
+    /// face, so the glyphs only the platform draws rasterize there.
+    fn offer_platform_font(&mut self, face: FontFaceId) {
+        if self.worker_faces.contains(&face)
+            && let Some(font) = self.color_raster.worker_font(face)
+        {
+            self.outbox.push(ToWorker::PlatformFace { face, font });
         }
     }
 
@@ -4051,7 +4063,7 @@ impl TextShaper {
     /// PostScript name of those — so reading it from the bytes leaves the color
     /// face unregistered and every emoji falls through to the monochrome A8 path
     /// (a tofu-like blob). Take the name the provider captured from CoreText.
-    fn register_fallback_color_face(&self, face: FontFaceId) {
+    fn register_fallback_color_face(&mut self, face: FontFaceId) {
         let Some((bytes, index)) = self.fallback.face_bytes(face) else {
             return;
         };
@@ -4061,6 +4073,7 @@ impl TextShaper {
         if let Some(name) = self.fallback.face_postscript_name(face) {
             self.color_raster
                 .register_face(face, name, metrics.glyph_count);
+            self.offer_platform_font(face);
         }
     }
 
@@ -5915,6 +5928,48 @@ mod tests {
             panic!("text content");
         };
         assert_eq!(color_glyphs.len(), 1, "and draws once it is back");
+    }
+
+    /// A glyph whose outline only the platform draws (PingFang's `hvgl`)
+    /// rasterizes on the worker from the face's live platform font: none is
+    /// left to the main thread's platform raster, and every one draws.
+    #[cfg(all(
+        feature = "rasterizer",
+        any(target_os = "macos", target_os = "ios"),
+        not(feature = "headless")
+    ))]
+    #[test]
+    fn the_worker_draws_the_glyphs_only_the_platform_outlines() {
+        let mut gpu = CpuRaster::new();
+        let _ = gpu.create_surface(RawWindowHandle::Headless, 512, 128);
+        let mut shaper = TextShaper::new();
+        let cjk = request("中文字形", 20.0);
+        shaper.shape_at(&mut gpu, slot(0), &cjk, 1.0, None);
+        let mut updated = Vec::new();
+        let mut platform = false;
+        while shaper.has_pending_work() {
+            shaper.wait_idle();
+            shaper.pump(&mut gpu, Duration::MAX, Some(Duration::MAX), &mut updated);
+            platform |= (shaper.fate.iter()).any(|(_, fate)| matches!(fate, Fate::Platform));
+        }
+        assert!(!platform, "no glyph is left to the main thread");
+        let drawn = shaper.slots[&slot(0)].drawn.as_ref().expect("drawn");
+        let glyphs = &drawn.placed.glyphs;
+        assert_eq!(glyphs.len(), 4);
+        for g in glyphs {
+            let (bytes, index) = shaper.face_bytes(g.face).expect("the face's bytes");
+            let face = ttf_parser::Face::parse(bytes, index).expect("a face");
+            let tables = face.tables();
+            assert!(
+                tables.glyf.is_none() && tables.cff.is_none() && tables.cff2.is_none(),
+                "the face has no outline its bytes draw"
+            );
+            assert!(
+                (shaper.coverage_uv.keys()).any(|k| k.face == g.face && k.glyph == g.glyph),
+                "glyph {} draws",
+                g.glyph.0
+            );
+        }
     }
 
     /// Pool budgets are independent: filling the RGBA pool reclaims color pages

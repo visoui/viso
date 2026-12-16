@@ -12,11 +12,13 @@
 //! What comes back is the paragraph's complete line set, which the main thread
 //! commits atomically in place of the last good one.
 //!
-//! Color glyphs a face's own tables paint are painted here too. Whatever
-//! needs a platform handle stays on the main thread: system fallback
-//! resolution, and the platform's color and outline rasterization. When a cluster
-//! has no face yet, the worker reports it as a need; the main thread resolves
-//! it, hands the face over, and lays the paragraph out again.
+//! Color glyphs a face's own tables paint are painted here too, and so are the
+//! glyphs of an outline only the platform draws (Apple's `hvgl`, PingFang's),
+//! through the live platform font the main thread hands over with the face.
+//! System fallback resolution and the platform's color glyphs stay on the main
+//! thread. When a cluster has no face yet, the worker reports it as a need; the
+//! main thread resolves it, hands the face over, and lays the paragraph out
+//! again.
 
 use std::borrow::Borrow;
 use std::collections::VecDeque;
@@ -44,6 +46,7 @@ use viso_text::{
 use viso_text::{HintedSize, rasterize_coverage_smoothed};
 
 use crate::slot_map::SlotMap;
+use crate::system_fonts::{PlatformMasks, PlatformWorkerFont};
 
 /// Longest source substring the cross-paragraph span cache keeps. Labels,
 /// button titles and short wrapped lines repeat across nodes and rebuilds;
@@ -369,6 +372,12 @@ pub(crate) enum ToWorker {
         face: FontFaceId,
         data: FaceData,
         baked: Option<BakedFace<'static>>,
+    },
+    /// The live platform font of a face whose outlines only the platform
+    /// draws, for the glyphs the face's bytes draw nothing for.
+    PlatformFace {
+        face: FontFaceId,
+        font: PlatformWorkerFont,
     },
     /// The face was dropped: forget everything keyed by it.
     Forget(FontFaceId),
@@ -876,6 +885,8 @@ pub(crate) struct WorkerState {
     curves: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     /// Color jobs' glyphs, by job id.
     colors: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
+    /// The platform fonts of faces whose outlines only the platform draws.
+    platform: PlatformMasks,
     generator: MtsdfGenerator,
     fitting: Fitting,
     /// Graphemes the current layout could not cover, deduplicated.
@@ -920,6 +931,7 @@ impl WorkerState {
             fields: Default::default(),
             curves: Default::default(),
             colors: Default::default(),
+            platform: Default::default(),
             generator: MtsdfGenerator::default(),
             fitting: Default::default(),
             needs: Vec::new(),
@@ -957,6 +969,7 @@ impl WorkerState {
                         None => self.baked.remove(&face),
                     };
                 }
+                ToWorker::PlatformFace { face, font } => self.platform.insert(face, font),
                 ToWorker::Forget(face) => self.forget_face(face),
                 ToWorker::Route { key, face } => {
                     let faces = self.routes.entry(key).or_default();
@@ -1268,8 +1281,9 @@ impl WorkerState {
     }
 
     /// The coverage of `key`: decoded from the face's baked pages when it
-    /// baked the size, otherwise rasterized from the outline; an outline's
-    /// grown from the glyph's.
+    /// baked the size, otherwise rasterized from the outline, or drawn by the
+    /// platform when the face's bytes draw nothing for it; an outline's grown
+    /// from the glyph's.
     fn raster(&mut self, key: GlyphKey) -> Rastered {
         if key.halo > 0 {
             let (_, glyph) = self.raster(GlyphKey { halo: 0, ..key });
@@ -1282,7 +1296,12 @@ impl WorkerState {
         if let Some(bitmap) = baked.and_then(|baked| baked.coverage(key.glyph.0, key.bucket)) {
             return (key, Some(bitmap));
         }
-        (key, self.unbaked(key))
+        let drawn = self.unbaked(key);
+        if drawn.as_ref().is_some_and(|bitmap| !bitmap.is_empty()) {
+            return (key, drawn);
+        }
+        let platform = (self.platform).rasterize(key.face, key.glyph, key.bucket, key.ink);
+        (key, platform.or(drawn))
     }
 
     /// The color glyph `key` painted from its face's color tables.
@@ -1379,6 +1398,7 @@ impl WorkerState {
     /// Drop exactly what is keyed by `face`; every other face keeps its state.
     fn forget_face(&mut self, face: FontFaceId) {
         self.faces.remove(&face);
+        self.platform.forget(face);
         self.baked.remove(&face);
         self.fitting.forget(face);
         self.coverage.forget(face);

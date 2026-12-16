@@ -36,7 +36,7 @@
 //! does not verify them, and computing them over Apple's giant CJK super-fonts
 //! costs tens of milliseconds for no benefit.
 
-pub use color::CoreTextColorRaster;
+pub use color::{CoreTextColorRaster, WorkerFont, WorkerMasks};
 pub use imp::CoreTextProvider;
 pub use live_fonts::LiveFontRegistry;
 
@@ -195,14 +195,7 @@ mod color {
             let font = match entry.by_ppem.get(&ppem) {
                 Some(f) => f.clone(),
                 None => {
-                    // SAFETY: CoreText FFI. A null matrix/descriptor asks for a
-                    // plain size copy of the live base handle; the result is
-                    // returned retained (CFRetained releases it).
-                    let f = unsafe {
-                        entry
-                            .base
-                            .copy_with_attributes(ppem as CGFloat, std::ptr::null(), None)
-                    };
+                    let f = sized(&entry.base, ppem);
                     entry.by_ppem.insert(ppem, f.clone());
                     f
                 }
@@ -242,6 +235,91 @@ mod color {
             let font = self.font_for(face, ppem)?;
             rasterize_glyph(&font, glyph.0, ppem)
         }
+    }
+
+    /// A registered face's live `CTFont`, handed to the text worker so it
+    /// draws the face's proprietary-outline glyphs off the main thread.
+    pub struct WorkerFont(CFRetained<CTFont>);
+
+    // SAFETY: a `CTFont` is immutable, and Apple documents font objects as safe
+    // to use from several threads at once; the handle is retained, so the
+    // thread it moves to keeps it alive.
+    unsafe impl Send for WorkerFont {}
+
+    impl std::fmt::Debug for WorkerFont {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("WorkerFont")
+        }
+    }
+
+    impl CoreTextColorRaster {
+        /// The live handle of a registered face, for the text worker; `None`
+        /// when the face is not registered or CoreText never resolved it.
+        pub fn worker_font(&self, face: FontFaceId) -> Option<WorkerFont> {
+            let ps_name = self.bindings.borrow().get(&face)?.clone();
+            self.live.get(&ps_name).map(WorkerFont)
+        }
+    }
+
+    /// The text worker's CoreText coverage raster: the faces the main thread
+    /// handed it, each with its per-ppem size copies.
+    #[derive(Default)]
+    pub struct WorkerMasks {
+        faces: HashMap<FontFaceId, WorkerFace>,
+    }
+
+    struct WorkerFace {
+        base: WorkerFont,
+        by_ppem: HashMap<u16, WorkerFont>,
+    }
+
+    impl std::fmt::Debug for WorkerMasks {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("WorkerMasks")
+                .field("faces", &self.faces.len())
+                .finish()
+        }
+    }
+
+    impl WorkerMasks {
+        pub fn insert(&mut self, face: FontFaceId, font: WorkerFont) {
+            let face_cache = WorkerFace {
+                base: font,
+                by_ppem: HashMap::new(),
+            };
+            self.faces.insert(face, face_cache);
+        }
+
+        pub fn forget(&mut self, face: FontFaceId) {
+            self.faces.remove(&face);
+        }
+
+        /// The coverage of `glyph` drawn through CoreText, as
+        /// [`CoreTextColorRaster::rasterize_coverage_glyph`] draws it; `None`
+        /// when the face was not handed over or the glyph draws nothing.
+        pub fn rasterize(
+            &mut self,
+            face: FontFaceId,
+            glyph: GlyphId,
+            pixels_per_em: u16,
+            ink: u8,
+        ) -> Option<viso_text::CoverageBitmap> {
+            let ppem = clamp_ppem(pixels_per_em);
+            let entry = self.faces.get_mut(&face)?;
+            let base = &entry.base.0;
+            let font = (entry.by_ppem)
+                .entry(ppem)
+                .or_insert_with(|| WorkerFont(sized(base, ppem)));
+            rasterize_coverage_glyph(&font.0, glyph.0, ink)
+        }
+    }
+
+    /// `base` at `ppem`: a plain size copy of the live handle.
+    fn sized(base: &CTFont, ppem: u16) -> CFRetained<CTFont> {
+        // SAFETY: CoreText FFI. A null matrix/descriptor asks for a plain size
+        // copy of the live base handle; the result is returned retained
+        // (CFRetained releases it).
+        unsafe { base.copy_with_attributes(ppem as CGFloat, std::ptr::null(), None) }
     }
 
     /// Clamp a pixels-per-em request to a sane strike range so a runaway size
