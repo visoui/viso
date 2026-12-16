@@ -2674,13 +2674,12 @@ impl VulkanBackend {
                         }
                     }
                     ResourceKind::BindGroup => {
-                        if let Some(g) = self.bind_groups.remove(entry.id) {
-                            if self.device.free_descriptor_sets(g.pool, &[g.set]).is_ok()
-                                && let Some(at) =
-                                    self.descriptor_pools.iter().position(|&p| p == g.pool)
-                            {
-                                self.descriptor_live[at] -= 1;
-                            }
+                        if let Some(g) = self.bind_groups.remove(entry.id)
+                            && self.device.free_descriptor_sets(g.pool, &[g.set]).is_ok()
+                            && let Some(at) =
+                                self.descriptor_pools.iter().position(|&p| p == g.pool)
+                        {
+                            self.descriptor_live[at] -= 1;
                         }
                     }
                 }
