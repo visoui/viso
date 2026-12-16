@@ -87,6 +87,26 @@ struct NavigatorParts<R> {
     /// Raised at each navigation: the router view and every read of the
     /// navigator depend on it.
     revision: StateId,
+    /// Where the stack is stored as it changes, when it persists.
+    persist: Option<RoutePersist<R>>,
+}
+
+/// How a persisted back stack is stored: under its key, each route as its
+/// text.
+struct RoutePersist<R> {
+    key: Rc<str>,
+    encode: fn(&[R]) -> Vec<u8>,
+    decode: fn(&[u8]) -> Option<Vec<R>>,
+}
+
+impl<R> Clone for RoutePersist<R> {
+    fn clone(&self) -> Self {
+        RoutePersist {
+            key: Rc::clone(&self.key),
+            encode: self.encode,
+            decode: self.decode,
+        }
+    }
 }
 
 impl<R: Clone + PartialEq + 'static> Navigator<R> {
@@ -192,8 +212,20 @@ pub enum RouteEdit<R> {
 }
 
 impl<R: PartialEq> NavigatorParts<R> {
-    /// Applies `edit` to the stack; whether it changed it.
+    /// Applies `edit` to the stack, storing the stack it leaves when it
+    /// persists; whether it changed it.
     fn edit(&self, edit: RouteEdit<R>) -> bool {
+        if !self.apply(edit) {
+            return false;
+        }
+        if let Some(persist) = &self.persist {
+            crate::persisted::store_blob(&persist.key, (persist.encode)(&self.stack.borrow()));
+        }
+        true
+    }
+
+    /// Applies `edit` to the stack; whether it changed it.
+    fn apply(&self, edit: RouteEdit<R>) -> bool {
         let mut stack = self.stack.borrow_mut();
         match edit {
             RouteEdit::Push(route) => stack.push(route),
@@ -347,6 +379,8 @@ pub struct RouterView<R> {
     navigator: Option<Navigator<R>>,
     /// Its back stack, made before the build by [`share`](RouterView::share).
     parts: Option<Rc<NavigatorParts<R>>>,
+    /// Where its stack persists, when it does.
+    persist: Option<RoutePersist<R>>,
 }
 
 /// A [`RouterView`] starting at `initial`, building each route's page with
@@ -367,6 +401,7 @@ pub fn router_view<R: Clone + PartialEq + 'static>(
         transition: PageTransition::Native,
         navigator: None,
         parts: None,
+        persist: None,
     }
 }
 
@@ -408,17 +443,34 @@ impl<R: Clone + PartialEq + 'static> RouterView<R> {
             return None;
         }
         let navigator = *self.navigator.get_or_insert_with(|| cx.handle());
-        let initial = self.initial.clone();
-        let parts = self.parts.get_or_insert_with(|| {
-            Rc::new(NavigatorParts {
-                stack: RefCell::new(vec![initial]),
-                revision: cx.state(StateValue::Int(0)),
-            })
-        });
+        if self.parts.is_none() {
+            let routes = self.first_routes(cx);
+            self.parts = Some(Rc::new(self.make_parts(cx, routes)));
+        }
+        let parts = self.parts.as_ref()?;
         Some(SharedRoutes {
             parts: Rc::clone(parts),
             navigator,
         })
+    }
+
+    /// The routes the view opens on: those its persisted stack held, else
+    /// its initial route alone.
+    fn first_routes(&self, cx: &mut BuildCx<'_>) -> Vec<R> {
+        let stored = self.persist.as_ref().and_then(|persist| {
+            cx.store.note_persisting();
+            (persist.decode)(&crate::persisted::load(&persist.key)?)
+        });
+        stored.unwrap_or_else(|| vec![self.initial.clone()])
+    }
+
+    /// The stack a navigator and this view share, holding `routes`.
+    fn make_parts(&self, cx: &mut BuildCx<'_>, routes: Vec<R>) -> NavigatorParts<R> {
+        NavigatorParts {
+            stack: RefCell::new(routes),
+            revision: cx.state(StateValue::Int(0)),
+            persist: self.persist.clone(),
+        }
     }
 
     /// Builds the view into `cx` and returns its navigator.
@@ -426,6 +478,27 @@ impl<R: Clone + PartialEq + 'static> RouterView<R> {
         let navigator = *self.navigator.get_or_insert_with(|| cx.handle());
         Component::build(&self, cx);
         navigator
+    }
+}
+
+impl<R> RouterView<R>
+where
+    R: Clone + PartialEq + std::fmt::Display + std::str::FromStr + 'static,
+{
+    /// Keeps its back stack under `name`, each route as its text
+    /// (`Display`, read back with `FromStr`): the stack is stored as it
+    /// changes, and the next launch — a relaunch, or the restart `viso run`
+    /// makes after a Rust edit — opens on the pages it held. A route that
+    /// no longer parses ends the stack there; with none, the view opens on
+    /// its initial route. A name names one router view of the app. Without
+    /// it a restart opens on the initial route.
+    pub fn persist(mut self, name: &str) -> Self {
+        self.persist = Some(RoutePersist {
+            key: Rc::from(crate::persisted::route_key(name)),
+            encode: crate::persisted::encode_routes::<R>,
+            decode: crate::persisted::decode_routes::<R>,
+        });
+        self
     }
 }
 
@@ -652,7 +725,7 @@ impl<R: Clone + PartialEq + 'static> Component for RouterView<R> {
         // A shared stack may have moved on before the build.
         let routes = match &self.parts {
             Some(parts) => parts.stack.borrow().clone(),
-            None => vec![self.initial.clone()],
+            None => self.first_routes(cx),
         };
         // The navigator reaches its stack before the first pages build, so
         // a page can take it as it builds.
@@ -660,10 +733,7 @@ impl<R: Clone + PartialEq + 'static> Component for RouterView<R> {
             Some(navigator) if cx.is_reactive() => {
                 let parts = match &self.parts {
                     Some(parts) => Rc::clone(parts),
-                    None => Rc::new(NavigatorParts {
-                        stack: RefCell::new(routes.clone()),
-                        revision: cx.state(StateValue::Int(0)),
-                    }),
+                    None => Rc::new(self.make_parts(cx, routes.clone())),
                 };
                 cx.bind_control(navigator.id, stack, Rc::clone(&parts));
                 Some((navigator, parts))

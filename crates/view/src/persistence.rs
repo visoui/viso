@@ -8,12 +8,14 @@
 //! the window closes. A host whose component persists nothing
 //! yet holds the service too, so a hot reload that adds a persisted state
 //! loads it. What did not load or store is
-//! queued for the app to report ([`take_persist_reports`]).
+//! queued for the app to report ([`take_persist_reports`]). The Rust side's
+//! persisted cells, back stacks and scroll offsets
+//! ([`viso_ui::persisted`]) live in the same store.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use viso_behavior::persist::{Persist, PersistReport, SharedStore};
+use viso_behavior::persist::{Persist, PersistReport, PersistStore, SharedStore};
 use viso_ui::{BuildCx, NodeStore, StateStore};
 
 use crate::ViewHost;
@@ -40,7 +42,46 @@ pub fn __persistence_absent(why: Option<String>) {
 /// own. A [`LazyStore`](viso_behavior::persist::LazyStore) opens only once a
 /// state is persisted.
 pub fn install_persistence(store: Option<SharedStore>) {
+    viso_ui::persisted::__install(
+        store
+            .clone()
+            .map(|store| Box::new(RustSide(store)) as Box<dyn viso_ui::persisted::PersistBlobs>),
+    );
     STORE.with(|installed| *installed.borrow_mut() = store);
+}
+
+/// The installed store as the Rust side persists through it, reporting what
+/// did not load or store as a view's states are.
+struct RustSide(SharedStore);
+
+impl viso_ui::persisted::PersistBlobs for RustSide {
+    fn load(&mut self, key: &str) -> Option<Vec<u8>> {
+        match self.0.load(key) {
+            Ok(blob) => blob,
+            Err(message) => {
+                queue_persist_reports(vec![PersistReport {
+                    key: key.into(),
+                    code: "E9111",
+                    message,
+                }]);
+                None
+            }
+        }
+    }
+
+    fn store(&mut self, key: &str, blob: Vec<u8>) {
+        self.0.store(key, blob);
+    }
+
+    fn flush(&mut self) {
+        if let Err(message) = self.0.flush() {
+            queue_persist_reports(vec![PersistReport {
+                key: "".into(),
+                code: "E9111",
+                message,
+            }]);
+        }
+    }
 }
 
 /// The store the views of this thread persist through, for a session to

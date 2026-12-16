@@ -171,6 +171,8 @@ pub struct Scroll {
     on_refresh: Option<RefreshHandler>,
     on_snap: Option<SnapHandler>,
     on_reorder: Option<ReorderHandler>,
+    /// The key its offset persists under, when it does.
+    persist: Option<String>,
 }
 
 /// Construct a [`Scroll`] viewport with the given style and no content yet.
@@ -184,6 +186,7 @@ pub fn scroll(style: ScrollViewStyle) -> Scroll {
         on_refresh: None,
         on_snap: None,
         on_reorder: None,
+        persist: None,
     }
 }
 
@@ -207,6 +210,13 @@ impl Scroll {
     /// semantics node.
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Keeps its scroll offset under `key`: the viewport opens where it was
+    /// left, in this launch or the next ([`BuildCx::persist_scroll`]).
+    pub fn persist(mut self, key: impl Into<String>) -> Self {
+        self.persist = Some(key.into());
         self
     }
 
@@ -283,6 +293,9 @@ impl Scroll {
             self.on_snap.as_ref(),
             self.on_reorder.as_ref(),
         );
+        if let Some(key) = &self.persist {
+            cx.persist_scroll(handle, key);
+        }
 
         // A scroll viewport is a `Group` to an assistive technology; carry the
         // label when one was authored.

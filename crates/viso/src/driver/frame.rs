@@ -334,9 +334,15 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         for ws in &mut self.windows {
             ws.store.poll_tasks(viso_ui::task::FRAME_ROUNDS);
         }
-        // Window places that came to rest are stored now, frame or not.
+        // Window places that came to rest are stored now, frame or not, and
+        // what the Rust side persists once its wait is over.
         if self.places.deadline().is_some_and(|at| at <= now) {
             self.places.store_due(now);
+        }
+        for ws in &mut self.windows {
+            if ws.persist_due.is_some_and(|at| at <= now) {
+                ws.persist_due = ws.store.__store_persisted_due(&ws.states, now);
+            }
         }
         // A font file that arrived frames every window, to serve it.
         if self.font_files.poll() {
@@ -1669,6 +1675,9 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                             footprint::Footprint::of_build().name()
                         );
                     }
+                    // What the frame changed of the cells and offsets the Rust
+                    // side persists is stored a second after the first change.
+                    ws.persist_due = ws.store.__store_persisted_due(&ws.states, cx.frame_now());
                     // A timer the frame's own passes asked for (a scroll bar's
                     // fade) is armed now, so an idle loop wakes for it.
                     ws.store.take_timer_requests(&mut ws.timer_requests);
@@ -1839,6 +1848,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     .chain(w.video_step.due)
                     .chain(w.text_due)
                     .chain(w.lost_gpu.map(|l| l.due))
+                    .chain(w.persist_due)
             })
             .chain(self.places.deadline())
             .chain(self.sleeps.wake_at())

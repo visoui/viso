@@ -1042,6 +1042,10 @@ pub struct NodeStore {
     /// offsets a hot reload carries onto freshly built viewports and the
     /// scrolls a view's actions ask for — in the order they were asked.
     scroll_requests: Vec<(NodeId, ScrollRequest, ScrollBehavior)>,
+    /// Cold, transient: the offsets restored onto viewports, each waiting
+    /// for a layout that lays its viewport out — one on a covered page
+    /// waits until the page shows.
+    scroll_restores: Vec<(NodeId, Vec2)>,
     /// Cold retained slot (not index-aligned): the nodes a caption widget
     /// declared as draggable self-drawn-caption regions, in declaration order. A
     /// self-drawn-chrome window's caption registers its blank band here at build
@@ -1222,6 +1226,9 @@ pub struct NodeStore {
     /// Cold: the clients the frame loop advances, each owned by a node.
     /// Empty in a window that runs no game.
     frame_clients: crate::frame_client::FrameClients,
+    /// Cold: the cells and viewport offsets the Rust side persists; `None`
+    /// in a store that persists nothing.
+    persisted: Option<Box<crate::persisted::Persisted>>,
     /// What the last paint left: its transform roots, where each
     /// node's primitives sit, what the last incremental paint rewrote.
     painting: crate::paint::PaintSlot,
@@ -1368,6 +1375,7 @@ impl NodeStore {
         self.edit_requests.clear();
         self.text_seeds.clear();
         self.scroll_requests.clear();
+        self.scroll_restores.clear();
         let painting = self.painting.get_mut();
         painting.transforms.clear();
         painting.index.clear();
@@ -1446,6 +1454,7 @@ impl NodeStore {
         self.effect_wakes.clear();
         self.pending_projections.clear();
         self.suspend_hooks.clear();
+        self.persisted = None;
         self.open_hooks.clear();
         self.frame_clients.clear();
         self.scopes.clear();
@@ -2784,6 +2793,10 @@ impl NodeStore {
         &mut self.suspend_hooks
     }
 
+    pub(crate) fn persisted_slot(&mut self) -> &mut Option<Box<crate::persisted::Persisted>> {
+        &mut self.persisted
+    }
+
     pub(crate) fn open_hooks_mut(&mut self) -> &mut crate::opens::OpenHooks {
         &mut self.open_hooks
     }
@@ -3532,13 +3545,18 @@ impl NodeStore {
         self.mark_dirty(id, DirtyClass::TRANSFORM);
     }
 
-    /// Restore a scroll viewport's offset once the next layout has measured its
+    /// Restore a scroll viewport's offset once a layout has measured its
     /// content: a freshly built viewport has no scroll range yet, so the offset
     /// waits and is then applied through [`set_scroll`](Self::set_scroll),
-    /// clamped to the range that layout found. A hot reload carries a kept
-    /// viewport's offset onto the node that rebuilt it this way. Cold path.
+    /// clamped to the range that layout found. A viewport folded out of
+    /// layout — on a page covered by another — waits until a layout lays it
+    /// out. A hot reload carries a kept viewport's offset onto the node that
+    /// rebuilt it this way, and a persisted offset is restored so. Cold path.
     pub fn restore_scroll(&mut self, id: NodeId, offset: Vec2) {
-        self.request_scroll(id, ScrollRequest::To(offset));
+        if self.arena.is_live(id) {
+            self.stop_coast(id);
+            self.scroll_restores.push((id, offset));
+        }
     }
 
     /// Scrolls once the next layout has placed the tree: a viewport to an
@@ -3569,9 +3587,48 @@ impl NodeStore {
         }
     }
 
-    /// Apply every waiting [`request_scroll`](Self::request_scroll), in the
-    /// order asked, after a layout pass.
+    /// Whether a [`request_scroll`](Self::request_scroll) or a
+    /// [`restore_scroll`](Self::restore_scroll) of viewport `id` waits for a
+    /// layout.
+    pub(crate) fn scroll_waits(&self, id: NodeId) -> bool {
+        self.scroll_requests.iter().any(|&(node, ..)| node == id)
+            || self.scroll_restores.iter().any(|&(node, _)| node == id)
+    }
+
+    /// Whether node `id` or an ancestor is out of layout: hidden, folded or
+    /// paged away, or under a parked row host.
+    fn laid_away(&self, id: NodeId) -> bool {
+        let mut at = Some(id);
+        while let Some(node) = at {
+            if self.hidden(node) || self.parked.get(self.arena.slot(node)) {
+                return true;
+            }
+            at = self.arena.parent(node);
+        }
+        false
+    }
+
+    /// Apply every waiting [`restore_scroll`](Self::restore_scroll) whose
+    /// viewport the layout laid out, and every waiting
+    /// [`request_scroll`](Self::request_scroll), in the order asked, after a
+    /// layout pass.
     fn settle_scroll_requests(&mut self) {
+        if !self.scroll_restores.is_empty() {
+            let mut restores = std::mem::take(&mut self.scroll_restores);
+            restores.retain(|&(id, offset)| {
+                if !self.arena.is_live(id) {
+                    return false;
+                }
+                if self.laid_away(id) {
+                    return true;
+                }
+                if !self.seek_far_to(id, offset) {
+                    self.set_scroll(id, offset);
+                }
+                false
+            });
+            self.scroll_restores = restores;
+        }
         if self.scroll_requests.is_empty() {
             return;
         }
@@ -9779,7 +9836,14 @@ impl<'a> BuildCx<'a> {
     /// warm-restart carry included.
     #[cfg_attr(feature = "hot-reload", track_caller)]
     pub fn state_of<T: crate::StateKind>(&mut self, initial: T) -> crate::State<T> {
-        crate::State::from_id(match initial.__into_cell() {
+        crate::State::from_id(self.alloc_cell(initial.__into_cell()))
+    }
+
+    /// A cell holding `value`, a value or a text, carried across a warm
+    /// restart as [`BuildCx::state`]'s are.
+    #[cfg_attr(feature = "hot-reload", track_caller)]
+    pub(crate) fn alloc_cell(&mut self, value: crate::typed_state::CellValue) -> StateId {
+        match value {
             crate::typed_state::CellValue::Scalar(value) => self.state(value),
             crate::typed_state::CellValue::Text(text) => {
                 let id = self
@@ -9795,7 +9859,7 @@ impl<'a> BuildCx<'a> {
                 }
                 id
             }
-        })
+        }
     }
 
     /// A cell holding what `derive` makes of the cells it reads through its

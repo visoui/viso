@@ -94,6 +94,8 @@ impl BuildCx<'_> :: pub fn drawing(&mut self, size: Sizing, drawing: Drawing) ->
 impl BuildCx<'_> :: pub fn full_line_items( &mut self, grid: crate::component::Handle, is_full: impl Fn(usize) -> bool + 'static, )
 impl BuildCx<'_> :: pub fn meter(&mut self, size: Sizing, meter: Meter) -> Handle
 impl BuildCx<'_> :: pub fn page_dots(&mut self, viewport: Handle, style: PageDotsStyle) -> Handle
+impl BuildCx<'_> :: pub fn persist_scroll(&mut self, viewport: crate::Handle, key: &str)
+impl BuildCx<'_> :: pub fn persisted<T: crate::StateKind>(&mut self, key: &str, initial: T) -> crate::State<T>
 impl BuildCx<'_> :: pub fn plot(&mut self, size: Sizing, plot: Plot) -> Handle
 impl BuildCx<'_> :: pub fn progress( &mut self, shape: ProgressShape, size: Sizing, natural: Vec2, color: Rgba, value: Option<f32>, ) -> Handle
 impl BuildCx<'_> :: pub fn refreshable(&mut self, handle: crate::component::Handle, on: bool)
@@ -1688,6 +1690,7 @@ impl<R: Clone + PartialEq + 'static> SharedRoutes<R> :: pub fn depth(&self) -> u
 impl<R: Clone + PartialEq + 'static> SharedRoutes<R> :: pub fn edit(&self, edit: RouteEdit<R>) -> bool
 impl<R: Clone + PartialEq + 'static> SharedRoutes<R> :: pub fn navigator(&self) -> Navigator<R>
 impl<R: Clone + PartialEq + 'static> SharedRoutes<R> :: pub fn revision(&self) -> StateId
+impl<R> RouterView<R> :: pub fn persist(mut self, name: &str) -> Self
 impl<T: StateKind> State<T> :: pub fn from_id(id: StateId) -> Self
 impl<T: StateKind> State<T> :: pub fn get(self, cx: &mut (impl StateRead + ?Sized)) -> Option<T>
 impl<T: StateKind> State<T> :: pub fn id(self) -> StateId
@@ -2521,6 +2524,7 @@ pub mod package
 pub mod page_dots
 pub mod paint
 pub mod part_writes
+pub mod persisted
 pub mod pinch
 pub mod plate
 pub mod plot

@@ -75,6 +75,7 @@ pub mod page_dots;
 pub mod paint;
 mod paint_program;
 pub mod part_writes;
+pub mod persisted;
 pub mod pinch;
 pub mod plate;
 pub mod plot;

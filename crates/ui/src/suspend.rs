@@ -2,7 +2,8 @@
 //! closes: each hook stores what must survive, reading the cells of the
 //! window's [`StateStore`], and blocks until it is durable. A view with
 //! persisted states registers one; a hook that answers `false` (its view is
-//! gone) is dropped.
+//! gone) is dropped. What the Rust side persists ([`crate::persisted`]) is
+//! stored first.
 
 use crate::component::NodeStore;
 use crate::state::StateStore;
@@ -35,6 +36,7 @@ impl NodeStore {
     /// those whose owner is gone, and stops what the frame clients play: the
     /// app goes to the background, or the window is about to close.
     pub fn suspend(&mut self, states: &StateStore) {
+        self.__store_persisted(states);
         self.suspend_hooks_mut()
             .hooks
             .retain_mut(|hook| hook(states));

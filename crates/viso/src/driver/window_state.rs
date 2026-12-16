@@ -120,6 +120,7 @@ impl WindowState {
             animation_due: None,
             headroom_due: None,
             beat_due: None,
+            persist_due: None,
             drain: super::pace::Drain::default(),
             backed_up: false,
             players: playback::Players::default(),

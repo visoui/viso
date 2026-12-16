@@ -392,6 +392,9 @@ pub(crate) struct WindowState {
     /// frame was not paced by the display: it presented nothing, or it lets a
     /// beat pass.
     pub(crate) beat_due: Option<Instant>,
+    /// When what the window's Rust side persists is next stored, while a
+    /// change waits.
+    pub(crate) persist_due: Option<Instant>,
     /// When the window lets a beat pass for a frame that waited on its
     /// drawable a refresh behind the display.
     pub(crate) drain: pace::Drain,

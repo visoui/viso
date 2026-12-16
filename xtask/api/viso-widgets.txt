@@ -536,6 +536,7 @@ impl Scroll :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Scroll :: pub fn on_refresh(mut self, handler: impl FnMut(&mut EventCx<'_>, Handle) + 'static) -> Self
 impl Scroll :: pub fn on_reorder( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize, usize) + 'static, ) -> Self
 impl Scroll :: pub fn on_snap( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize) + 'static, ) -> Self
+impl Scroll :: pub fn persist(mut self, key: impl Into<String>) -> Self
 impl SearchField :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SearchFieldHandle
 impl SearchField :: pub fn clear_label(mut self, label: impl Into<String>) -> Self
 impl SearchField :: pub fn debounce(mut self, delay: Duration) -> Self

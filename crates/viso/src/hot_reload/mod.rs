@@ -1385,6 +1385,11 @@ impl HotReloadSession {
             self.finish_recordings();
         }
         if let Some(redactions) = self.snapshot_asked.take() {
+            // The process that follows loads what the Rust side persists
+            // from the store: what still waits is stored now.
+            for ws in windows.iter_mut() {
+                ws.store.__store_persisted(&ws.states);
+            }
             self.capture(windows, redactions.as_deref());
         }
         for (id, ask) in std::mem::take(&mut self.inspects) {
@@ -4604,6 +4609,27 @@ mod tests {
         }];
         let (known, _) = snapshot_redacted(&mut session, &mut host, windows, Some(named));
         assert_eq!(cells(&known)[0].1, StateValue::Int(7), "nothing sensitive");
+    }
+
+    #[test]
+    fn a_snapshot_stores_what_the_rust_side_persists_first() {
+        let memory = viso_view::persist::MemoryStore::default();
+        viso_view::install_persistence(Some(viso_view::persist::SharedStore::new(memory.clone())));
+        let made = Rc::new(std::cell::Cell::new(None));
+        let built = Rc::clone(&made);
+        let mut old = mounted(move |cx| {
+            built.set(Some(cx.persisted("count", 0)));
+            cx.leaf(viso_ui::LeafStyle::default()).id()
+        });
+        let (mut session, mut host, _) = linked(Some(&mut old));
+        let count = made.get().expect("built");
+        count.set(&mut old.states, 4);
+        snapshot_of(&mut session, &mut host, std::slice::from_mut(&mut old));
+        assert!(
+            memory.get("state/count").is_some(),
+            "the process that follows loads it"
+        );
+        viso_view::install_persistence(None);
     }
 
     #[test]
