@@ -321,16 +321,15 @@ pub(super) fn decode(
     let channels = &layout.channels;
     let mut schemes = vec![Scheme::Deflate; channels.len()];
     let mut prefixes: Vec<(&str, [Option<usize>; 3])> = Vec::new();
+    // Each layer's place by its prefix: a file may list many channels.
+    let mut by_prefix = std::collections::HashMap::<&str, usize>::new();
     for (c, ch) in channels.iter().enumerate() {
         let split = ch.name.rfind('.').map_or(0, |i| i + 1);
         let (prefix, suffix) = ch.name.split_at(split);
-        let slot = match prefixes.iter().position(|(p, _)| *p == prefix) {
-            Some(i) => i,
-            None => {
-                prefixes.push((prefix, [None; 3]));
-                prefixes.len() - 1
-            }
-        };
+        let slot = *by_prefix.entry(prefix).or_insert_with(|| {
+            prefixes.push((prefix, [None; 3]));
+            prefixes.len() - 1
+        });
         for rule in rules.iter().filter(|r| r.matches(suffix, ch.sample)) {
             schemes[c] = rule.scheme;
             if let Some(k) = rule.csc {

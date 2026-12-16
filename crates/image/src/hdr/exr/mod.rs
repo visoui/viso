@@ -182,6 +182,8 @@ fn image_layers(file: &File) -> Vec<Layer> {
         }
         // Channel indices by prefix, the unnamed layer first.
         let mut groups: Vec<(&str, [Option<usize>; 7])> = Vec::new();
+        // Each group's place by its prefix: a file may list many channels.
+        let mut by_prefix = std::collections::HashMap::<&str, usize>::new();
         for (i, c) in part.channels.iter().enumerate() {
             let (prefix, base) = c.name.rsplit_once('.').unwrap_or(("", &c.name));
             let slot = match base {
@@ -194,13 +196,10 @@ fn image_layers(file: &File) -> Vec<Layer> {
                 "BY" => 6,
                 _ => continue,
             };
-            let group = match groups.iter().position(|(q, _)| *q == prefix) {
-                Some(g) => g,
-                None => {
-                    groups.push((prefix, [None; 7]));
-                    groups.len() - 1
-                }
-            };
+            let group = *by_prefix.entry(prefix).or_insert_with(|| {
+                groups.push((prefix, [None; 7]));
+                groups.len() - 1
+            });
             groups[group].1[slot] = Some(i);
         }
         groups.sort_by_key(|(prefix, _)| !prefix.is_empty());
