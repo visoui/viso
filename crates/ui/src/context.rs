@@ -1125,9 +1125,10 @@ impl<'a> EventCx<'a> {
     /// ```ignore
     /// cx.spawn_with(move |acx| async move {
     ///     let page = fetch().await;
-    ///     acx.set(title, StateValue::Text(page.title.into()));
+    ///     let heading = page.title.clone();
+    ///     acx.update(move |cx| { title.set(cx, heading); });
     ///     let body = viso::ui::work::run(move || render(page)).await;
-    ///     acx.update(move |cx| { cx.set(ready, StateValue::Bool(body.is_ok())); });
+    ///     acx.set(ready, StateValue::Bool(body.is_ok()));
     /// });
     /// ```
     pub fn spawn_with<F>(&mut self, make: impl FnOnce(crate::AsyncCx) -> F + 'static) -> TaskId
