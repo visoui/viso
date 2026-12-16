@@ -12,8 +12,9 @@
 //! What comes back is the paragraph's complete line set, which the main thread
 //! commits atomically in place of the last good one.
 //!
-//! Whatever needs a platform handle stays on the main thread: system fallback
-//! resolution, and color and platform-outline rasterization. When a cluster
+//! Color glyphs a face's own tables paint are painted here too. Whatever
+//! needs a platform handle stays on the main thread: system fallback
+//! resolution, and the platform's color and outline rasterization. When a cluster
 //! has no face yet, the worker reports it as a need; the main thread resolves
 //! it, hands the face over, and lays the paragraph out again.
 
@@ -30,6 +31,9 @@ use viso_text::inspect::{self, BudgetState, CacheKey, MissLedger};
 use viso_text::paragraph::{
     LineLayout, LineScratch, Paragraph, ShapedSegment, ShapedSpan, StyleRun,
 };
+#[cfg(feature = "rasterizer")]
+use viso_text::raster_color::rasterize_color;
+use viso_text::system_fonts::ColorGlyph;
 use viso_text::text_work::{JobKind, Priority, TextJob, TextWork};
 use viso_text::{
     BakedFace, BaseDirection, Coverage, CoverageBitmap, Direction, FontFaceId, FontRevision,
@@ -402,6 +406,11 @@ pub(crate) enum ToWorker {
         id: u64,
         keys: Vec<GlyphKey>,
     },
+    /// Paint these color glyphs from their faces' color tables.
+    Colors {
+        id: u64,
+        keys: Vec<GlyphKey>,
+    },
     /// Reply [`FromWorker::Flushed`] once every job sent before it ran.
     #[cfg(test)]
     Flush,
@@ -424,6 +433,10 @@ pub(crate) type Field = (GlyphKey, Option<(MtsdfGlyph, Vec<u8>)>);
 /// A glyph's quadratic curves; `None` when the face has no outline the
 /// parser reads.
 pub(crate) type Curves = (GlyphKey, Option<viso_text::GlyphCurves>);
+
+/// A color glyph painted from its face's color tables; `None` when they
+/// paint nothing for it, which leaves it to the platform.
+pub(crate) type Colored = (GlyphKey, Option<ColorGlyph>);
 
 /// The narrowest width a paragraph lays out in without overflowing, its
 /// widest stretch no line breaks inside, and the width it takes on one line
@@ -479,6 +492,7 @@ pub(crate) enum FromWorker {
     Rastered(Vec<Rastered>),
     Fields(Vec<Field>),
     Curves(Vec<Curves>),
+    Colored(Vec<Colored>),
     /// Jobs a [`ToWorker::DropSlot`] cancelled before they ran; each would
     /// otherwise have replied.
     Cancelled(u32),
@@ -860,6 +874,8 @@ pub(crate) struct WorkerState {
     fields: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     /// Curve jobs' glyphs, by job id.
     curves: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
+    /// Color jobs' glyphs, by job id.
+    colors: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
     generator: MtsdfGenerator,
     fitting: Fitting,
     /// Graphemes the current layout could not cover, deduplicated.
@@ -903,6 +919,7 @@ impl WorkerState {
             rasters: Default::default(),
             fields: Default::default(),
             curves: Default::default(),
+            colors: Default::default(),
             generator: MtsdfGenerator::default(),
             fitting: Default::default(),
             needs: Vec::new(),
@@ -999,6 +1016,13 @@ impl WorkerState {
                     });
                     self.curves.insert(id, keys);
                 }
+                ToWorker::Colors { id, keys } => {
+                    self.work.submit(TextJob {
+                        priority: Priority::CriticalVisible,
+                        kind: JobKind::Rasterize { glyph: id },
+                    });
+                    self.colors.insert(id, keys);
+                }
                 #[cfg(test)]
                 ToWorker::Flush => self.flushes += 1,
             }
@@ -1039,13 +1063,23 @@ impl WorkerState {
                             keys.into_iter().map(|key| self.curves_of(key)).collect(),
                         )
                     }
-                    None => {
-                        let keys = self.rasters.remove(&id).unwrap_or_default();
-                        if keys.len() > LONG_RASTER {
+                    None => match self.colors.remove(&id) {
+                        Some(keys) => {
                             out.flush();
+                            FromWorker::Colored(
+                                keys.into_iter().map(|key| self.color_of(key)).collect(),
+                            )
                         }
-                        FromWorker::Rastered(keys.into_iter().map(|key| self.raster(key)).collect())
-                    }
+                        None => {
+                            let keys = self.rasters.remove(&id).unwrap_or_default();
+                            if keys.len() > LONG_RASTER {
+                                out.flush();
+                            }
+                            FromWorker::Rastered(
+                                keys.into_iter().map(|key| self.raster(key)).collect(),
+                            )
+                        }
+                    },
                 },
             },
             JobKind::PrewarmChar { .. } => return true,
@@ -1249,6 +1283,23 @@ impl WorkerState {
             return (key, Some(bitmap));
         }
         (key, self.unbaked(key))
+    }
+
+    /// The color glyph `key` painted from its face's color tables.
+    #[cfg(feature = "rasterizer")]
+    fn color_of(&mut self, key: GlyphKey) -> Colored {
+        let painted = self.faces.get(&key.face).and_then(|face| {
+            rasterize_color(&face.bytes, face.index, key.glyph, key.bucket)
+                .filter(|glyph| glyph.width > 0 && glyph.height > 0)
+        });
+        (key, painted)
+    }
+
+    /// No rasterizer paints a face's color tables: every color glyph is the
+    /// platform's.
+    #[cfg(not(feature = "rasterizer"))]
+    fn color_of(&mut self, key: GlyphKey) -> Colored {
+        (key, None)
     }
 
     /// The quadratic curves of `key`'s glyph.

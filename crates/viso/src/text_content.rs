@@ -49,8 +49,8 @@ mod represent;
 mod startup;
 
 use crate::text_worker::{
-    BoxEm, ClusterKey, ContentWidths, FaceStyle, FromWorker, Inks, LayoutDone, LayoutJob, Rastered,
-    RichShape, SpanStats, TextWorker, ToWorker, bucket, hinted, pen_step, starts_emoji,
+    BoxEm, ClusterKey, Colored, ContentWidths, FaceStyle, FromWorker, Inks, LayoutDone, LayoutJob,
+    Rastered, RichShape, SpanStats, TextWorker, ToWorker, bucket, hinted, pen_step, starts_emoji,
     subpixel_phases,
 };
 use represent::{FieldPlacement, RunLook, representation_key};
@@ -305,6 +305,20 @@ struct PositionedGlyph {
 }
 
 impl PositionedGlyph {
+    /// The key of its color raster at its own bucket.
+    fn color_key(&self) -> GlyphKey {
+        GlyphKey {
+            face: self.face,
+            glyph: self.glyph,
+            bucket: self.bucket,
+            kind: GlyphImageKind::ColorRgba8,
+            phase: 0,
+            ink: 0,
+            hint: false,
+            halo: 0,
+        }
+    }
+
     /// The key of its coverage at its own bucket.
     fn coverage_key(&self) -> GlyphKey {
         GlyphKey {
@@ -889,10 +903,12 @@ impl TextSlot {
 /// What became of a coverage glyph the atlas does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fate {
-    /// Asked of the worker; its coverage has not come back yet.
+    /// Asked of the worker; its coverage or color raster has not come back
+    /// yet.
     Requested,
-    /// The worker's parser reads no outline for it, so the platform
-    /// rasterizes it on the main thread when it draws.
+    /// The worker's parser reads no outline for it, or its face's color
+    /// tables paint nothing for it, so the platform rasterizes it on the main
+    /// thread when it draws.
     Platform,
     /// It has no ink.
     Blank,
@@ -1018,6 +1034,8 @@ pub(crate) struct TextShaper {
     fields_wanted: Vec<GlyphKey>,
     /// Glyphs whose curves are to be read for the curve lane.
     curves_wanted: Vec<GlyphKey>,
+    /// Color glyphs to ask of the worker at the next dispatch.
+    colors_wanted: Vec<GlyphKey>,
     /// The curve lane's atlas, made with its first glyph.
     curve_atlas: Option<viso_render::CurveAtlas>,
     /// Where each glyph's curves lie in it, and its ink box.
@@ -1179,6 +1197,7 @@ impl TextShaper {
             field_size,
             fields_wanted: Vec::new(),
             curves_wanted: Vec::new(),
+            colors_wanted: Vec::new(),
             curve_atlas: None,
             curve_uv: Default::default(),
             fields_reclaimed: false,
@@ -2894,13 +2913,17 @@ impl TextShaper {
     /// and remembered as blank when neither draws it so the glyph falls to
     /// coverage without asking again.
     fn color_miss<B: GpuBackend>(&mut self, backend: &mut B, key: GlyphKey) -> Option<Placement> {
-        if matches!(self.fate.get(&key), Some(Fate::Blank | Fate::Refused)) {
-            return None;
-        }
-        let color = self.portable_color(key).or_else(|| {
-            self.color_raster
-                .rasterize_color_glyph(key.face, key.glyph, key.bucket)
-        });
+        let color = match self.fate.get(&key) {
+            Some(Fate::Blank | Fate::Refused | Fate::Requested | Fate::Awaiting) => return None,
+            // The worker found nothing its tables paint.
+            Some(Fate::Platform) => self
+                .color_raster
+                .rasterize_color_glyph(key.face, key.glyph, key.bucket),
+            None => self.portable_color(key).or_else(|| {
+                self.color_raster
+                    .rasterize_color_glyph(key.face, key.glyph, key.bucket)
+            }),
+        };
         let Some(color) = color else {
             self.fate.insert(key, Fate::Blank);
             return None;
@@ -3117,8 +3140,23 @@ impl TextShaper {
         let known = ready.is_some_and(|ready| Arc::ptr_eq(ready, &staged.placed));
         let mut ready = true;
         for glyph in staged.placed.glyphs.iter().filter(|_| !known) {
-            // Color glyphs rasterize on the main thread as they draw.
+            // A color glyph its face's tables paint is painted by the worker;
+            // one only the platform draws rasterizes as it draws.
             if glyph.emoji {
+                let key = glyph.color_key();
+                if self.color_uv.contains_key(&key) {
+                    continue;
+                }
+                match self.fate.get(&key) {
+                    Some(Fate::Requested) => ready = false,
+                    Some(_) => {}
+                    None if self.paints_color(key.face) => {
+                        self.fate.insert(key, Fate::Requested);
+                        self.colors_wanted.push(key);
+                        ready = false;
+                    }
+                    None => {}
+                }
                 continue;
             }
             let key = glyph.coverage_key();
@@ -3377,6 +3415,14 @@ impl TextShaper {
             self.in_flight += 1;
             self.in_flight_later += 1;
         }
+        if !self.colors_wanted.is_empty() {
+            self.next_raster += 1;
+            self.outbox.push(ToWorker::Colors {
+                id: self.next_raster,
+                keys: std::mem::take(&mut self.colors_wanted),
+            });
+            self.in_flight += 1;
+        }
         if !self.outbox.is_empty() {
             // The next batch is likely the size of this one.
             let next = Vec::with_capacity(self.outbox.len());
@@ -3394,6 +3440,7 @@ impl TextShaper {
             || !self.raster_wanted.is_empty()
             || !self.fields_wanted.is_empty()
             || !self.curves_wanted.is_empty()
+            || !self.colors_wanted.is_empty()
             || !self.startup.redraw.is_empty()
             || !self.lost.is_empty()
             || self.representation_waiting()
@@ -3579,17 +3626,11 @@ impl TextShaper {
             FromWorker::Laid(done) => self.commit_layout(backend, *done, updated),
             FromWorker::Rastered(glyphs) => {
                 self.admit_rastered(backend, glyphs);
-                let mut waiters = std::mem::take(&mut self.raster_waiters);
-                for at in waiters.drain(..) {
-                    let Some(mut entry) = self.slots.remove(&at) else {
-                        continue;
-                    };
-                    self.try_promote(at, &mut entry);
-                    self.report(&mut entry, at, updated);
-                    self.put(at, entry);
-                }
-                waiters.append(&mut self.raster_waiters);
-                self.raster_waiters = waiters;
+                self.redraw_raster_waiters(updated);
+            }
+            FromWorker::Colored(glyphs) => {
+                self.admit_colored(backend, glyphs);
+                self.redraw_raster_waiters(updated);
             }
             FromWorker::Fields(fields) => self.admit_fields(backend, fields),
             FromWorker::Curves(curves) => self.admit_curves(backend, curves),
@@ -3597,6 +3638,22 @@ impl TextShaper {
             #[cfg(test)]
             FromWorker::Flushed => {}
         }
+    }
+
+    /// Promotes and redraws the slots waiting for a raster, now that some
+    /// came back.
+    fn redraw_raster_waiters(&mut self, updated: &mut Vec<ParagraphSlot>) {
+        let mut waiters = std::mem::take(&mut self.raster_waiters);
+        for at in waiters.drain(..) {
+            let Some(mut entry) = self.slots.remove(&at) else {
+                continue;
+            };
+            self.try_promote(at, &mut entry);
+            self.report(&mut entry, at, updated);
+            self.put(at, entry);
+        }
+        waiters.append(&mut self.raster_waiters);
+        self.raster_waiters = waiters;
     }
 
     /// Commit one finished layout: admit the coverage that came with it,
@@ -3802,6 +3859,36 @@ impl TextShaper {
                 }
             }
         }
+    }
+
+    /// Admits the color glyphs the worker painted; one it found nothing to
+    /// paint for is the platform's.
+    fn admit_colored<B: GpuBackend>(&mut self, backend: &mut B, glyphs: Vec<Colored>) {
+        for (key, glyph) in glyphs {
+            // Its face was dropped while the raster was in flight.
+            if !self.worker_faces.contains(&key.face) || self.color_uv.contains_key(&key) {
+                self.fate.remove(&key);
+                continue;
+            }
+            match glyph {
+                Some(glyph) => {
+                    if self.admit_color(backend, key, &glyph).is_some() {
+                        self.fate.remove(&key);
+                    } else {
+                        self.fate.insert(key, Fate::Refused);
+                    }
+                }
+                None => {
+                    self.fate.insert(key, Fate::Platform);
+                }
+            }
+        }
+    }
+
+    /// Whether the worker paints `face`'s color glyphs: it holds the face,
+    /// and the build paints color tables.
+    fn paints_color(&self, face: FontFaceId) -> bool {
+        cfg!(feature = "rasterizer") && self.worker_faces.contains(&face)
     }
 
     fn resolve_primary(&mut self) -> Option<FontFaceId> {
@@ -5796,6 +5883,38 @@ mod tests {
             "the probe's page was reclaimed: it is redrawn rather than left sampling \
              the glyphs packed there since"
         );
+    }
+
+    /// A color glyph its face's tables paint is painted by the worker, not
+    /// on the main thread: the layout that draws it waits for it as for a
+    /// coverage glyph, then draws it.
+    #[cfg(all(
+        feature = "rasterizer",
+        not(target_arch = "wasm32"),
+        not(feature = "headless")
+    ))]
+    #[test]
+    fn the_worker_paints_a_color_glyph_its_face_tables_hold() {
+        let mut gpu = headless();
+        let mut shaper = tiny_shaper();
+        let emoji = request("🥟", 20.0);
+        shaper.shape_at(&mut gpu, slot(0), &emoji, 1.0, None);
+        let mut asked = false;
+        let mut updated = Vec::new();
+        while shaper.has_pending_work() {
+            shaper.wait_idle();
+            shaper.pump(&mut gpu, Duration::MAX, Some(Duration::MAX), &mut updated);
+            asked |= shaper.fate.iter().any(|(key, fate)| {
+                key.kind == GlyphImageKind::ColorRgba8 && matches!(fate, Fate::Requested)
+            });
+        }
+        assert!(asked, "the color glyph is asked of the worker");
+        let Content::Text { color_glyphs, .. } =
+            shaper.shape_at(&mut gpu, slot(0), &emoji, 1.0, None)
+        else {
+            panic!("text content");
+        };
+        assert_eq!(color_glyphs.len(), 1, "and draws once it is back");
     }
 
     /// Pool budgets are independent: filling the RGBA pool reclaims color pages
