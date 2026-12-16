@@ -767,7 +767,13 @@ const P = {
     if (now === null) el.style.removeProperty("--vx-at");
     else el.style.setProperty("--vx-at", String(max > min ? Math.min(Math.max((now - min) / (max - min), 0), 1) : 0));
   },
-  input: (el, v) => { const s = text(v); if (el.value !== s) el.value = s; },
+  // A field whose bind converts keeps its text while it shows as the value.
+  input(el, v) {
+    const s = text(v);
+    if (el.value === s) return;
+    const echo = el.$echo ? el.$echo(el.value) : null;
+    if (echo === null || text(echo) !== s) el.value = s;
+  },
   placeholder: (el, v) => attr(el, "placeholder", v),
   secure: (el, v) => { el.type = truth(v) ? "password" : "text"; },
   kind(el, v) {

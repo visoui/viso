@@ -1904,6 +1904,45 @@ fn run_in_chrome(
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+/// A text field bound through a converter that writes `007` as `7`.
+const DIGITS: &str = r#"
+import viso::text::parse_int
+record Digits {}
+impl TwoWayConverter<I64, String> for Digits {
+    fn to_view(model: I64) -> String { return "{model}"; }
+    fn to_model(view: String) -> Option<I64> { return parse_int(view); }
+}
+export component Field {
+    state amount = 0;
+    view {
+        Column {
+            TextInput { bind value <=> amount using Digits; }
+            Text("={amount}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_converted_text_field_keeps_the_text_typed_on_the_page() {
+    let page = export(DIGITS, false).unwrap();
+    let script = page.script.clone().expect("the field is the script's");
+    assert!(script.contains(".$echo = (t) =>"), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let typed = format!(
+        "{script}\nsetTimeout(() => {{\n  const f = document.querySelector(\"input\");\n  f.value = \"007\";\n  f.dispatchEvent(new Event(\"input\", {{ bubbles: true }}));\n  setTimeout(() => {{ document.body.dataset.typed = f.value; }}, 100);\n}}, 200);\n"
+    );
+    let dom = run_in_chrome(&page, &typed, "export-echo", &[], chrome);
+    assert!(dom.contains(">=7<"), "the state takes to_model's 7: {dom}");
+    assert!(
+        dom.contains("data-typed=\"007\""),
+        "the text typed stands: {dom}"
+    );
+}
+
 #[test]
 fn a_style_on_a_component_node_exports_its_inputs_choice() {
     let source = r#"

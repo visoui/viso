@@ -347,6 +347,9 @@ pub struct ViewHost {
     values: Option<StructureHookId>,
     /// The static nodes showing a value of the view, and what each shows.
     pub(crate) shown: Vec<crate::values::Shown>,
+    /// The text each text field whose `bind` converts last reported, until
+    /// its value seeds it again: what the field holds as the value arrives.
+    typed: Vec<(NodeId, Box<str>)>,
     /// The slots holding `env` fields.
     env: Vec<EnvLink>,
     /// The environment anchor of each static component root that reads an
@@ -677,6 +680,7 @@ impl ViewHost {
             regions: RegionCells::default(),
             values: None,
             shown: Vec::new(),
+            typed: Vec::new(),
             env: Vec::new(),
             anchors: Vec::new(),
             reads: Vec::new(),
@@ -1482,7 +1486,31 @@ impl ViewHost {
             store.remove_structure_hook(hook);
         }
         self.shown.clear();
+        self.typed.clear();
         self.release_nodes(store);
+    }
+
+    /// Notes that text field `node` reports holding `text`.
+    pub(crate) fn note_typed(&mut self, node: NodeId, text: &str) {
+        match self.typed.iter_mut().find(|(n, _)| *n == node) {
+            Some((_, held)) => *held = text.into(),
+            None => self.typed.push((node, text.into())),
+        }
+    }
+
+    /// The text field `node` last reported holding, until a seed replaced it.
+    pub(crate) fn typed(&self, node: NodeId) -> Option<&str> {
+        self.typed
+            .iter()
+            .find(|(n, _)| *n == node)
+            .map(|(_, text)| &**text)
+    }
+
+    /// Forgets what text field `node` reported, as its value seeds it, and
+    /// what fields gone from `store` did.
+    pub(crate) fn seeded_typed(&mut self, node: NodeId, store: &NodeStore) {
+        self.typed
+            .retain(|&(n, _)| n != node && store.arena().is_live(n));
     }
 
     /// Swaps in `hook` as the one re-delivering the static nodes' values and
@@ -2206,6 +2234,7 @@ impl ViewHost {
         next.regions = std::mem::take(&mut self.regions);
         next.values = self.values.take();
         next.shown = std::mem::take(&mut self.shown);
+        next.typed = std::mem::take(&mut self.typed);
         next.anchors = std::mem::take(&mut self.anchors);
         next.replaced_reads = std::mem::take(&mut self.replaced_reads);
         next.replaced_reads.append(&mut self.reads);

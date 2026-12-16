@@ -549,6 +549,11 @@ fn text_input(
         return None;
     }
     if let Some(text) = cx.text_change() {
+        if control.echo.is_some()
+            && let Some(node) = cx.node()
+        {
+            host.note_typed(node, text);
+        }
         return Some((EventRoute::Changed, field(Value::str(text))));
     }
     let multiline = read(host, control.multiline, scope, cx)

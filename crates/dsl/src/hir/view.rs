@@ -34,7 +34,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use viso_behavior::native::{Natives, SlotCardinality, WidgetNode};
-use viso_schema::view::{ControlKind, LayoutSlot};
+use viso_schema::view::{ControlInput, ControlKind, LayoutSlot};
 
 use super::access;
 use super::generic::Converter;
@@ -1541,6 +1541,16 @@ impl<'a> ViewWalk<'a> {
             let reads = owner.reads_control(&path_text(&path));
             let whole = owner.schema.native().is_rust();
             self.write_back(errors, binding, &lens, reads, converter.as_ref(), whole);
+            // A text field keeps the text typed while it shows as the value
+            // written back through the converter.
+            let kind = ControlKind::of(&owner.name);
+            if let (Some(converter), Some(using), ControlKind::TextInput, Some(ControlInput::Value)) =
+                (&converter, binding.using_ty(), kind, kind.input(name))
+                && reads
+            {
+                let at = using.syntax().text_range();
+                self.region_entry(errors, "echo", at, &RegionEntry::Echo(converter));
+            }
         }
         if let (Some(want), Some(have), None) = (&declared.ty, &source, binding.using_ty())
             && !want.has_unknown()

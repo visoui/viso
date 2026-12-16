@@ -1486,6 +1486,11 @@ pub struct Control {
     /// The shader its `paint` gives the parameters of, by its index in the
     /// view's shader table.
     pub paint_shader: Option<u32>,
+    /// The entry of the text a text field's text shows as through the
+    /// converter its `bind` names: the field's text in, `to_view` of what
+    /// `to_model` makes of it out, `Nil` when `to_model` takes none. A field
+    /// whose text shows as the value it is given keeps the text typed.
+    pub echo: Option<u32>,
     /// The entries of the look it shows.
     pub look: Look,
     /// The look values its styles' `when` blocks select, the first that holds
@@ -1958,6 +1963,7 @@ impl Control {
             shader: None,
             paint: None,
             paint_shader: None,
+            echo: None,
             look: Look::default(),
             arms: Box::new([]),
             node: NodeEntries::default(),
@@ -2269,6 +2275,7 @@ impl Encode for Control {
             self.shader,
             self.paint,
             self.paint_shader,
+            self.echo,
             look.background,
             look.opacity,
             look.corner_radius,
@@ -2455,6 +2462,7 @@ impl Decode for Control {
             shader: entry()?,
             paint: entry()?,
             paint_shader: entry()?,
+            echo: entry()?,
             look: Look {
                 background: entry()?,
                 opacity: entry()?,
@@ -2820,6 +2828,7 @@ mod tests {
             shader: Some(2),
             paint: Some(62),
             paint_shader: Some(1),
+            echo: Some(63),
             look: Look {
                 background: Some(3),
                 opacity: None,

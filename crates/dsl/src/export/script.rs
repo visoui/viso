@@ -540,6 +540,10 @@ fn mount(
                 Wire::Camera => {
                     let _ = writeln!(out, "  camera({el});");
                 }
+                Wire::Echo { entry } => {
+                    let echo = engine.call(eval, *entry, Some("t"));
+                    let _ = writeln!(out, "  {el}.$echo = (t) => {echo};");
+                }
                 Wire::Anchor(instance) => {
                     let _ = writeln!(
                         out,
@@ -659,6 +663,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
             for wire in &mark.wires {
                 match *wire {
                     Wire::Prop { entry, .. }
+                    | Wire::Echo { entry }
                     | Wire::Sync {
                         entry: Some(entry), ..
                     } => {

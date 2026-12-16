@@ -424,6 +424,20 @@ pub fn view_behavior(compiled: &Compiled) -> Result<Option<ViewBehavior>, Vec<Mo
                 (None, None, None) => {}
             }
         }
+        if let Some((at, instance)) = node.control_echo {
+            let site = Site {
+                instance,
+                at,
+                part: 0,
+            };
+            control.echo = layout.handler(site).filter(|&index| {
+                compiled
+                    .behavior
+                    .function(layout.handlers[index as usize].1)
+                    .body
+                    .is_ok()
+            });
+        }
         if kind == ControlKind::Rust {
             rust_properties.sort_unstable_by_key(|&(place, _)| place);
             rust_properties.dedup_by_key(|&mut (place, _)| place);

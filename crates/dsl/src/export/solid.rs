@@ -635,6 +635,7 @@ impl Jsx<'_> {
         let mut refs: Vec<String> = Vec::new();
         let mut events: Vec<String> = Vec::new();
         let synced = wires.iter().any(|w| matches!(w, Wire::Sync { .. }));
+        let echoed = wires.iter().any(|w| matches!(w, Wire::Echo { .. }));
         let args = |scope: &[String]| -> String {
             scope.iter().map(|s| format!(", {s}()")).collect::<String>()
         };
@@ -732,6 +733,10 @@ impl Jsx<'_> {
                         Prop::Progress(name) => refs.push(format!(
                             "st.effect(() => show.progress(el, {v}, \"{name}\"));"
                         )),
+                        // A field that keeps its typed text compares it first.
+                        Prop::InputValue if echoed => {
+                            refs.push(format!("st.effect(() => show.input(el, {v}));"))
+                        }
                         Prop::InputValue => attrs.push(format!("value={{show.text({v})}}")),
                         Prop::Placeholder => attrs.push(format!("placeholder={{show.opt({v})}}")),
                         Prop::Secure => attrs.push(format!(
@@ -875,6 +880,10 @@ impl Jsx<'_> {
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),
                 Wire::Camera => refs.push("st.camera(el);".to_owned()),
+                Wire::Echo { entry } => refs.push(format!(
+                    "el.$echo = (t) => {};",
+                    self.value(*entry, scope, Some("t"))
+                )),
                 // An export draws no island apart.
                 Wire::Island { .. } => {}
                 Wire::Anchor(instance) => {

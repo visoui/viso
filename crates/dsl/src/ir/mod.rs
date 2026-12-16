@@ -43,7 +43,7 @@ use std::rc::Rc;
 
 use viso_behavior::native::{FlexAxis, MigratableState, Natives, WidgetNode};
 use viso_schema::layout::{SheetDetent, SheetEdge};
-use viso_schema::view::{ControlKind, LayoutSlot};
+use viso_schema::view::{ControlInput, ControlKind, LayoutSlot};
 
 use crate::ast::{
     AstNode, ComponentDecl, Expr, NodeBody, PathExpr, PropertyBinding, PropertyPath, TypePath,
@@ -638,6 +638,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
         // same event sees the bound state already written.
         let mut write_backs = 0;
         let mut control_reads = Vec::new();
+        let mut control_echo = None;
         let mut children = Vec::new();
         // Where the node's own `padding` is written, for the diagnostics.
         let mut padding_at = None;
@@ -750,6 +751,12 @@ impl<'a, 'l> Lowering<'a, 'l> {
                     let Some(event) = widget.write_back(&name) else {
                         continue;
                     };
+                    if control == ControlKind::TextInput
+                        && control.input(&name) == Some(ControlInput::Value)
+                        && let Some(using) = bind.using_ty()
+                    {
+                        control_echo = Some((using.syntax().text_range(), instance));
+                    }
                     if control.input(&name).is_some()
                         || (widget.is_rust() && widget.own_property(&name).is_some())
                     {
@@ -936,6 +943,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
             pending,
             handlers,
             control_reads,
+            control_echo,
             styled,
             styles,
             role,
@@ -1178,6 +1186,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
             pending: Vec::new(),
             handlers: Vec::new(),
             control_reads: Vec::new(),
+            control_echo: None,
             styled: None,
             styles: Vec::new(),
             role: None,

@@ -101,6 +101,10 @@ pub(super) enum Wire {
     /// Makes the element a camera view: it shows the stream of the camera
     /// its `data-vx-facing` or `data-vx-device` names.
     Camera,
+    /// Keeps a text field's typed text while it shows as the value it is
+    /// given: entry `entry` gives what a text shows as through the field's
+    /// converter.
+    Echo { entry: u32 },
     /// The element is island `island`, whose component the renderer draws:
     /// each `(slot, entry)` of `inputs` gives one of its inputs.
     Island {
@@ -2371,6 +2375,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     } else {
                         el.attr("value", &fixed.text());
                     }
+                }
+                if let Some(entry) = control.echo.filter(|_| !self.static_only) {
+                    wires.push(Wire::Echo { entry });
                 }
                 if let Some(fixed) = self.bind(
                     wires,

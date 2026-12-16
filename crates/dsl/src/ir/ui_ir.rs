@@ -195,6 +195,10 @@ pub struct UiNode {
     /// `step`, a label's `text`), by property name, the span of the expression or
     /// `bind` source, and the instance whose layout site registers its entry.
     pub control_reads: Vec<(String, TextRange, u32)>,
+    /// Where a text field's `bind .. using C` names its converter, and the
+    /// instance whose layout site registers the entry of what the field's
+    /// text shows as through it.
+    pub control_echo: Option<(TextRange, u32)>,
     /// The look the node's styles give it, beyond what it binds itself.
     pub styled: Option<UiStyled>,
     /// The names of the styles its `styles` applies, in the order they

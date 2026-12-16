@@ -508,6 +508,9 @@ macro_rules! shown {
     };
 }
 
+/// Where its value sits among the values a node shows.
+const VALUE: usize = at(ControlInput::Value);
+
 /// Where a video's `controls` and `fullscreen` sit among the values a node
 /// shows.
 const CONTROLS: usize = at(ControlInput::Controls);
@@ -1095,6 +1098,7 @@ impl Shown {
             spanned,
             program: &program,
             parts: &mut self.parts,
+            scope: &self.scope,
             cx,
             host,
         };
@@ -1383,6 +1387,8 @@ pub(crate) struct Delivery<'d, 'c> {
     spanned: Option<(String, Vec<TextSpan>)>,
     program: &'d Option<Arc<BrushProgram>>,
     parts: &'d mut Option<Parts>,
+    /// The scope its entries run in.
+    scope: &'d Scope,
     cx: &'d mut StructureCx<'c>,
     host: &'d mut ViewHost,
 }
@@ -1915,9 +1921,10 @@ pub(crate) fn text_input(d: &mut Delivery<'_, '_>) {
         MaxLength,
         Invalid
     );
+    let valued = s.control.value.is_some() && (s.first || s.changed(VALUE)) && !echoes(d, value);
     let seed = FieldSeed {
         request: s.text(value),
-        valued: s.control.value.is_some(),
+        valued,
         look: FieldLook {
             placeholder: placeholder.as_str().unwrap_or_default().to_owned(),
             secure: truth(secure, false),
@@ -1930,6 +1937,9 @@ pub(crate) fn text_input(d: &mut Delivery<'_, '_>) {
             read_only: false,
         },
     };
+    if valued {
+        d.host.seeded_typed(d.node, d.cx.store);
+    }
     let store = &mut *d.cx.store;
     store.seed_text(d.node, seed);
     let validity = store.validity(d.node);
@@ -1940,6 +1950,26 @@ pub(crate) fn text_input(d: &mut Delivery<'_, '_>) {
             ..validity
         },
     );
+}
+
+/// Whether the text field `d` delivers to holds a text it reported that
+/// shows as `value` through its `bind`'s converter: the text typed stands, as
+/// `1.` does for the `1` it makes.
+fn echoes(d: &mut Delivery<'_, '_>, value: &Value) -> bool {
+    let (Some(entry), Some(shown)) = (d.showing.control.echo, value.as_str()) else {
+        return false;
+    };
+    let Some(typed) = d.host.typed(d.node) else {
+        return false;
+    };
+    let typed = Value::str(typed);
+    match d.host.evaluate(entry, d.scope, Some(&typed), &*d.cx.states) {
+        Ok(echo) => echo.as_str() == Some(shown),
+        Err(fault) => {
+            d.host.record_fault(fault);
+            false
+        }
+    }
 }
 
 pub(crate) fn number(d: &mut Delivery<'_, '_>) {

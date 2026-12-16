@@ -279,6 +279,30 @@ fn the_component_runs_its_tasks_effects_and_resources() {
 const ADAPTIVE: &str = include_str!("sources/adaptive.vs");
 
 #[test]
+fn a_converted_text_field_keeps_the_text_typed() {
+    let project = export(
+        r#"
+import viso::text::parse_int
+record Digits {}
+impl TwoWayConverter<I64, String> for Digits {
+    fn to_view(model: I64) -> String { return "{model}"; }
+    fn to_model(view: String) -> Option<I64> { return parse_int(view); }
+}
+export component Field {
+    state amount = 0;
+    view { Column { TextInput { bind value <=> amount using Digits; } } }
+}
+"#,
+    );
+    let component = file(&project, "src/components/Field.tsx");
+    assert!(component.contains("el.$echo = (t) => "), "{component}");
+    assert!(
+        component.contains("st.effect(() => show.input(el, "),
+        "the field compares its text before it shows the value: {component}"
+    );
+}
+
+#[test]
 fn the_component_follows_the_browsers_environment() {
     let project = export(ADAPTIVE);
     let component = file(&project, "src/components/Shell.tsx");

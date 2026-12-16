@@ -1332,13 +1332,20 @@ pub(crate) enum RegionEntry<'e> {
         &'e AssignablePath,
         Option<&'e crate::hir::generic::CallTarget>,
     ),
+    /// What a text field's text, arriving after the scope, shows as through
+    /// its `bind`'s converter: `to_view` of `to_model`'s value, or `None`
+    /// when `to_model` takes none.
+    Echo(&'e crate::hir::generic::Converter),
 }
 
 impl RegionEntry<'_> {
     /// Whether the entry takes a value after the scope (a `for` item, a
     /// scrutinee).
     pub(crate) fn takes_subject(&self) -> bool {
-        matches!(self, RegionEntry::Key { .. } | RegionEntry::Arms { .. })
+        matches!(
+            self,
+            RegionEntry::Key { .. } | RegionEntry::Arms { .. } | RegionEntry::Echo(_)
+        )
     }
 }
 
@@ -1427,6 +1434,24 @@ fn lower_entry(
                 if let Some(to_view) = convert {
                     src = l.convert(to_view, src);
                 }
+                l.emit(Inst::Return { src });
+            }
+            RegionEntry::Echo(converter) => {
+                let text = subject.expect("an echo takes the field's text");
+                let mut model = l.convert(&converter.to_model, text);
+                let none = l.reg();
+                l.emit(Inst::IsNil {
+                    dst: none,
+                    src: model,
+                });
+                let taken = l.jump_if(none, false);
+                let src = l.constant(Const::Nil);
+                l.emit(Inst::Return { src });
+                l.patch_here(&[taken]);
+                if converter.boxed {
+                    model = l.unbox(model);
+                }
+                let src = l.convert(&converter.to_view, model);
                 l.emit(Inst::Return { src });
             }
             RegionEntry::Items(items) => {

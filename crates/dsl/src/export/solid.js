@@ -313,6 +313,7 @@ export const show = {
   weight: (v) => weight(v) || undefined,
   italic: (v) => (Number(v ?? 0n) === 1 ? "italic" : undefined),
   spans: pieces,
+  input: P.input,
   number: P.number,
   progress: P.progress,
   badge: P.badge,

@@ -641,6 +641,15 @@ impl Rt {
         self.children(self.root.expect("mounted"))
     }
 
+    /// The text field `node` holds once the seeds its values queued land.
+    fn field_text(&mut self, node: NodeId) -> String {
+        reconcile(&mut self.store, &mut self.text_edits, None);
+        self.text_edits
+            .get(node)
+            .map(|b| b.text.clone())
+            .unwrap_or_default()
+    }
+
     /// The tab strip, inside the root's third child.
     fn tabs(&self) -> NodeId {
         self.children(self.children_of_root()[2])[0]
@@ -744,6 +753,61 @@ export component Dial {
     .map(|d| d.code.to_string())
     .collect();
     assert!(codes.contains(&"E2201".to_string()), "{codes:?}");
+}
+
+#[test]
+fn a_converted_text_field_keeps_the_text_typed_while_it_shows_as_the_value() {
+    const DIGITS: &str = r#"
+import viso::text::parse_int
+record Digits {}
+impl TwoWayConverter<I64, String> for Digits {
+    fn to_view(model: I64) -> String { return "{model}"; }
+    fn to_model(view: String) -> Option<I64> { return parse_int(view); }
+}
+export component Field {
+    state amount = 0;
+    state hint = "amount";
+    view {
+        Column {
+            width: 400dp;
+            height: 300dp;
+            TextInput {
+                width: 200dp;
+                height: 30dp;
+                placeholder: hint;
+                bind value <=> amount using Digits;
+            }
+            Text("set") { width: 100dp; height: 30dp; on click { amount = 42; } }
+            Text("hint") { width: 100dp; height: 30dp; on click { hint = "how many"; } }
+        }
+    }
+}
+"#;
+    for mut rt in [Rt::reloaded(DIGITS), Rt::packaged(DIGITS)] {
+        let field = rt.children_of_root()[0];
+        assert_eq!(rt.field_text(field), "0");
+        rt.click(10.0, 10.0);
+        rt.key(Key::Backspace);
+        rt.ime(ImeEvent::Commit { text: "007".into() });
+        assert_eq!(rt.int("amount"), 7, "to_model of the text typed");
+        assert_eq!(
+            rt.field_text(field),
+            "007",
+            "the text typed shows as the value, so it stands"
+        );
+        rt.click(10.0, 40.0);
+        assert_eq!(rt.field_text(field), "42", "a value from elsewhere shows");
+        rt.click(10.0, 10.0);
+        rt.ime(ImeEvent::Commit { text: "x".into() });
+        assert_eq!(rt.int("amount"), 42, "a `None` rejects the text");
+        rt.click(10.0, 70.0);
+        assert_eq!(
+            rt.field_text(field),
+            "42x",
+            "a delivery that does not change the value leaves the text"
+        );
+        assert!(!rt.faulted());
+    }
 }
 
 #[test]
