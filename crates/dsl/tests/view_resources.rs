@@ -210,6 +210,7 @@ export component Search {{
             Text {{ width: 20dp; height: 20dp; on click {{ q = 1; }} }}
             Text {{ width: 20dp; height: 20dp; on click {{ q = -q; }} }}
             Text {{ width: 20dp; height: 20dp; on click {{ show = !show; }} }}
+            Text {{ width: 20dp; height: 20dp; on click {{ r.reload(); }} }}
             match r.state {{
                 ResourceState::ready(v) => {{ Text("{{v}}") }},
                 _ => {{ }},
@@ -385,6 +386,57 @@ fn cache_for_settles_a_returning_key_without_loading() {
     rt.click(2);
     assert_eq!(state(&rt, "r"), "error(negative)", "errors are cached too");
     assert_eq!(rt.fault(), None);
+}
+
+#[test]
+fn reload_loads_the_key_again_past_the_cache() {
+    let mut rt = Rt::mount(&search("ResourcePolicy::cache_for(1min)"));
+    rt.ring_upto(Duration::from_secs(1));
+    assert_eq!(state(&rt, "r"), "ready(10)");
+    assert_eq!(rt.clock.pending(), 1, "the cache entry's expiry");
+    rt.click(4);
+    assert_eq!(
+        state(&rt, "r"),
+        "reloading(10)",
+        "it keeps its value while it loads again, the cache passed by"
+    );
+    assert_eq!(rt.clock.pending(), 2);
+    rt.click(4);
+    assert_eq!(
+        rt.clock.pending(),
+        2,
+        "a reload while loading joins the load"
+    );
+    rt.ring_upto(Duration::from_secs(1));
+    assert_eq!(state(&rt, "r"), "ready(10)");
+    assert_eq!(rt.fault(), None);
+}
+
+#[test]
+fn reload_is_a_resource_method_of_no_arguments() {
+    let r = resource("load = fetch(q); key = q;");
+    assert_eq!(
+        codes(&format!("{r} action again() {{ r.reload(); }}")),
+        CLEAN
+    );
+    assert_eq!(
+        codes(&format!("{r} action again() {{ r.refresh(); }}")),
+        ["E2001"]
+    );
+    assert_eq!(
+        codes(&format!("{r} action again() {{ r.reload(1); }}")),
+        ["E2103"]
+    );
+    assert_eq!(
+        codes(&format!("{r} fn h() -> I64 {{ r.reload(); 1 }}")),
+        ["E2501"],
+        "a fn mutates nothing"
+    );
+    assert_eq!(
+        codes(&format!("{r} computed c: I64 = {{ r.reload(); 1 }};")),
+        ["E2502"],
+        "nor does a computed"
+    );
 }
 
 #[test]

@@ -98,6 +98,15 @@ impl ViewHost {
         if requests.is_empty() {
             return;
         }
+        let (reloads, requests): (Vec<_>, Vec<_>) = requests
+            .into_iter()
+            .partition(|request| request.action.on_resource());
+        for request in reloads {
+            self.reload_resource(request.node, scope, cells);
+        }
+        if requests.is_empty() {
+            return;
+        }
         let refs = &mut self.nodes;
         refs.pending
             .extend(requests.into_iter().map(|request| PendingRequest {
@@ -384,7 +393,8 @@ fn apply(store: &mut NodeStore, lists: &mut VirtualLists, node: NodeId, request:
         | NodeAction::Play
         | NodeAction::Cancel
         | NodeAction::Finish
-        | NodeAction::IsRunning => {}
+        | NodeAction::IsRunning
+        | NodeAction::Reload => {}
     }
 }
 

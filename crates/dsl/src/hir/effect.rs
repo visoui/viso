@@ -187,6 +187,13 @@ pub trait EffectEnv {
         let _ = call;
         false
     }
+
+    /// Whether the call at `call` queues a request of the view (a
+    /// resource's `reload()`), which only a body that may mutate makes.
+    fn requests(&self, call: TextRange) -> bool {
+        let _ = call;
+        false
+    }
 }
 
 /// The effect-checking context for one body walk: the resolved-reference index, the
@@ -254,6 +261,11 @@ impl<'a> EffectCx<'a> {
                     .and_then(|callee| callee.children().into_iter().next())
                 {
                     self.check_target(&receiver, node.text_range());
+                }
+            }
+            SyntaxKind::CallExpr if self.env.requests(node.text_range()) => {
+                if !self.context.mutates() {
+                    self.report_mutation(node.text_range(), "`reload()`");
                 }
             }
             SyntaxKind::CallExpr => self.check_call(node),

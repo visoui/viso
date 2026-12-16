@@ -37,6 +37,7 @@ use viso_ui::{NodeId, TaskFuture, TaskId};
 
 use crate::effects::Mount;
 use crate::host::{StateCells, ViewHost};
+use crate::scope::Scope;
 use crate::tasks::Sink;
 
 /// The tags of the `ResourceState` variants.
@@ -152,6 +153,17 @@ impl Resource {
     /// moves the state to `loading` and starts the loader, now or after the
     /// debounce.
     pub(crate) fn changed(self: &Rc<Self>, cells: &mut dyn StateCells) {
+        self.load(false, cells);
+    }
+
+    /// `reload()`: loads the key again now, past the cache and any debounce,
+    /// or joins the load of it in flight.
+    pub(crate) fn reload(self: &Rc<Self>, cells: &mut dyn StateCells) {
+        self.load(true, cells);
+    }
+
+    /// [`changed`](Self::changed), or with `again` [`reload`](Self::reload).
+    fn load(self: &Rc<Self>, again: bool, cells: &mut dyn StateCells) {
         let Some(host) = self.mount.live() else {
             return;
         };
@@ -183,8 +195,16 @@ impl Resource {
         for token in orphans {
             view.cancel(token, cells);
         }
-        if let Some(state) = hit {
+        if let Some(state) = hit.filter(|_| !again) {
             view.dispatch(self.load.write, state, scope, cells);
+            return;
+        }
+        if again
+            && self.store.borrow().flights.iter().any(|f| {
+                f.key == key && f.waiters.iter().any(|w| std::ptr::eq(w.as_ptr(), &**self))
+            })
+        {
+            // Loading it already: the load in flight is the reload.
             return;
         }
         let current = match view.evaluate(self.load.state, scope, None, &*cells) {
@@ -202,7 +222,7 @@ impl Resource {
             _ => Value::Int(LOADING),
         };
         view.dispatch(self.load.write, next, scope, cells);
-        match self.load.debounce {
+        match self.load.debounce.filter(|_| !again) {
             Some(delay) => {
                 let generation = self.run.borrow().generation;
                 let wait = view.sleep(delay);
@@ -302,6 +322,30 @@ impl Resource {
 }
 
 impl ViewHost {
+    /// Reloads the resource whose state is slot `slot` as a call in `scope`
+    /// reaches it: at the frame boundary, once the view is free.
+    pub(crate) fn reload_resource(&mut self, slot: u32, scope: &Scope, cells: &mut dyn StateCells) {
+        let cell = scope.cell(slot);
+        let resources: Vec<Rc<Resource>> = self
+            .resources
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|r| r.mount.scope.cell(slot) == cell && self.reads_slot(r.load.state, slot))
+            .collect();
+        for resource in resources {
+            let owner = resource.owner;
+            let resource = Rc::downgrade(&resource);
+            let future: TaskFuture = Box::pin(async move {
+                Some(Box::new(move |cx: &mut UpdateCx<'_>| {
+                    if let Some(resource) = resource.upgrade() {
+                        resource.reload(cx);
+                    }
+                }) as viso_ui::Continuation)
+            });
+            cells.spawn(owner, future);
+        }
+    }
+
     /// The store every instance of the shared resource of pool `pool` keeps
     /// its loads and cache in.
     pub(crate) fn pool(&mut self, pool: u32) -> Rc<RefCell<Store>> {

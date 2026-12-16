@@ -2154,3 +2154,102 @@ export component Meters {
         assert!(!rt.faulted());
     }
 }
+
+/// The `done` field of each task in the list state `tasks`.
+fn dones(rt: &Rt) -> Vec<bool> {
+    let host = rt.view.as_ref().expect("a view").borrow();
+    let slot = host.state_slot("tasks").expect("the list's slot");
+    let Some(viso_view::Value::List(tasks)) = host.state(slot) else {
+        panic!("a list");
+    };
+    tasks
+        .iter()
+        .map(|task| match task {
+            viso_view::Value::Agg(agg) => agg.fields[0].as_int() == Some(1),
+            other => panic!("a record, not {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_bind_into_a_list_element_reads_and_writes_that_element() {
+    const TASKS: &str = r#"
+record Task { done: Bool = false; name: String = ""; }
+export component Tasks {
+    state tasks = [Task { done: false, name: "a" }, Task { done: true, name: "b" }];
+    view {
+        Column {
+            width: 400dp;
+            height: 300dp;
+            CheckBox { width: 100dp; height: 20dp; bind checked <=> tasks[0].done; }
+            CheckBox { width: 100dp; height: 20dp; bind checked <=> tasks[1].done; }
+            Text { width: 20dp; height: 20dp; on click { tasks[1].done = false; } }
+        }
+    }
+}
+"#;
+    for mut rt in [Rt::reloaded(TASKS), Rt::packaged(TASKS)] {
+        let [first, second, _] = rt.children_of_root()[..] else {
+            panic!("two checks and a text");
+        };
+        let toggled = |rt: &Rt, node| rt.store.semantic_state(node).and_then(|s| s.checked);
+        assert_eq!(dones(&rt), [false, true]);
+        assert_eq!(toggled(&rt, second), Some(true), "it shows its element");
+        rt.click(10.0, 10.0);
+        assert_eq!(dones(&rt), [true, true], "a check writes its element alone");
+        assert_eq!(toggled(&rt, first), Some(true));
+        rt.click(10.0, 50.0);
+        assert_eq!(dones(&rt), [true, false]);
+        assert_eq!(
+            toggled(&rt, second),
+            Some(false),
+            "a write to the element shows in its check"
+        );
+        assert!(!rt.faulted());
+    }
+}
+
+#[test]
+fn a_bind_into_the_element_of_a_for_row_writes_that_element() {
+    const TASKS: &str = r#"
+record Task { done: Bool = false; name: String = ""; }
+export component Tasks {
+    state tasks = [Task { done: false, name: "a" }, Task { done: true, name: "b" }];
+    view {
+        Column {
+            width: 400dp;
+            height: 300dp;
+            Text { width: 20dp; height: 20dp; on click { tasks[0].done = true; } }
+            for (i, t) in tasks.enumerate() key t.name {
+                CheckBox { width: 100dp; height: 20dp; bind checked <=> tasks[i].done; }
+            }
+        }
+    }
+}
+"#;
+    for mut rt in [Rt::reloaded(TASKS), Rt::packaged(TASKS)] {
+        let checks = |rt: &Rt| {
+            rt.children_of_root()[1..]
+                .iter()
+                .copied()
+                .map(|node| rt.store.semantic_state(node).and_then(|s| s.checked))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(checks(&rt), [Some(false), Some(true)]);
+        rt.click(10.0, 50.0);
+        assert_eq!(
+            dones(&rt),
+            [false, false],
+            "the second row writes its element"
+        );
+        assert_eq!(checks(&rt), [Some(false), Some(false)]);
+        rt.click(10.0, 10.0);
+        assert_eq!(dones(&rt), [true, false]);
+        assert_eq!(
+            checks(&rt),
+            [Some(true), Some(false)],
+            "the first row follows"
+        );
+        assert!(!rt.faulted());
+    }
+}

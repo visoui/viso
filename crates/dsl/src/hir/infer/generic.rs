@@ -303,6 +303,9 @@ impl InferCx<'_> {
             Lookup::None if recv == Ty::Animation => {
                 self.animation_method(&name, args, expected, node)
             }
+            Lookup::None if matches!(recv, Ty::Resource(..)) => {
+                self.resource_method(&name, args, expected, node)
+            }
             Lookup::None
                 if matches!(recv, Ty::Named(..))
                     && viso_behavior::event::EVENT_METHODS.contains(&&*name.text()) =>

@@ -8,7 +8,7 @@
 //! reached; the value is `()`, and `animate`'s and `play`'s the `Animation`
 //! it starts,
 //! whose `cancel` and `finish` queue requests of their own and whose
-//! `is_running` answers at once.
+//! `is_running` answers at once. A resource's `reload()` queues one too.
 
 use viso_behavior::NodeAction;
 
@@ -37,7 +37,7 @@ impl InferCx<'_> {
                 &text,
                 NodeAction::ALL
                     .iter()
-                    .filter(|a| !a.on_animation())
+                    .filter(|a| !a.on_animation() && !a.on_resource())
                     .map(|action| Candidate {
                         name: action.method(),
                         declared_at: None,
@@ -148,5 +148,43 @@ impl InferCx<'_> {
             return ret;
         }
         self.apply_signature(args, (Vec::new(), ret), expected, node)
+    }
+
+    /// Types `recv.name(args)` on a receiver of `Resource<T, E>`: `reload()`.
+    pub(super) fn resource_method(
+        &mut self,
+        name: &SyntaxToken,
+        args: &[Expr],
+        expected: Option<&Ty>,
+        node: &SyntaxNode,
+    ) -> Ty {
+        let text = name.text();
+        if NodeAction::resource_method(&text).is_none() {
+            let message = format!("no method `{text}` on a resource; it has `reload()`");
+            let mut diagnostic = Diagnostic::error("E2001", name.text_range(), message);
+            let suggestions = nearest(
+                &text,
+                NodeAction::ALL
+                    .iter()
+                    .filter(|a| a.on_resource())
+                    .map(|action| Candidate {
+                        name: action.method(),
+                        declared_at: None,
+                    }),
+            );
+            attach(&mut diagnostic, name.text_range(), &suggestions);
+            self.diagnostics.push(diagnostic);
+            self.infer_args_alone(args);
+            return Ty::Unknown;
+        }
+        if !args.is_empty() {
+            let message = format!("`{text}` takes no arguments, but {} given", args.len());
+            self.diagnostics
+                .push(Diagnostic::error("E2103", node.text_range(), message));
+            self.infer_args_alone(args);
+            return Ty::Unit;
+        }
+        self.env.record_request(node.text_range());
+        self.apply_signature(args, (Vec::new(), Ty::Unit), expected, node)
     }
 }

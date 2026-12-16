@@ -373,6 +373,8 @@ pub struct ViewHost {
     /// The loads and cache of each `ResourceScope::shared` resource, by
     /// pool.
     pub(crate) pools: Vec<Rc<RefCell<crate::resources::Store>>>,
+    /// The resources mounted, which a `reload()` finds by their state.
+    pub(crate) resources: Vec<std::rc::Weak<crate::resources::Resource>>,
     persist: Persisting,
     persist_reports: Vec<PersistReport>,
     /// The encoded bytes of each asset the view can show, by resource,
@@ -677,6 +679,7 @@ impl ViewHost {
             root: None,
             tasks: Tasks::default(),
             pools: Vec::new(),
+            resources: Vec::new(),
             persist: Persisting::Unmounted,
             persist_reports: Vec::new(),
             assets: Vec::new(),
@@ -1269,6 +1272,12 @@ impl ViewHost {
                 at: None,
                 message: format!("the view has no {kind:?} entry {entry}"),
             })
+    }
+
+    /// Whether region entry `entry` reads state slot `slot`.
+    pub(crate) fn reads_slot(&self, entry: u32, slot: u32) -> bool {
+        self.chunk(entry, ChunkKind::RegionEntry)
+            .is_ok_and(|chunk| self.vm.reads(chunk).states.contains(&slot))
     }
 
     /// Appends to `out` the cells whose change can change the value of pure

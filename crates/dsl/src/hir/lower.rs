@@ -1881,6 +1881,8 @@ struct ModuleEnv<'p> {
     /// Each call typing found to be a list method editing its receiver in
     /// place, by the call's span.
     list_writes: RefCell<HashSet<TextRange>>,
+    /// The calls queueing a request of the view.
+    requests: RefCell<HashSet<TextRange>>,
     /// The bare names the resolver left to typing that typing settled, by
     /// their spans.
     settled: RefCell<HashSet<TextRange>>,
@@ -1971,6 +1973,10 @@ impl TypeEnv for ModuleEnv<'_> {
 
     fn record_list_write(&self, call: TextRange) {
         self.list_writes.borrow_mut().insert(call);
+    }
+
+    fn record_request(&self, call: TextRange) {
+        self.requests.borrow_mut().insert(call);
     }
 
     fn traits(&self) -> Option<&super::generic::TraitTable> {
@@ -2129,6 +2135,10 @@ impl EffectEnv for ModuleEnv<'_> {
         self.list_writes.borrow().contains(&call)
     }
 
+    fn requests(&self, call: TextRange) -> bool {
+        self.requests.borrow().contains(&call)
+    }
+
     fn callee_effect(&self, to: &Resolution) -> Option<EffectClass> {
         match to {
             Resolution::Symbol(id) => self.decls.facts.get(id).and_then(|f| f.effect),
@@ -2199,6 +2209,7 @@ impl<'p> ModuleEnv<'p> {
             brushes: RefCell::default(),
             assets: RefCell::default(),
             list_writes: RefCell::default(),
+            requests: RefCell::default(),
             settled: RefCell::default(),
             shorter: RefCell::default(),
         }

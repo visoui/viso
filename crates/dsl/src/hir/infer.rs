@@ -303,6 +303,12 @@ pub trait TypeEnv {
         let _ = call;
     }
 
+    /// Notes that the call at `call` queues a request of the view, a
+    /// resource's `reload()`, which only a body that may mutate makes.
+    fn record_request(&self, call: TextRange) {
+        let _ = call;
+    }
+
     /// Where the declaration at `range` inside `owner` (one of its fields, variants,
     /// events or inputs) can be shown: the declaring module's `::`-joined path, or
     /// `None` for the module being typed, and the range. `None` when `owner` has no

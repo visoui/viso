@@ -976,6 +976,7 @@ impl Lowerer<'_, '_> {
         let action = match self.cx.type_of(&recv) {
             Some(Ty::NodeRef(_)) => viso_behavior::NodeAction::named(&name.text()),
             Some(Ty::Animation) => viso_behavior::NodeAction::animation_method(&name.text()),
+            Some(Ty::Resource(..)) => return self.resource_call(&recv, &name.text()).map(Some),
             _ => return Ok(None),
         };
         let Some(action) = action else {
@@ -992,6 +993,33 @@ impl Lowerer<'_, '_> {
             args: regs[1..].to_vec(),
         });
         Ok(Some(dst))
+    }
+
+    /// `recv.name()` on a resource: a request naming the resource by its
+    /// state slot.
+    fn resource_call(&mut self, recv: &Expr, name: &str) -> Lower<Reg> {
+        let Some(action) = viso_behavior::NodeAction::resource_method(name) else {
+            return self.bail(format!("no method `{name}` to call"));
+        };
+        let head = PathExpr::cast(recv.syntax().clone())
+            .and_then(|path| path.segments().next())
+            .and_then(|head| self.cx.resolution_at(head.text_range()));
+        let slot = match head {
+            Some(Resolution::Symbol(id)) => match self.b.places.get(&id) {
+                Some(&(_, Place::State(slot))) => slot,
+                _ => return self.bail("a resource that is no member of this component"),
+            },
+            _ => return self.bail("a resource reached other than by its name"),
+        };
+        let node = self.constant(Const::Int(i128::from(slot)));
+        let dst = self.reg();
+        self.emit(Inst::Node {
+            dst,
+            action,
+            node,
+            args: Vec::new(),
+        });
+        Ok(dst)
     }
 
     /// A call bound to a native function: the receiver of a method call, then

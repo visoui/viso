@@ -116,6 +116,10 @@ pub(crate) fn mount_effect(
     match effect.resource {
         Some(load) => {
             let resource = Resource::new(mount, body, load, owner, loads);
+            if let Ok(mut view) = host.try_borrow_mut() {
+                view.resources.retain(|r| r.strong_count() > 0);
+                view.resources.push(Rc::downgrade(&resource));
+            }
             gate.resource = Some(Rc::clone(&resource));
             store.add_effect_from(
                 owner,

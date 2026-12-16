@@ -330,11 +330,15 @@ pub enum NodeAction {
     /// `factor` about the viewer's middle, on from the scale a glide under
     /// way heads for.
     ZoomBy = 13,
+    /// `Resource::reload()`: load the resource's key again, past its cache,
+    /// keeping its value as `reloading(v)` meanwhile. The receiver is the
+    /// resource's state slot.
+    Reload = 14,
 }
 
 impl NodeAction {
     /// Every action, by discriminant.
-    pub const ALL: [NodeAction; 14] = [
+    pub const ALL: [NodeAction; 15] = [
         NodeAction::Focus,
         NodeAction::Blur,
         NodeAction::ScrollIntoView,
@@ -349,6 +353,7 @@ impl NodeAction {
         NodeAction::Play,
         NodeAction::ZoomTo,
         NodeAction::ZoomBy,
+        NodeAction::Reload,
     ];
 
     /// The action with discriminant `raw`.
@@ -358,9 +363,21 @@ impl NodeAction {
 
     /// The `NodeRef` method `name` names.
     pub fn named(name: &str) -> Option<NodeAction> {
+        NodeAction::ALL.into_iter().find(|action| {
+            !action.on_animation() && !action.on_resource() && action.method() == name
+        })
+    }
+
+    /// The `Resource` method `name` names.
+    pub fn resource_method(name: &str) -> Option<NodeAction> {
         NodeAction::ALL
             .into_iter()
-            .find(|action| !action.on_animation() && action.method() == name)
+            .find(|action| action.on_resource() && action.method() == name)
+    }
+
+    /// Whether it is a method of a `Resource` rather than of a `NodeRef`.
+    pub fn on_resource(self) -> bool {
+        self == NodeAction::Reload
     }
 
     /// The `Animation` method `name` names.
@@ -400,6 +417,7 @@ impl NodeAction {
             NodeAction::Play => "play",
             NodeAction::ZoomTo => "zoom_to",
             NodeAction::ZoomBy => "zoom_by",
+            NodeAction::Reload => "reload",
         }
     }
 
@@ -411,7 +429,8 @@ impl NodeAction {
             | NodeAction::ScrollIntoView
             | NodeAction::Cancel
             | NodeAction::Finish
-            | NodeAction::IsRunning => 0,
+            | NodeAction::IsRunning
+            | NodeAction::Reload => 0,
             NodeAction::ScrollTo
             | NodeAction::ScrollBy
             | NodeAction::ScrollToIndex
@@ -455,6 +474,7 @@ impl NodeAction {
             NodeAction::Play => "Play",
             NodeAction::ZoomTo => "ZoomTo",
             NodeAction::ZoomBy => "ZoomBy",
+            NodeAction::Reload => "Reload",
         }
     }
 }
