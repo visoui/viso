@@ -1973,8 +1973,10 @@ fn park(store: &mut NodeStore, pool: &mut Vec<NodeId>, host: NodeId) {
     }
     store.clear_row_offset(host);
     // What the row held stays until the host is reused: a spinner or a
-    // shimmer in it must not keep the frames beating meanwhile.
+    // shimmer in it must not keep the frames beating meanwhile, and its
+    // tasks and effects end now.
     store.set_parked(host, true);
+    store.end_parked_work(host);
     pool.push(host);
 }
 

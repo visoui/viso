@@ -5547,6 +5547,38 @@ impl NodeStore {
         }
     }
 
+    /// Ends what the nodes under row host `id` run as it parks: their tasks
+    /// drop now, and their effects go, cleanups and all, in the next
+    /// `run_effects`. The nodes stay until the host is reused; the host
+    /// itself is kept, since it carries the next row it is reused for.
+    pub(crate) fn end_parked_work(&mut self, id: NodeId) {
+        if !self.arena.is_live(id) {
+            return;
+        }
+        // Pre-order below the host through the links, climbing back to it.
+        let Some(mut node) = self.arena.first_child(id) else {
+            return;
+        };
+        loop {
+            self.cancel_tasks_for(node);
+            self.effect_orphans.push(node);
+            if let Some(child) = self.arena.first_child(node) {
+                node = child;
+                continue;
+            }
+            loop {
+                if let Some(next) = self.arena.next_sibling(node) {
+                    node = next;
+                    break;
+                }
+                match self.arena.parent(node) {
+                    Some(parent) if parent != id => node = parent,
+                    _ => return,
+                }
+            }
+        }
+    }
+
     /// Whether the slot `i` is out of layout and paint.
     #[inline]
     fn concealed(&self, i: usize) -> bool {

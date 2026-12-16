@@ -226,6 +226,32 @@ export component Other {
     assert_eq!(window.seen(writer), Value::str("ab"));
 }
 
+#[test]
+fn each_window_holds_its_own_value_of_a_key() {
+    let (mut first, mut second) = (Window::default(), Window::default());
+    let writer = first.mount(WRITER);
+    let reader = second.mount(READER);
+    first.click(writer, 0);
+    assert_eq!(first.state(writer, "count"), Value::Int(1));
+    assert_eq!(
+        second.state(reader, "count"),
+        Value::Int(0),
+        "another window's key"
+    );
+    assert_eq!(
+        second.seen(reader),
+        Value::str("z"),
+        "it gave its own window's key its value"
+    );
+    let later = second.mount(WRITER);
+    assert_eq!(
+        second.seen(later),
+        Value::str("z"),
+        "a view mounted later takes up its own window's value"
+    );
+    assert_eq!(first.seen(writer), Value::str("ab"));
+}
+
 fn errors(source: &str) -> Vec<(&'static str, String)> {
     let compiled = compile_file_for(
         source,
