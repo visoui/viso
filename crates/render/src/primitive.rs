@@ -4062,8 +4062,8 @@ pub struct Ink {
 /// `fill_advanced_blend` reader. This is the realization of an isolated
 /// [`Blend`](crate::blend::Blend) the fixed-function blender cannot express: the
 /// quad samples *two* textures — the isolated layer at slot 0 through
-/// `uv_pos`/`uv_size`, and a bounded snapshot of what is behind it at slot 1
-/// through `dst_uv_pos`/`dst_uv_size` — evaluates the mode's compositing math in
+/// `uv_rect`, and a bounded snapshot of what is behind it at slot 1
+/// through `dst_rect` — evaluates the mode's compositing math in
 /// the fragment, and writes the finished result with
 /// [`BlendMode::Replace`](viso_gpu::BlendMode::Replace).
 ///
@@ -4088,14 +4088,12 @@ pub struct AdvancedBlendInstance {
     pub rect_pos: [f32; 2],
     /// Destination width/height in points.
     pub rect_size: [f32; 2],
-    /// Source (isolated layer) sub-rect origin in normalized texture coords.
-    pub uv_pos: [f32; 2],
-    /// Source sub-rect size in normalized texture coords.
-    pub uv_size: [f32; 2],
-    /// Destination (snapshot) sub-rect origin in normalized texture coords.
-    pub dst_uv_pos: [f32; 2],
-    /// Destination sub-rect size in normalized texture coords.
-    pub dst_uv_size: [f32; 2],
+    /// Source (isolated layer) sub-rect in normalized texture coords: origin,
+    /// then size.
+    pub uv_rect: [f32; 4],
+    /// Destination (snapshot) sub-rect in normalized texture coords: origin,
+    /// then size.
+    pub dst_rect: [f32; 4],
     /// The blend discriminant — [`Blend::mode`](crate::blend::Blend::mode).
     pub mode: u32,
     /// Layer opacity folded into the source before blending.
@@ -7100,10 +7098,8 @@ mod tests {
             vec![
                 ("rect_pos", 0),
                 ("rect_size", 8),
-                ("uv_pos", 16),
-                ("uv_size", 24),
-                ("dst_uv_pos", 32),
-                ("dst_uv_size", 40),
+                ("uv_rect", 16),
+                ("dst_rect", 32),
                 ("mode", 48),
                 ("opacity", 52),
                 ("light", 56),

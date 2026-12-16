@@ -157,10 +157,8 @@ pub(super) fn schema(builtin: BuiltinShader) -> &'static [(&'static str, AttrFor
         BuiltinShader::AdvancedBlend => &[
             RECT[0],
             RECT[1],
-            ("uv_pos", F2),
-            ("uv_size", F2),
-            ("dst_uv_pos", F2),
-            ("dst_uv_size", F2),
+            ("uv_rect", F4),
+            ("dst_rect", F4),
             ("mode", U1),
             ("opacity", F1),
             ("light", F4),
@@ -2010,9 +2008,15 @@ fn advanced_blend(cx: &Cx<'_>, i: &Inst<'_>, out: &mut dyn Rows, clip: PxRect) {
     else {
         return;
     };
-    let layer = UvMap::of(i, 2, 3);
-    let snapshot = UvMap::of(i, 4, 5);
-    let (mode, opacity) = (i.u1(6), i.f1(7));
+    let rect_of = |r: [f32; 4]| UvMap {
+        pos: i.f2(0),
+        size: i.f2(1),
+        uv_pos: [r[0], r[1]],
+        uv_size: [r[2], r[3]],
+    };
+    let layer = rect_of(i.f4(2));
+    let snapshot = rect_of(i.f4(3));
+    let (mode, opacity) = (i.u1(4), i.f1(5));
     let ink = (mode == INK_MODE).then(|| ink_of(i, &dst, &samp));
     let (pos, size) = (i.f2(0), i.f2(1));
     let turned = !cx.place.is_shift();
@@ -2061,7 +2065,8 @@ fn ink_of(i: &Inst<'_>, dst: &View<'_>, samp: &SamplerDesc) -> [f32; 4] {
         false => [0.0; 3],
     };
     let luma = |c: [f32; 3]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
-    let (at, span) = (i.f2(4), i.f2(5));
+    let behind = i.f4(3);
+    let (at, span) = ([behind[0], behind[1]], [behind[2], behind[3]]);
     let mut c = [0.0f32; 3];
     for x in 0..3 {
         for y in 0..3 {
@@ -2077,8 +2082,8 @@ fn ink_of(i: &Inst<'_>, dst: &View<'_>, samp: &SamplerDesc) -> [f32; 4] {
             }
         }
     }
-    let rows = [i.f4(10), i.f4(11), i.f4(12)];
-    let (adapt, glass, tone) = (i.f4(13), i.f4(14), i.f4(15));
+    let rows = [i.f4(8), i.f4(9), i.f4(10)];
+    let (adapt, glass, tone) = (i.f4(11), i.f4(12), i.f4(13));
     if tone[3] > 0.0 {
         let mut g: [f32; 3] = std::array::from_fn(|k| {
             let r = rows[k];
@@ -2120,7 +2125,7 @@ fn ink_of(i: &Inst<'_>, dst: &View<'_>, samp: &SamplerDesc) -> [f32; 4] {
         }
     }
     let k = smoothstep(0.42, 0.5, luma(c).sqrt());
-    let (light, dark) = (i.f4(8), i.f4(9));
+    let (light, dark) = (i.f4(6), i.f4(7));
     std::array::from_fn(|c| light[c] + (dark[c] - light[c]) * k)
 }
 

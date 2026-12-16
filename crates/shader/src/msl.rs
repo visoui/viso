@@ -257,8 +257,8 @@ pub fn material_schema() -> InstanceSchema {
 /// The instance schema the AdvancedBlend shader declares — projected from
 /// [`advanced_blend_ir`].
 ///
-/// The Image-style quad fields (`rect_pos`/`rect_size`/`uv_pos`/`uv_size`) address
-/// the isolated layer; a second uv sub-rect (`dst_uv_pos`/`dst_uv_size`) addresses
+/// The quad (`rect_pos`/`rect_size`) and its uv sub-rect (`uv_rect`) address
+/// the isolated layer; a second uv sub-rect (`dst_rect`) addresses
 /// the destination snapshot, because the two textures are independently sized and
 /// independently positioned in world space. `mode` is the blend discriminant and
 /// `opacity` the layer opacity folded into the source — so every advanced mode

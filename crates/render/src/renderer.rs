@@ -5761,14 +5761,16 @@ impl Renderer {
                             r.h / bh * cover[1],
                         ]
                     };
-                    let [x, y, w, h] = window(rect);
                     let mut instance = AdvancedBlendInstance {
                         rect_pos: instance.rect_pos,
                         rect_size: instance.rect_size,
-                        uv_pos: instance.uv_pos,
-                        uv_size: instance.uv_size,
-                        dst_uv_pos: [x, y],
-                        dst_uv_size: [w, h],
+                        uv_rect: [
+                            instance.uv_pos[0],
+                            instance.uv_pos[1],
+                            instance.uv_size[0],
+                            instance.uv_size[1],
+                        ],
+                        dst_rect: window(rect),
                         mode: mode.mode(),
                         opacity,
                         ..AdvancedBlendInstance::default()

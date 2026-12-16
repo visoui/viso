@@ -1010,10 +1010,8 @@ pub fn output_encode_ir() -> ShaderIr {
 pub(crate) static ADVANCED_BLEND_ATTRS: &[IrField] = &[
     IrField::new("rect_pos", IrType::F32X2),
     IrField::new("rect_size", IrType::F32X2),
-    IrField::new("uv_pos", IrType::F32X2),
-    IrField::new("uv_size", IrType::F32X2),
-    IrField::new("dst_uv_pos", IrType::F32X2),
-    IrField::new("dst_uv_size", IrType::F32X2),
+    IrField::new("uv_rect", IrType::F32X4),
+    IrField::new("dst_rect", IrType::F32X4),
     IrField::new("mode", IrType::U32),
     IrField::new("opacity", IrType::F32),
     IrField::new("light", IrType::F32X4),
@@ -5927,9 +5925,11 @@ float2 ndc = float2(at.x / vp.x * 2.0 - 1.0,
 
 VOut out;
 out.position = float4(ndc, 0.0, 1.0);
-out.uv = float2(inst.uv_pos) + corner * float2(inst.uv_size);
-out.dst_uv = float2(inst.dst_uv_pos) + corner * float2(inst.dst_uv_size);
-out.dst_rect = float4(float2(inst.dst_uv_pos), float2(inst.dst_uv_size));
+float4 uv_rect = float4(inst.uv_rect);
+out.uv = uv_rect.xy + corner * uv_rect.zw;
+float4 dst_rect = float4(inst.dst_rect);
+out.dst_uv = dst_rect.xy + corner * dst_rect.zw;
+out.dst_rect = dst_rect;
 out.light = float4(inst.light);
 out.dark = float4(inst.dark);
 out.red = float4(inst.red);

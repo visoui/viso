@@ -1552,8 +1552,7 @@ pub struct AdvancedBlendInstance
 pub struct AdvancedBlendInstance :: pub adapt: [f32; 4]
 pub struct AdvancedBlendInstance :: pub blue: [f32; 4]
 pub struct AdvancedBlendInstance :: pub dark: [f32; 4]
-pub struct AdvancedBlendInstance :: pub dst_uv_pos: [f32; 2]
-pub struct AdvancedBlendInstance :: pub dst_uv_size: [f32; 2]
+pub struct AdvancedBlendInstance :: pub dst_rect: [f32; 4]
 pub struct AdvancedBlendInstance :: pub glass: [f32; 4]
 pub struct AdvancedBlendInstance :: pub green: [f32; 4]
 pub struct AdvancedBlendInstance :: pub light: [f32; 4]
@@ -1563,8 +1562,7 @@ pub struct AdvancedBlendInstance :: pub rect_pos: [f32; 2]
 pub struct AdvancedBlendInstance :: pub rect_size: [f32; 2]
 pub struct AdvancedBlendInstance :: pub red: [f32; 4]
 pub struct AdvancedBlendInstance :: pub tone: [f32; 4]
-pub struct AdvancedBlendInstance :: pub uv_pos: [f32; 2]
-pub struct AdvancedBlendInstance :: pub uv_size: [f32; 2]
+pub struct AdvancedBlendInstance :: pub uv_rect: [f32; 4]
 pub struct Align2
 pub struct Align2 :: pub x: Align
 pub struct Align2 :: pub y: Align

@@ -402,6 +402,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// GLES 3 promises 16 vertex attributes, and some drivers count
+    /// `gl_VertexID` and `gl_InstanceID` among them: every built-in leaves
+    /// them room.
+    #[test]
+    fn every_built_in_leaves_attributes_for_the_vertex_and_instance_ids() {
+        for ir in builtin_irs() {
+            let attributes = ir.attributes.len() + ir.instance_attributes.len();
+            assert!(attributes <= 14, "{:?}: {attributes} attributes", ir.kind);
+        }
+    }
+
     #[test]
     fn attributes_follow_declaration_order() {
         let ir = builtin_irs()[0].clone();
