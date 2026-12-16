@@ -3,6 +3,7 @@ impl CoreTextColorRaster :: pub fn forget_face(&self, face: FontFaceId)
 impl CoreTextColorRaster :: pub fn new(live: super::LiveFontRegistry) -> Self
 impl CoreTextColorRaster :: pub fn rasterize_coverage_glyph( &self, face: FontFaceId, glyph: GlyphId, pixels_per_em: u16, ink: u8, ) -> Option<viso_text::CoverageBitmap>
 impl CoreTextColorRaster :: pub fn register_face(&self, face: FontFaceId, ps_name: &str, _expected_glyph_count: u16)
+impl CoreTextColorRaster :: pub fn worker_font(&self, face: FontFaceId) -> Option<WorkerFont>
 impl CoreTextProvider :: pub fn new(live: super::LiveFontRegistry) -> Self
 impl Counting<System> :: pub const fn system() -> Counting<System>
 impl DirectWriteProvider :: pub fn new(live: LiveFontRegistry) -> Self
@@ -27,6 +28,11 @@ impl NoColorRaster :: pub fn forget_face(&self, _face: viso_text::FontFaceId)
 impl NoColorRaster :: pub fn new(_live: LiveFontRegistry) -> Self
 impl NoColorRaster :: pub fn rasterize_coverage_glyph( &self, _face: viso_text::FontFaceId, _glyph: viso_text::GlyphId, _pixels_per_em: u16, _ink: u8, ) -> Option<viso_text::CoverageBitmap>
 impl NoColorRaster :: pub fn register_face( &self, _face: viso_text::FontFaceId, _ps_name: &str, _expected_glyph_count: u16, )
+impl NoColorRaster :: pub fn worker_font(&self, _face: viso_text::FontFaceId) -> Option<NoWorkerFont>
+impl NoMasks :: pub fn forget(&mut self, _face: viso_text::FontFaceId)
+impl NoMasks :: pub fn insert(&mut self, _face: viso_text::FontFaceId, font: NoWorkerFont)
+impl NoMasks :: pub fn paint( &mut self, _face: viso_text::FontFaceId, _glyph: viso_text::GlyphId, _pixels_per_em: u16, ) -> Option<viso_text::ColorGlyph>
+impl NoMasks :: pub fn rasterize( &mut self, _face: viso_text::FontFaceId, _glyph: viso_text::GlyphId, _pixels_per_em: u16, _ink: u8, ) -> Option<viso_text::CoverageBitmap>
 impl NoSystemFonts :: pub fn new(_live: LiveFontRegistry) -> Self
 impl PageSize :: pub const A3: PageSize = PageSize::new(841.89, 1190.55)
 impl PageSize :: pub const A4: PageSize = PageSize::new(595.28, 841.89)
@@ -65,6 +71,10 @@ impl WindowBuilder :: pub fn content(mut self, build: impl FnOnce(&mut BuildCx) 
 impl WindowBuilder :: pub fn open(self, ev: &mut EventCx<'_>) -> WindowHandle
 impl WindowHandle :: pub fn close(&self, ev: &mut EventCx<'_>)
 impl WindowHandle :: pub fn id(&self) -> Option<WindowId>
+impl WorkerMasks :: pub fn forget(&mut self, face: FontFaceId)
+impl WorkerMasks :: pub fn insert(&mut self, face: FontFaceId, font: WorkerFont)
+impl WorkerMasks :: pub fn paint( &mut self, face: FontFaceId, glyph: GlyphId, pixels_per_em: u16, ) -> Option<ColorGlyph>
+impl WorkerMasks :: pub fn rasterize( &mut self, face: FontFaceId, glyph: GlyphId, pixels_per_em: u16, ink: u8, ) -> Option<viso_text::CoverageBitmap>
 impl<'a> Capture<'a> :: pub fn pages(&self) -> &'a [Page<'a>]
 impl<A> Counting<A> :: pub const fn new(inner: A) -> Counting<A>
 pub const SAMPLE_SCALARS: usize = 64
@@ -95,6 +105,7 @@ pub enum GlyphShape
 pub enum GlyphShape :: Empty
 pub enum GlyphShape :: Mask
 pub enum GlyphShape :: Outline(Vec<PathCmd>)
+pub enum NoWorkerFont
 pub fn app_shortcuts_supported() -> bool
 pub fn badge_supported() -> bool
 pub fn cameras() -> Vec<viso_ui::CameraInfo>
@@ -194,6 +205,7 @@ pub struct MemoryBudget :: pub nodes: Option<u32>
 pub struct MemoryBudget :: pub resident: Option<u64>
 pub struct MemoryBudget :: pub shaping: u64
 pub struct NoColorRaster
+pub struct NoMasks
 pub struct NoSystemFonts
 pub struct Page<'a>
 pub struct Page<'a> :: pub parts: Vec<PagePart<'a>>
@@ -270,6 +282,8 @@ pub struct Want<'a> :: pub sample: &'a str
 pub struct Want<'a> :: pub weight: u16
 pub struct WindowBuilder
 pub struct WindowHandle
+pub struct WorkerFont(CFRetained<CTFont>)
+pub struct WorkerMasks
 pub trait Application: Sized + 'static
 pub trait Application: Sized + 'static :: fn build(&mut self, cx: &mut BuildCx<'_>)
 pub trait Application: Sized + 'static :: fn image_loader() -> Option<ImageLoader>
@@ -293,7 +307,7 @@ pub unsafe fn symbol<F: Copy>(library: *mut c_void, name: &CStr) -> Option<F>
 pub use android::AndroidFontProvider as PlatformFontProvider
 pub use app::
 pub use assets::ImageLoader
-pub use color::CoreTextColorRaster
+pub use color::
 pub use coretext::
 pub use crate::
 pub use crate::__eprint as eprint
