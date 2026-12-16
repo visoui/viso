@@ -1,0 +1,5 @@
+error: unsupported GpuPod field type: expected a fixed-width GPU scalar/vector `f32`, `[f32; 2|3|4]`, `u32`, or `[u32; 2|4]` (no `bool`, `usize`/`isize`, pointer, reference, or enum — §7.3)
+  --> tests/compile_fail/bad_field_type.rs:10:12
+   |
+10 |     weird: f64,
+   |            ^^^

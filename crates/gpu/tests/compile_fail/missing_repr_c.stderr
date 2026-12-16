@@ -1,0 +1,5 @@
+error: GpuPod requires `#[repr(C)]` for a stable GPU layout
+ --> tests/compile_fail/missing_repr_c.rs:7:1
+  |
+7 | struct NoRepr {
+  | ^^^^^^

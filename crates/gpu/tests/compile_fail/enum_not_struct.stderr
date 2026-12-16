@@ -1,0 +1,5 @@
+error: GpuPod can only be derived for structs
+ --> tests/compile_fail/enum_not_struct.rs:6:1
+  |
+6 | #[repr(C)]
+  | ^
