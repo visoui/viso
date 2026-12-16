@@ -374,7 +374,7 @@ fn a_closed_tab_frees_its_cells() {
     let open = start.states().live_count();
     let close_two = click(middle(at, close_of(at, p.buttons[2])));
     let close_three = click(middle(at, close_of(at, p.buttons[3])));
-    let app = run(&[close_two.clone()]);
+    let app = run(std::slice::from_ref(&close_two));
     let one = open - app.states().live_count();
     assert!(one > 0, "closing a tab frees no cell");
     let app = run(&[close_two, close_three]);

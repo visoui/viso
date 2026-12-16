@@ -9758,17 +9758,25 @@ impl<'a> BuildCx<'a> {
 
     /// Allocate a typed state cell holding `initial`: a [`State<T>`](crate::State)
     /// whose reads and writes take and give a `T`. Otherwise as [`BuildCx::state`],
-    /// warm-restart carry included for every kind but `String`, whose cell
-    /// starts from `initial`.
+    /// warm-restart carry included.
     #[cfg_attr(feature = "hot-reload", track_caller)]
     pub fn state_of<T: crate::StateKind>(&mut self, initial: T) -> crate::State<T> {
         crate::State::from_id(match initial.__into_cell() {
             crate::typed_state::CellValue::Scalar(value) => self.state(value),
-            crate::typed_state::CellValue::Text(text) => self
-                .states
-                .as_mut()
-                .expect("state_of() requires a with_reactive BuildCx")
-                .alloc_text_local(text),
+            crate::typed_state::CellValue::Text(text) => {
+                let id = self
+                    .states
+                    .as_mut()
+                    .expect("state_of() requires a with_reactive BuildCx")
+                    .alloc_text_local(text);
+                #[cfg(feature = "hot-reload")]
+                {
+                    let site = std::panic::Location::caller();
+                    crate::state_origin::allocated(id, crate::state_origin::site_key(site));
+                    crate::state_origin::allocated_at(id, site);
+                }
+                id
+            }
         })
     }
 

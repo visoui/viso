@@ -6,6 +6,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use viso_dev_protocol::wire::{CommitCounts, SessionSwapped, Stage};
+use viso_dsl::hotreload::StateChanges;
 use viso_dsl::{Diagnostic, Severity};
 
 /// How a candidate ended.
@@ -78,6 +79,24 @@ pub struct ReloadEvent {
     pub codes: Vec<String>,
     /// What swapping the file's game kept, when the commit swapped it.
     pub game: Option<SessionSwapped>,
+    /// What the commit did to the view's states, by name.
+    pub states: StateNames,
+}
+
+/// What a commit did to a view's states, by name: those whose live value was
+/// lost to their initializer, and those the edit added, removed or renamed.
+/// Names only, never values.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StateNames {
+    pub reset: Vec<String>,
+    pub changes: StateChanges,
+}
+
+impl StateNames {
+    /// Whether no state was reset, added, removed or renamed.
+    pub fn is_empty(&self) -> bool {
+        self.reset.is_empty() && self.changes.is_empty()
+    }
 }
 
 impl ReloadEvent {
@@ -267,6 +286,7 @@ mod tests {
             counts: CommitCounts::default(),
             codes: vec!["E1405".into(), "E2103".into(), "E1405".into()],
             game: None,
+            states: StateNames::default(),
         };
         assert_eq!(event.codes(), ["E1405", "E2103"]);
     }

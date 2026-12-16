@@ -211,11 +211,20 @@ fn carried(snapshot: ViewSnapshot) -> ViewSnapshot {
         views: vec![snapshot],
         cells: vec![WindowCells {
             window: 1,
-            cells: vec![RustCell {
-                key: StateKey::from_parts(3, 4),
-                nth: 1,
-                value: StateValue::Float(2.5),
-            }],
+            cells: vec![
+                RustCell {
+                    key: StateKey::from_parts(3, 4),
+                    nth: 1,
+                    value: StateValue::Float(2.5),
+                    text: None,
+                },
+                RustCell {
+                    key: StateKey::from_parts(3, 5),
+                    nth: 0,
+                    value: StateValue::Int(2),
+                    text: Some("draft".into()),
+                },
+            ],
         }],
         ..DevSnapshot::default()
     };
@@ -333,7 +342,10 @@ fn a_restored_view_takes_each_state_through_the_new_builds_plan() {
         "new: its initializer"
     );
     assert!(report.migrated >= 2, "{report:?}");
-    assert_eq!(report.reset, 1, "{report:?}");
+    assert_eq!(
+        report.reset, 0,
+        "a state the new build adds loses nothing: {report:?}"
+    );
 }
 
 #[test]

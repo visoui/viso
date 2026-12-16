@@ -80,6 +80,11 @@ pub(super) fn dev(file: &str, event: &ReloadEvent) -> String {
                     line.push_str(&format!("   (replay: viso game replay {file})"));
                 }
             }
+            let states = states_summary(event);
+            if !states.is_empty() {
+                line.push_str("   ");
+                line.push_str(&states);
+            }
             if outcome == Outcome::ScopedReset {
                 line.push_str("   (scoped reset)");
             }
@@ -123,6 +128,38 @@ pub(super) fn rebuild(event: &RebuildEvent) -> String {
 /// The dirty classes a commit left behind, as `"1 node paint-dirty, 3 nodes
 /// layout-dirty"`; empty when the commit marked no node (a text request's
 /// reshape, not a dirty mark).
+/// What a commit did to the view's states: those reset, by name where the
+/// host knows them, and those the edit added, removed and renamed.
+fn states_summary(event: &ReloadEvent) -> String {
+    let quoted = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let names = &event.states;
+    let mut parts = Vec::new();
+    let reset = event.counts.reset;
+    if !names.reset.is_empty() {
+        parts.push(format!("reset {}", quoted(&names.reset)));
+    } else if reset > 0 {
+        let plural = if reset == 1 { "" } else { "s" };
+        parts.push(format!("{reset} state{plural} reset"));
+    }
+    let changes = &names.changes;
+    if !changes.added.is_empty() {
+        parts.push(format!("added {}", quoted(&changes.added)));
+    }
+    if !changes.dropped.is_empty() {
+        parts.push(format!("dropped {}", quoted(&changes.dropped)));
+    }
+    for (from, to) in &changes.renamed {
+        parts.push(format!("renamed `{from}` -> `{to}` (from its initializer)"));
+    }
+    parts.join(", ")
+}
+
 fn dirty_summary(dirty: &viso_dev_protocol::wire::DirtyCounts) -> String {
     dirty
         .nonzero()
@@ -529,6 +566,7 @@ mod tests {
             counts: Default::default(),
             codes: Vec::new(),
             game: None,
+            states: crate::dev::report::StateNames::default(),
         }
     }
 
@@ -590,6 +628,27 @@ mod tests {
             dev("view.vs", &event),
             "✓ view.vs patch r41 -> r42   37 ms   3 nodes layout-dirty   (scoped reset)"
         );
+    }
+
+    #[test]
+    fn a_patch_names_the_states_it_reset_added_dropped_and_renamed() {
+        let mut event = reload_event(
+            Outcome::ScopedReset,
+            viso_dev_protocol::wire::Stage::RuntimeCommit,
+        );
+        event.counts.reset = 1;
+        event.states.reset = vec!["label".into()];
+        event.states.changes.added = vec!["extra".into()];
+        event.states.changes.dropped = vec!["old".into()];
+        event.states.changes.renamed = vec![("count".into(), "taps".into())];
+        assert_eq!(
+            dev("view.vs", &event),
+            "✓ view.vs patch r41 -> r42   37 ms   reset `label`, added `extra`, dropped `old`, \
+             renamed `count` -> `taps` (from its initializer)   (scoped reset)"
+        );
+        event.states = Default::default();
+        event.counts.reset = 2;
+        assert!(dev("view.vs", &event).ends_with("37 ms   2 states reset   (scoped reset)"));
     }
 
     #[test]

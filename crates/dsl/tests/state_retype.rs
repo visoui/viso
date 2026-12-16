@@ -525,3 +525,59 @@ fn a_misused_migrate_is_e3712() {
         "{members:?}"
     );
 }
+
+#[test]
+fn an_added_state_resets_nothing_and_a_rename_is_named() {
+    let mut live = Live::default();
+    live.reload(&view("", "state count = 0;", "on click { count += 1; }"));
+    live.click();
+
+    let before = live.last_good.clone();
+    let report = live.reload(&view(
+        "",
+        "state count = 0; state extra = 0;",
+        "on click { count += 1; }",
+    ));
+    assert_eq!(report.reset, 0, "a new state starts fresh, losing nothing");
+    assert!(report.state_resets.is_empty(), "{:?}", report.state_resets);
+    assert_eq!(live.cell("count"), Some(StateValue::Int(1)));
+    let changes = live.last_good.state_changes(&before);
+    assert_eq!(changes.added, ["extra"]);
+    assert!(changes.dropped.is_empty() && changes.renamed.is_empty());
+
+    // `count` becomes `taps` as `extra` goes: a state is known by its name,
+    // so `taps` starts from its initializer, and with two gone neither is
+    // the one renamed.
+    let before = live.last_good.clone();
+    let report = live.reload(&view("", "state taps = 0;", "on click { taps += 1; }"));
+    assert_eq!(report.reset, 0);
+    assert_eq!(live.cell("taps"), Some(StateValue::Int(0)));
+    let changes = live.last_good.state_changes(&before);
+    assert_eq!(changes.added, ["taps"]);
+    assert_eq!(
+        changes.dropped,
+        ["count", "extra"],
+        "two went, so neither is a rename alone"
+    );
+    assert!(changes.renamed.is_empty(), "{changes:?}");
+
+    let before = live.last_good.clone();
+    live.reload(&view("", "state count = 0;", "on click { count += 1; }"));
+    let changes = live.last_good.state_changes(&before);
+    assert_eq!(changes.renamed, [("taps".to_owned(), "count".to_owned())]);
+    assert!(changes.added.is_empty() && changes.dropped.is_empty());
+
+    // A state of another type is no rename.
+    let before = live.last_good.clone();
+    live.reload(&view(
+        "",
+        "state label = \"\";",
+        "on click { label = \"x\"; }",
+    ));
+    let changes = live.last_good.state_changes(&before);
+    assert!(changes.renamed.is_empty(), "{changes:?}");
+    assert_eq!(
+        (changes.added, changes.dropped),
+        (vec!["label".to_owned()], vec!["count".to_owned()])
+    );
+}

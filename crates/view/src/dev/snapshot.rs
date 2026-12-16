@@ -39,7 +39,7 @@ use crate::host::ViewHost;
 use crate::regions::ItemKey;
 
 /// The version of the snapshot's wire form.
-pub const SNAPSHOT_VERSION: u32 = 2;
+pub const SNAPSHOT_VERSION: u32 = 3;
 
 const MAGIC: &[u8; 4] = b"VDS1";
 
@@ -79,13 +79,16 @@ pub struct WindowCells {
 }
 
 /// One state cell allocated in Rust.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RustCell {
     /// Where it was allocated: its call site, or its component state.
     pub key: StateKey,
     /// Its ordinal among the window's cells of the same key.
     pub nth: u32,
     pub value: StateValue,
+    /// The text a text cell holds beside its revision `value`; `None` for a
+    /// cell of a value.
+    pub text: Option<String>,
 }
 
 /// One mount of a `.vs` file, as the processes before and after a restart
@@ -376,6 +379,13 @@ impl DevSnapshot {
                 enc.write_u64(cell.key.lo);
                 enc.write_varint(u64::from(cell.nth));
                 cell.value.encode(&mut enc);
+                match &cell.text {
+                    Some(text) => {
+                        enc.write_u8(1);
+                        write_string(&mut enc, text);
+                    }
+                    None => enc.write_u8(0),
+                }
             }
         }
         enc.write_varint(self.extensions.len() as u64);
@@ -419,6 +429,7 @@ impl DevSnapshot {
                         key: StateKey::from_parts(dec.read_u64()?, dec.read_u64()?),
                         nth: read_u32(dec)?,
                         value: StateValue::decode(dec)?,
+                        text: read_option(dec, |dec| read_string(dec, MAX_TEXT, "cell text"))?,
                     })
                 })?,
             })
@@ -650,11 +661,20 @@ mod tests {
             }],
             cells: vec![WindowCells {
                 window: 0,
-                cells: vec![RustCell {
-                    key: StateKey::from_parts(9, 9),
-                    nth: 0,
-                    value: StateValue::Float(1.5),
-                }],
+                cells: vec![
+                    RustCell {
+                        key: StateKey::from_parts(9, 9),
+                        nth: 0,
+                        value: StateValue::Float(1.5),
+                        text: None,
+                    },
+                    RustCell {
+                        key: StateKey::from_parts(9, 10),
+                        nth: 0,
+                        value: StateValue::Int(3),
+                        text: Some("draft".into()),
+                    },
+                ],
             }],
             extensions: vec![Extension {
                 name: "route".into(),

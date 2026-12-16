@@ -56,6 +56,9 @@ pub struct CandidatePlan {
     pub types: Vec<Ty>,
     /// Where each source is declared, aligned 1:1 with [`sources`].
     pub declared: Vec<TextRange>,
+    /// Whether each source is a `state`, aligned 1:1 with [`sources`]: not an
+    /// input or a computed.
+    pub is_state: Vec<bool>,
     /// The record and enum declarations the types name.
     pub schemas: TypeSchemas,
     /// The behavior function computing each defaulted record field, by record
@@ -76,6 +79,26 @@ pub struct CandidatePlan {
     /// The states marked `@sensitive`: the view's own and those of the
     /// instances it inlines, a region's among them.
     pub sensitive: Vec<SymbolId>,
+}
+
+/// What an edit did to a view's states, by name: those it added and those
+/// it removed, and among them the renames — an owner that lost its one state
+/// of a type and gained one of that type. A state is known by its name, so a
+/// renamed one starts from its initializer like any new state; the report
+/// only says which it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StateChanges {
+    pub added: Vec<String>,
+    pub dropped: Vec<String>,
+    /// Each rename, from its old name to its new one.
+    pub renamed: Vec<(String, String)>,
+}
+
+impl StateChanges {
+    /// Whether the edit added, removed or renamed no state.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.dropped.is_empty() && self.renamed.is_empty()
+    }
 }
 
 /// A `@migrate(from: "T")` function of a candidate.
@@ -111,6 +134,83 @@ impl CandidatePlan {
     pub fn declaration(&self, symbol: SymbolId) -> Option<(&Ty, TextRange)> {
         let index = self.sources.iter().position(|s| *s == symbol)?;
         Some((self.types.get(index)?, *self.declared.get(index)?))
+    }
+
+    /// The name of state `symbol`.
+    pub fn state_name(&self, symbol: SymbolId) -> Option<&str> {
+        let index = self.sources.iter().position(|s| *s == symbol)?;
+        self.is_state
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+            .then(|| self.source_names[index].as_str())
+    }
+
+    /// What an edit from `last_good` to this candidate did to the view's
+    /// states, by name, for the report a reload prints.
+    pub fn state_changes(&self, last_good: &CandidatePlan) -> StateChanges {
+        let states = |plan: &CandidatePlan| -> Vec<usize> {
+            (0..plan.sources.len())
+                .filter(|&i| plan.is_state.get(i).copied().unwrap_or(false))
+                .collect()
+        };
+        let (old, new) = (states(last_good), states(self));
+        let missing = |from: &CandidatePlan, of: &[usize], to: &CandidatePlan| -> Vec<usize> {
+            of.iter()
+                .copied()
+                .filter(|&i| !to.sources.contains(&from.sources[i]))
+                .collect()
+        };
+        let mut added = missing(self, &new, last_good);
+        let mut dropped = missing(last_good, &old, self);
+        // An owner — the view, or an instance it inlines — that lost the one
+        // state of a type it had and gained one of that type renamed it.
+        fn owner(name: &str) -> &str {
+            name.rsplit_once('.').map_or("", |(owner, _)| owner)
+        }
+        let like = |a: (&CandidatePlan, usize), b: (&CandidatePlan, usize)| {
+            owner(&a.0.source_names[a.1]) == owner(&b.0.source_names[b.1])
+                && a.0.types.get(a.1) == b.0.types.get(b.1)
+        };
+        let pairs: Vec<(usize, usize)> = dropped
+            .iter()
+            .filter_map(|&from| {
+                let gone = dropped
+                    .iter()
+                    .filter(|&&d| like((last_good, d), (last_good, from)))
+                    .count();
+                let mut came = added
+                    .iter()
+                    .copied()
+                    .filter(|&a| like((self, a), (last_good, from)));
+                match (gone, came.next(), came.next()) {
+                    (1, Some(to), None) => Some((from, to)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let renamed = pairs
+            .iter()
+            .map(|&(from, to)| {
+                (
+                    last_good.source_names[from].clone(),
+                    self.source_names[to].clone(),
+                )
+            })
+            .collect();
+        added.retain(|a| !pairs.iter().any(|(_, to)| to == a));
+        dropped.retain(|d| !pairs.iter().any(|(from, _)| from == d));
+        StateChanges {
+            added: added
+                .iter()
+                .map(|&i| self.source_names[i].clone())
+                .collect(),
+            dropped: dropped
+                .iter()
+                .map(|&i| last_good.source_names[i].clone())
+                .collect(),
+            renamed,
+        }
     }
 
     /// The static nodes, by static index, a property of which reads a
@@ -289,7 +389,9 @@ pub fn plan_compiled(compiled: Compiled) -> Result<CandidatePlan, Vec<Diagnostic
     let mut initials = Vec::with_capacity(compiled.sources.len());
     let mut types = Vec::with_capacity(compiled.sources.len());
     let mut declared = Vec::with_capacity(compiled.sources.len());
+    let mut is_state = Vec::with_capacity(compiled.sources.len());
     for source in compiled.sources {
+        is_state.push(matches!(source.kind, SourceKind::State { .. }));
         let (initial, ty, at) = match source.kind {
             SourceKind::State {
                 initial,
@@ -317,6 +419,7 @@ pub fn plan_compiled(compiled: Compiled) -> Result<CandidatePlan, Vec<Diagnostic
         initials,
         types,
         declared,
+        is_state,
         schemas: compiled.types,
         migrators,
         field_defaults: compiled.behavior.field_defaults.clone(),

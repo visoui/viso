@@ -516,7 +516,8 @@ pub struct CommitCounts {
     pub mounts: u32,
     /// State cells that kept their live value.
     pub migrated: u32,
-    /// State cells set from an initializer.
+    /// State cells that lost their value to their initializer; a state the
+    /// edit adds is not one.
     pub reset: u32,
     /// Mounts whose focused node did not survive.
     pub focus_lost: u32,

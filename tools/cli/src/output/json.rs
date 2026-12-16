@@ -537,6 +537,33 @@ fn dev(w: &mut JsonWriter, file: &str, ids: &DevIds<'_>, event: &ReloadEvent) {
         w.uint(u64::from(count));
     }
     w.end_object();
+    let names = &event.states;
+    w.name("states");
+    w.begin_object();
+    for (name, list) in [
+        ("reset", &names.reset),
+        ("added", &names.changes.added),
+        ("dropped", &names.changes.dropped),
+    ] {
+        w.name(name);
+        w.begin_array();
+        for state in list {
+            w.string(state);
+        }
+        w.end_array();
+    }
+    w.name("renamed");
+    w.begin_array();
+    for (from, to) in &names.changes.renamed {
+        w.begin_object();
+        w.name("from");
+        w.string(from);
+        w.name("to");
+        w.string(to);
+        w.end_object();
+    }
+    w.end_array();
+    w.end_object();
     w.name("game");
     match &event.game {
         Some(game) => {
@@ -793,6 +820,7 @@ mod tests {
             counts: Default::default(),
             codes: vec!["E1001".into(), "E1001".into()],
             game: None,
+            states: crate::dev::report::StateNames::default(),
         };
         let mut w = JsonWriter::new();
         let ids = DevIds {
@@ -814,7 +842,8 @@ mod tests {
                 r#""last_good_revision":2,"elapsed_ms":1.5,"mounts":0,"migrated":0,"#,
                 r#""reset":0,"focus_lost":0,"scroll_lost":0,"handlers_lost":0,"#,
                 r#""dirty":{"structure":0,"style":0,"measure":0,"layout":0,"#,
-                r#""transform":0,"paint":0,"hit_test":0,"semantics":0},"game":null}"#,
+                r#""transform":0,"paint":0,"hit_test":0,"semantics":0},"#,
+                r#""states":{"reset":[],"added":[],"dropped":[],"renamed":[]},"game":null}"#,
             )
         );
     }

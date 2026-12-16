@@ -571,7 +571,7 @@ impl HotReloadSession {
     /// Keeps the cells `ws`'s build allocated outside the views it mounted,
     /// `self.views[first..]`, and, restoring, gives each the value of the
     /// snapshot's cell of the same window, key and ordinal when it holds the
-    /// same kind of value.
+    /// same kind of value: a text cell its text.
     fn adopt_cells(&mut self, ws: &mut WindowState, first: usize) {
         let views = &self.views[first..];
         let mut cells = std::mem::take(&mut self.allocated);
@@ -595,16 +595,23 @@ impl HotReloadSession {
                     let Some(now) = ws.states.get(id) else {
                         continue;
                     };
-                    let value = old
-                        .cells
-                        .iter()
-                        .find(|cell| cell.key == key && cell.nth == nth)
-                        .map(|cell| cell.value)
-                        .filter(|value| {
-                            std::mem::discriminant(value) == std::mem::discriminant(&now)
-                        });
-                    if let Some(value) = value {
-                        ws.states.set(id, value);
+                    let Some(cell) = old.cells.iter().find(|c| c.key == key && c.nth == nth) else {
+                        continue;
+                    };
+                    // A text cell takes its text; a cell of a value, a value
+                    // of its kind.
+                    let taken = match (&cell.text, ws.states.text(id).is_some()) {
+                        (Some(text), true) => ws.states.set_text(id, text.as_str().into()),
+                        (None, false)
+                            if std::mem::discriminant(&cell.value)
+                                == std::mem::discriminant(&now) =>
+                        {
+                            ws.states.set(id, cell.value);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if taken {
                         restoring.report.cells += 1;
                     }
                 }
@@ -1017,7 +1024,9 @@ impl HotReloadSession {
                 window += 1;
             }
         }
-        // Each window's Rust cells, by its order among the windows open.
+        // Each window's Rust cells, by its order among the windows open. Rust
+        // marks no text sensitive, so a snapshot written to disk leaves the
+        // text cells out.
         let open = windows
             .iter()
             .filter_map(|ws| Some((ws, &self.cells.iter().find(|(id, _)| *id == ws.window)?.1)));
@@ -1027,10 +1036,15 @@ impl HotReloadSession {
                 .iter()
                 .filter_map(|&(id, key)| {
                     let nth = next_key_ordinal(&mut ordinals, key);
+                    let text = ws.states.text(id).map(|text| text.to_string());
+                    if text.is_some() && redactions.is_some() {
+                        return None;
+                    }
                     Some(RustCell {
                         key,
                         nth,
                         value: ws.states.get(id)?,
+                        text,
                     })
                 })
                 .collect::<Vec<_>>();
@@ -4682,6 +4696,7 @@ mod tests {
                 allocated.push(cx.state(StateValue::Int(0)));
             }
             allocated.push(cx.state(flag));
+            allocated.push(cx.state_of(String::from("draft")).id());
             *ids.borrow_mut() = allocated;
             mount_counter(cx)
         };
@@ -4694,15 +4709,31 @@ mod tests {
         set(&mut old, 0, StateValue::Int(5));
         set(&mut old, 1, StateValue::Int(6));
         set(&mut old, 2, StateValue::Bool(true));
+        let text = ids.borrow()[3];
+        old.states.set_text(text, "sent".into());
         let (bytes, _) = snapshot_of(&mut session, &mut host, std::slice::from_mut(&mut old));
         let snapshot = DevSnapshot::decode(&bytes).expect("the snapshot decodes");
         let [window] = &snapshot.cells[..] else {
             panic!("{:?}", snapshot.cells);
         };
-        assert_eq!(window.cells.len(), 3, "not the view's: {:?}", window.cells);
+        assert_eq!(window.cells.len(), 4, "not the view's: {:?}", window.cells);
         assert_eq!(
             window.cells.iter().map(|cell| cell.nth).collect::<Vec<_>>(),
-            [0, 1, 0]
+            [0, 1, 0, 0]
+        );
+        assert_eq!(window.cells[3].text.as_deref(), Some("sent"));
+        let (disk, _) = snapshot_redacted(
+            &mut session,
+            &mut host,
+            std::slice::from_mut(&mut old),
+            Some(Vec::new()),
+        );
+        let disk = DevSnapshot::decode(&disk).expect("the snapshot decodes");
+        assert_eq!(
+            disk.cells[0].cells.len(),
+            3,
+            "a snapshot for the disk leaves the text out: {:?}",
+            disk.cells
         );
 
         // The new build allocates its flag as a number: that one starts over.
@@ -4713,11 +4744,16 @@ mod tests {
         assert_eq!(value(0), Some(StateValue::Int(5)));
         assert_eq!(value(1), Some(StateValue::Int(6)));
         assert_eq!(value(2), Some(StateValue::Int(0)), "another kind of value");
+        assert_eq!(
+            new.states.text(ids.borrow()[3]).as_deref(),
+            Some("sent"),
+            "a text cell takes its text"
+        );
         session.reload(std::slice::from_mut(&mut new), &mut Assets::default());
         let Some(RuntimeMessage::Restored(report)) = host.read() else {
             panic!("no restore report");
         };
-        assert_eq!((report.cells, report.cells_lost), (2, 1));
+        assert_eq!((report.cells, report.cells_lost), (3, 1));
     }
 
     #[test]

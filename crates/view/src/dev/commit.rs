@@ -154,8 +154,9 @@ pub struct CommitReport {
     /// State cells that kept their live value, verbatim or converted into
     /// the state's new type.
     pub migrated: u32,
-    /// State cells that started from their initializer: new states, and kept
-    /// ones whose live value does not convert.
+    /// State cells that lost their value to their initializer: kept ones
+    /// whose live value does not convert, and those of a view rebuilt with
+    /// no plan from the one it ran. A state the edit adds resets nothing.
     pub reset: u32,
     /// Every cell [`reset`](Self::reset) counts, by its own owning key — the
     /// narrowest scope `PATCH_WITH_SCOPED_RESET` names, so the ACK can say
@@ -996,13 +997,19 @@ fn migrate_states(
                 id
             }
             StateAction::New => {
+                // A state the last good had a cell for loses its value to the
+                // initializer (a fresh plan names every state new); one it
+                // did not have is added, which resets nothing.
+                let had = prior.has(key, states);
                 let initial = state.initial.unwrap_or(StateValue::Int(0));
                 let (id, _) = states.migrate_state(key, initial, |_, new| Some(new));
-                report.reset += 1;
-                report.state_resets.push(ScopedReset {
-                    owner: key,
-                    code: RESET_NOTICE,
-                });
+                if had {
+                    report.reset += 1;
+                    report.state_resets.push(ScopedReset {
+                        owner: key,
+                        code: RESET_NOTICE,
+                    });
+                }
                 changed.push(id);
                 id
             }
@@ -1026,6 +1033,14 @@ impl Prior<'_> {
         match self {
             Prior::Live(host) => host.as_ref()?.current(slot as usize, states),
             Prior::Snapshot(snapshot) => snapshot.states.get(slot as usize)?.clone(),
+        }
+    }
+
+    /// Whether the prior view had a cell for `key`.
+    fn has(&self, key: StateKey, states: &StateStore) -> bool {
+        match self {
+            Prior::Live(_) => states.id_for_key(key).is_some(),
+            Prior::Snapshot(snapshot) => snapshot.cell(key).is_some(),
         }
     }
 

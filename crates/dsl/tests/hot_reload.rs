@@ -437,7 +437,7 @@ fn a_removed_sibling_keeps_the_rest_s_live_identity() {
 }
 
 #[test]
-fn a_new_states_scoped_reset_names_its_own_key_not_a_kept_sibling() {
+fn a_new_state_is_no_scoped_reset() {
     let (mut live, last_good) = mount("Row { Text(\"{label}\") }");
 
     let done = reload(
@@ -446,21 +446,15 @@ fn a_new_states_scoped_reset_names_its_own_key_not_a_kept_sibling() {
         "Row { Text(\"{label}\"); Text(\"{extra}\") }",
     );
 
-    let extra = done
-        .candidate
-        .symbol_for_name("extra")
-        .expect("extra is a new source");
-    let label = done
-        .candidate
-        .symbol_for_name("label")
-        .expect("label is a kept source");
     assert!(
-        done.report.state_resets.contains(&extra),
-        "the new state's own identity is the scoped reset's owner"
+        done.candidate.symbol_for_name("extra").is_some(),
+        "extra is a new source"
     );
+    assert_eq!(done.report.reset, 0, "a new state loses no value");
     assert!(
-        !done.report.state_resets.contains(&label),
-        "a kept sibling is not reported as a scoped reset"
+        done.report.state_resets.is_empty(),
+        "{:?}",
+        done.report.state_resets
     );
 }
 

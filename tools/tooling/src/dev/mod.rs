@@ -86,6 +86,7 @@ use viso_dsl::Diagnostic;
 use viso_dsl::assets::{ASSET_ERROR, ResourceId};
 use viso_dsl::behavior::probe::state_json;
 use viso_dsl::hotreload::{CandidatePlan, game_patch, view_patch};
+use viso_dsl::resolve::SymbolId;
 use viso_project::LockGuard;
 use viso_text::font_format;
 
@@ -98,8 +99,8 @@ use crate::report::{DevIds, Reporter, Source};
 use build::Build;
 use cargo::RustScope;
 use report::{
-    Outcome, PatchStatus, RebuildEvent, ReloadEvent, RuntimeStatus, RustState, intern_code,
-    rejection_stage,
+    Outcome, PatchStatus, RebuildEvent, ReloadEvent, RuntimeStatus, RustState, StateNames,
+    intern_code, rejection_stage,
 };
 use sources::{AssetRef, Changed, Memo, Mounts, Sources, failure_lines};
 pub use watch::WatchScope;
@@ -1213,8 +1214,9 @@ impl DevSession {
             mount.settled = Some(hash);
             mount.run_compiled();
             mount.failing = false;
-            mount.last_good = Some(candidate);
             let file = mount.file;
+            let states = state_names(mount.last_good.as_ref(), &candidate, file, ack);
+            mount.last_good = Some(candidate);
             let counts = ack
                 .files
                 .iter()
@@ -1244,6 +1246,7 @@ impl DevSession {
                 counts,
                 codes,
                 game: ack.swapped.iter().find(|game| game.file == file).copied(),
+                states,
             };
             out.dev(source.name(), &ids, &event);
         }
@@ -1269,6 +1272,7 @@ impl DevSession {
                 },
                 codes: Vec::new(),
                 game: None,
+                states: StateNames::default(),
             };
             let path = self.sources.asset_path(asset);
             let name = Source::new(&path, &self.root, "").name().to_owned();
@@ -1418,6 +1422,7 @@ impl DevSession {
                 counts: CommitCounts::default(),
                 codes,
                 game: None,
+                states: StateNames::default(),
             };
             let path = &self.sources.views[sent_view.at].path;
             let name = Source::new(path, &self.root, "").name().to_owned();
@@ -1436,6 +1441,7 @@ impl DevSession {
                 counts: CommitCounts::default(),
                 codes: nack.diagnostic_codes.clone(),
                 game: None,
+                states: StateNames::default(),
             };
             let path = self.sources.asset_path(asset);
             let name = Source::new(&path, &self.root, "").name().to_owned();
@@ -2151,6 +2157,7 @@ impl DevSession {
                         counts: CommitCounts::default(),
                         codes: Vec::new(),
                         game: None,
+                        states: StateNames::default(),
                     };
                     let name = Source::new(path, &self.root, "").name().to_owned();
                     out.dev(&name, &ids, &event);
@@ -2184,6 +2191,7 @@ impl DevSession {
                 counts: CommitCounts::default(),
                 codes: diagnostics.iter().map(|d| d.code.to_owned()).collect(),
                 game: None,
+                states: StateNames::default(),
             };
             out.dev(source.name(), &ids, &event);
         }
@@ -2271,6 +2279,7 @@ impl DevSession {
                 counts: CommitCounts::default(),
                 codes,
                 game: None,
+                states: StateNames::default(),
             };
             out.dev(&name, &ids, &event);
         }
@@ -2525,6 +2534,31 @@ fn quoted(names: &[String]) -> String {
         .map(|name| format!("`{name}`"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// What the commit of `candidate` did to the states of `file`, by name: the
+/// resets the runtime reported, each once, and what the edit from
+/// `last_good` added, removed and renamed. A view mounted fresh has no last
+/// good to compare: every state it lost is a reset.
+fn state_names(
+    last_good: Option<&CandidatePlan>,
+    candidate: &CandidatePlan,
+    file: FileId,
+    ack: &PatchAck,
+) -> StateNames {
+    let mut reset: Vec<String> = Vec::new();
+    for owner in ack.state_resets.iter().filter(|r| r.file == file) {
+        let symbol = SymbolId::from_parts(owner.owner.hi, owner.owner.lo);
+        if let Some(name) = candidate.state_name(symbol)
+            && !reset.iter().any(|r| r == name)
+        {
+            reset.push(name.to_owned());
+        }
+    }
+    StateNames {
+        reset,
+        changes: last_good.map_or_else(Default::default, |last| candidate.state_changes(last)),
+    }
 }
 
 fn elapsed_us(since: Instant) -> u64 {
@@ -2921,6 +2955,52 @@ mod tests {
         let compiled =
             viso_dsl::frontend::compile_file_for(text, &origin, game_natives(), Default::default());
         viso_dsl::hotreload::plan_compiled(compiled).unwrap()
+    }
+
+    /// A patch's `dev` event names the states the runtime reset, each once
+    /// over the mounts, and those the edit added, removed and renamed.
+    #[test]
+    fn a_patch_names_the_states_it_reset_and_the_edit_added_and_renamed() {
+        let last =
+            compiled(&VIEW.replace("state count = 0;", "state count = 0; state on = false;"));
+        let next = compiled(&VIEW.replace(
+            "state count = 0;",
+            "state taps = 0; state on = 0; state extra = \"\";",
+        ));
+        let on = next.symbol_for_name("on").unwrap();
+        let reset = viso_dev_protocol::wire::ScopedReset {
+            file: FileId(0),
+            owner: viso_schema::StateKey::from_parts(on.hi, on.lo),
+            code: "E5101".into(),
+        };
+        let ack = PatchAck {
+            revision: Revision(2),
+            applied_domains: Domains::NONE,
+            files: Vec::new(),
+            notices: Vec::new(),
+            state_resets: vec![
+                reset.clone(),
+                reset.clone(),
+                viso_dev_protocol::wire::ScopedReset {
+                    file: FileId(1),
+                    ..reset
+                },
+            ],
+            swapped: Vec::new(),
+            resources: Vec::new(),
+            timings: PatchTimings::default(),
+        };
+        let names = state_names(Some(&last), &next, FileId(0), &ack);
+        assert_eq!(names.reset, ["on"]);
+        assert_eq!(names.changes.added, ["extra"]);
+        assert!(names.changes.dropped.is_empty(), "{names:?}");
+        assert_eq!(
+            names.changes.renamed,
+            [("count".to_owned(), "taps".to_owned())]
+        );
+
+        let fresh = state_names(None, &next, FileId(0), &ack);
+        assert!(fresh.changes.is_empty(), "a fresh mount compares nothing");
     }
 
     /// What a package depending on `viso-game-view` compiles against: the
