@@ -913,10 +913,12 @@ fn an_interactive_viewer_exports_as_a_clipped_box_its_script_pans_and_zooms() {
     };
     let zoom = "\nconst box = () => document.querySelector('[data-pan-margin]');\n\
         const at = () => box().firstElementChild.style.transform;\n\
-        setTimeout(() => { const r = box().getBoundingClientRect(); box().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2, clientX: r.left, clientY: r.top })); }, 50);\n\
+        { const r = box().getBoundingClientRect(); box().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2, clientX: r.left, clientY: r.top })); }\n\
         setTimeout(() => document.body.append('zoomed=' + at() + '.'), 900);\n\
         setTimeout(() => { box().dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 500 })); document.body.append('wheeled=' + at() + '.'); }, 1000);\n";
     let dom = run_in_chrome(&page, &(script + zoom), "export-viewed", &[], chrome);
+    // Before the first frame: the first size report, of the size it was
+    // fitted at, does not end the glide.
     assert!(
         dom.contains("zoomed=translate(0px, 0px) scale(2.5)."),
         "a double click zooms about where it lands: {dom}"

@@ -1194,7 +1194,12 @@ const viewer = (el) => {
     show();
     if (seconds > 0) v.run = { a: c.animate(frames, { duration: seconds * 1000, easing: "linear" }), at, from: performance.now(), seconds };
   };
+  // Brings where it rests, or where its motion ends, within the limits: a
+  // motion ending within them goes on.
   const fit = () => {
+    const s = within(v.s, [least(), most()]);
+    const x = within(v.x, span(s, 0)), y = within(v.y, span(s, 1));
+    if (s === v.s && x === v.x && y === v.y) return;
     stop();
     v.s = within(v.s, [least(), most()]);
     v.x = within(v.x, span(v.s, 0));
@@ -1306,6 +1311,7 @@ const viewer = (el) => {
   new ResizeObserver(fit).observe(el);
   new MutationObserver(fit).observe(el, { attributes: true, attributeFilter: ["data-min-scale", "data-max-scale", "data-pan-margin"] });
   fit();
+  show();
 };
 
 // The swipe row standing open, if one does: one at a time.
