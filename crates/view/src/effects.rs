@@ -201,15 +201,18 @@ struct Gate {
 impl Gate {
     /// Reads the dependencies' cells and says whether the body runs now.
     fn open(&mut self, cx: &mut ComputeCx<'_>) -> bool {
-        let first = !std::mem::replace(&mut self.mounted, true);
-        let Some(host) = self.mount.live() else {
+        // A view busy now, mid-dispatch, is asked again next frame rather
+        // than missing the run.
+        let Ok(mut view) = self.mount.host.try_borrow_mut() else {
+            cx.__retry();
             return false;
         };
+        if view.epoch() != self.mount.epoch {
+            return false;
+        }
+        let first = !std::mem::replace(&mut self.mounted, true);
         let Some(deps) = self.deps else {
             return first;
-        };
-        let Ok(mut view) = host.try_borrow_mut() else {
-            return false;
         };
         self.cells.clear();
         view.entry_cells(deps, &self.mount.scope, &mut self.cells);

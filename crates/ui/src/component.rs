@@ -9767,6 +9767,22 @@ impl<'a> BuildCx<'a> {
         crate::State::from_id(id)
     }
 
+    /// Run `body` in the flush after this build, and again in the flush of
+    /// any frame that changes a cell it read: a side effect of state, such as
+    /// a subscription or a request. Before it runs again, and when `owner`
+    /// is freed, the [`Cleanup`](crate::Cleanup) it returned runs, the tasks
+    /// it [spawned](crate::EffectCx::spawn) are cancelled and its
+    /// [`on_cleanup`](crate::EffectCx::on_cleanup) exits run.
+    pub fn effect(
+        &mut self,
+        owner: Handle,
+        body: impl FnMut(&mut crate::EffectCx<'_>) -> Option<crate::Cleanup> + 'static,
+    ) {
+        self.store
+            .pending_effects_mut()
+            .push_tracked(owner.id(), body);
+    }
+
     /// A cell a `component!` or `view!` expansion allocates: one of the
     /// component's states under its symbol's `key`, which carries across a
     /// Rust warm restart, or, with `None`, a cell only the expansion reads.

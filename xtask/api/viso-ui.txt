@@ -213,9 +213,12 @@ impl EditIntent :: pub fn edits(&self) -> bool
 impl EffectCx<'_> :: pub fn cancel_task(&mut self, id: TaskId)
 impl EffectCx<'_> :: pub fn env(&self) -> &crate::adaptive::AdaptiveEnv
 impl EffectCx<'_> :: pub fn get(&mut self, id: StateId) -> Option<StateValue>
+impl EffectCx<'_> :: pub fn on_cleanup(&mut self, exit: impl FnOnce(&mut EffectCx<'_>) + 'static)
 impl EffectCx<'_> :: pub fn peek(&self, id: StateId) -> Option<StateValue>
 impl EffectCx<'_> :: pub fn set(&mut self, id: StateId, value: StateValue) -> bool
 impl EffectCx<'_> :: pub fn set_window_title(&mut self, title: impl Into<String>)
+impl EffectCx<'_> :: pub fn spawn(&mut self, future: impl core::future::Future<Output = ()> + 'static) -> TaskId
+impl EffectCx<'_> :: pub fn spawn_then<T: 'static>( &mut self, future: impl core::future::Future<Output = T> + 'static, then: impl FnOnce(&mut crate::context::UpdateCx<'_>, T) + 'static, ) -> TaskId
 impl EffectCx<'_> :: pub fn state_epoch(&self) -> u64
 impl EffectId :: pub fn generation(self) -> u32
 impl EffectId :: pub fn index(self) -> u32
@@ -1458,6 +1461,7 @@ impl<'a> BuildCx<'a> :: pub fn drag_preview(&mut self, source: Handle, preview: 
 impl<'a> BuildCx<'a> :: pub fn drag_source(&mut self, handle: Handle, data: crate::drag_drop::DragData) -> Handle
 impl<'a> BuildCx<'a> :: pub fn draggable(&mut self, handle: Handle, takes: bool) -> Handle
 impl<'a> BuildCx<'a> :: pub fn drop_target(&mut self, handle: Handle, target: crate::drag_drop::DropTarget) -> Handle
+impl<'a> BuildCx<'a> :: pub fn effect( &mut self, owner: Handle, body: impl FnMut(&mut crate::EffectCx<'_>) -> Option<crate::Cleanup> + 'static, )
 impl<'a> BuildCx<'a> :: pub fn flex(&mut self, style: FlexStyle, children: impl FnOnce(&mut BuildCx<'_>)) -> Handle
 impl<'a> BuildCx<'a> :: pub fn flow(&mut self, style: FlowStyle, children: impl FnOnce(&mut BuildCx<'_>)) -> Handle
 impl<'a> BuildCx<'a> :: pub fn focus_ring(&mut self, handle: Handle, wears: bool) -> Handle

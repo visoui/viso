@@ -100,6 +100,8 @@ pub struct DepCursor {
     /// The window-wide environment fields read whose revision cells were
     /// not made yet, by tag.
     env: u32,
+    /// Whether an effect's gate asked to be asked again next frame.
+    retry: bool,
 }
 
 impl DepCursor {
@@ -109,6 +111,7 @@ impl DepCursor {
         Self {
             deps: Vec::new(),
             env: 0,
+            retry: false,
         }
     }
 
@@ -118,6 +121,7 @@ impl DepCursor {
     fn reset(&mut self) {
         self.deps.clear();
         self.env = 0;
+        self.retry = false;
     }
 
     /// Record the revision cells of the environment fields read before they
@@ -213,6 +217,13 @@ impl<'a> ComputeCx<'a> {
     pub fn state_epoch(&self) -> u64 {
         self.states.epoch()
     }
+
+    /// From an effect's gate: it cannot say now whether the body runs, so it
+    /// is asked again next frame, its dependencies as they were.
+    #[doc(hidden)]
+    pub fn __retry(&mut self) {
+        self.cursor.retry = true;
+    }
 }
 
 /// What `f` makes of `states` now, its reads recorded nowhere: the first
@@ -234,6 +245,13 @@ pub struct EffectCx<'a> {
     /// The dense indices of the cells this run wrote, for the cross-frame
     /// cycle check.
     written: &'a mut Vec<u32>,
+    /// The node the effect is scoped to, which owns what it spawns.
+    node: NodeId,
+    /// The tasks this run spawned, cancelled when the effect runs again or
+    /// goes.
+    spawned: &'a mut Vec<TaskId>,
+    /// What this run asked to run when the effect runs again or goes.
+    exits: &'a mut Vec<Exit>,
 }
 
 impl crate::Controls for EffectCx<'_> {
@@ -318,6 +336,40 @@ impl EffectCx<'_> {
         self.tasks.spawn(Some(owner), future)
     }
 
+    /// Run `future` as a task of this run of the effect: the effect running
+    /// again, or going with its node, cancels it. Hold no borrow of UI state
+    /// across its `.await`s; to write state when it ends, use
+    /// [`spawn_then`](Self::spawn_then).
+    pub fn spawn(&mut self, future: impl core::future::Future<Output = ()> + 'static) -> TaskId {
+        let id = self
+            .tasks
+            .spawn(Some(self.node), crate::task::detached(future));
+        self.spawned.push(id);
+        id
+    }
+
+    /// Run `future` like [`spawn`](Self::spawn), then hand its output to
+    /// `then` with an [`UpdateCx`](crate::context::UpdateCx) at the frame boundary
+    /// after it ends, unless the effect ran again or went first.
+    pub fn spawn_then<T: 'static>(
+        &mut self,
+        future: impl core::future::Future<Output = T> + 'static,
+        then: impl FnOnce(&mut crate::context::UpdateCx<'_>, T) + 'static,
+    ) -> TaskId {
+        let id = self
+            .tasks
+            .spawn(Some(self.node), crate::task::then(future, then));
+        self.spawned.push(id);
+        id
+    }
+
+    /// Run `exit` with a context like this one when the effect runs again,
+    /// before it does, or when it goes with its node, after the frame that
+    /// frees the node presents: an undo that writes state.
+    pub fn on_cleanup(&mut self, exit: impl FnOnce(&mut EffectCx<'_>) + 'static) {
+        self.exits.push(Box::new(exit));
+    }
+
     /// Drop task `id` when the flush round ends.
     pub fn cancel_task(&mut self, id: TaskId) {
         self.tasks.cancels.push(id);
@@ -327,6 +379,10 @@ impl EffectCx<'_> {
 /// A cleanup closure returned by an effect body, run before the next restart or
 /// on cancellation. Boxed because each effect carries its own.
 pub type Cleanup = Box<dyn FnOnce()>;
+
+/// A cleanup an effect run registered with
+/// [`EffectCx::on_cleanup`]: it runs with a context.
+type Exit = Box<dyn FnOnce(&mut EffectCx<'_>)>;
 
 /// The boxed body of a [`Computed`]: reads state through the read-only context
 /// and returns the derived value. `FnMut` so a body may own mutable scratch,
@@ -368,7 +424,8 @@ type WhenFn = Box<dyn FnMut(&mut ComputeCx<'_>) -> bool>;
 pub(crate) struct PendingEffect {
     node: NodeId,
     origin: EffectOrigin,
-    when: WhenFn,
+    /// Its declared dependencies; without them the body's reads are.
+    when: Option<WhenFn>,
     body: EffectFn,
 }
 
@@ -405,7 +462,22 @@ impl PendingEffects {
         self.0.push(PendingEffect {
             node,
             origin,
-            when: Box::new(when),
+            when: Some(Box::new(when)),
+            body: Box::new(body),
+        });
+    }
+
+    /// [`push`](Self::push) for an effect whose body's reads are its
+    /// dependencies.
+    pub(crate) fn push_tracked(
+        &mut self,
+        node: NodeId,
+        body: impl FnMut(&mut EffectCx<'_>) -> Option<Cleanup> + 'static,
+    ) {
+        self.0.push(PendingEffect {
+            node,
+            origin: EffectOrigin::NONE,
+            when: None,
             body: Box::new(body),
         });
     }
@@ -474,6 +546,10 @@ struct EffectSlot {
     body: EffectFn,
     /// The cleanup returned by the most recent run, if any.
     cleanup: Option<Cleanup>,
+    /// The tasks the most recent run spawned.
+    tasks: Vec<TaskId>,
+    /// What the most recent run asked to run with a context when it ends.
+    exits: Vec<Exit>,
     /// The neighbours in the owning node's effect chain.
     prev: u32,
     next: u32,
@@ -927,6 +1003,11 @@ pub struct EffectStore {
     /// The nodes freed through a stand-in store, whose effects the window's
     /// store has not cancelled yet.
     orphans: Vec<NodeId>,
+    /// The exits of effects gone, with the node each was scoped to, to run
+    /// with a context in the next run.
+    gone_exits: Vec<(NodeId, Exit)>,
+    /// The effects whose gate asked to be asked again next frame.
+    retry: Vec<EffectId>,
 }
 
 /// The end of a node's effect chain.
@@ -1025,7 +1106,7 @@ impl EffectStore {
             if !store.arena().is_live(effect.node) {
                 continue;
             }
-            let id = self.insert(effect.node, effect.origin, Some(effect.when), effect.body);
+            let id = self.insert(effect.node, effect.origin, effect.when, effect.body);
             if self.enqueue(id, 0) {
                 queued += 1;
             }
@@ -1058,6 +1139,8 @@ impl EffectStore {
             slot.when = when;
             slot.body = body;
             slot.cleanup = None;
+            slot.tasks.clear();
+            slot.exits.clear();
             slot.prev = NO_EFFECT;
             slot.next = next;
             EffectId {
@@ -1073,6 +1156,8 @@ impl EffectStore {
                 when,
                 body,
                 cleanup: None,
+                tasks: Vec::new(),
+                exits: Vec::new(),
                 prev: NO_EFFECT,
                 next,
                 generation: 0,
@@ -1105,7 +1190,7 @@ impl EffectStore {
     /// Whether an effect waits to run.
     #[inline]
     pub fn has_queued(&self) -> bool {
-        !self.queue.is_empty()
+        !self.queue.is_empty() || !self.gone_exits.is_empty() || !self.tasks.is_empty()
     }
 
     /// Queue a live effect to run after `Submit`, once however often it is
@@ -1146,7 +1231,9 @@ impl EffectStore {
     /// frame is no cycle however long it runs: its chain starts again at the
     /// handler's write.
     pub fn run_queued(&mut self, states: &mut StateStore) -> u32 {
+        self.run_gone_exits(states);
         if self.queue.is_empty() {
+            self.requeue_retries();
             self.settle_writes();
             return 0;
         }
@@ -1185,8 +1272,39 @@ impl EffectStore {
         }
         running.clear();
         self.running = running;
+        self.requeue_retries();
         self.settle_writes();
         ran
+    }
+
+    /// Runs the exits of the effects gone since the last run, each with a
+    /// context scoped to the node it was.
+    fn run_gone_exits(&mut self, states: &mut StateStore) {
+        if self.gone_exits.is_empty() {
+            return;
+        }
+        let mut cursor = DepCursor::new();
+        let (mut spawned, mut exits) = (Vec::new(), Vec::new());
+        for (node, exit) in core::mem::take(&mut self.gone_exits) {
+            exit(&mut EffectCx {
+                states,
+                cursor: &mut cursor,
+                tasks: &mut self.tasks,
+                written: &mut self.writes,
+                node,
+                spawned: &mut spawned,
+                exits: &mut exits,
+            });
+        }
+        self.write_chains.resize(self.writes.len(), 0);
+    }
+
+    /// Queues for the next run the effects whose gate could not look in
+    /// this one.
+    fn requeue_retries(&mut self) {
+        for id in core::mem::take(&mut self.retry) {
+            self.enqueue(id, 0);
+        }
     }
 
     /// Makes this frame's writes last frame's: each cell once, at the
@@ -1225,13 +1343,39 @@ impl EffectStore {
             Some(when) => when(&mut ComputeCx::new(states, &mut cursor)),
             None => true,
         };
+        if core::mem::take(&mut cursor.retry) {
+            // The gate could not look now: it is asked again next frame, its
+            // dependencies as they were.
+            self.cursor = cursor;
+            if !self.retry.contains(&id) {
+                self.retry.push(id);
+            }
+            return false;
+        }
         if go {
-            // Dependency restart: the prior run's cleanup runs before the re-run.
+            // Dependency restart: the prior run's cleanup runs before the re-run,
+            // its tasks are cancelled and its exits run.
             if let Some(cleanup) = slot.cleanup.take() {
                 cleanup();
             }
-            // Declared dependencies stand; the body's reads record nothing.
+            self.tasks.cancels.append(&mut slot.tasks);
+            let node = slot.node;
             let mut untracked = DepCursor::new();
+            let (mut spawned, mut exits) = (Vec::new(), Vec::new());
+            for exit in core::mem::take(&mut slot.exits) {
+                exit(&mut EffectCx {
+                    states,
+                    cursor: &mut untracked,
+                    tasks: &mut self.tasks,
+                    written: &mut self.writes,
+                    node,
+                    spawned: &mut spawned,
+                    exits: &mut exits,
+                });
+            }
+            spawned.clear();
+            exits.clear();
+            // Declared dependencies stand; the body's reads record nothing.
             let cursor = if slot.when.is_some() {
                 &mut untracked
             } else {
@@ -1242,10 +1386,15 @@ impl EffectStore {
                 cursor,
                 tasks: &mut self.tasks,
                 written: &mut self.writes,
+                node,
+                spawned: &mut spawned,
+                exits: &mut exits,
             };
             let next_cleanup = (slot.body)(&mut cx);
             let slot = &mut self.slots[id.index as usize];
             slot.cleanup = next_cleanup;
+            slot.tasks = spawned;
+            slot.exits = exits;
             self.write_chains.resize(self.writes.len(), slot.chain);
         }
 
@@ -1383,9 +1532,14 @@ impl EffectStore {
     /// Run a live effect's cleanup, unlink it from both indexes and free its
     /// slot. A queue entry for it goes stale with the generation bump.
     fn release(&mut self, id: EffectId) {
-        if let Some(cleanup) = self.slots[id.index as usize].cleanup.take() {
+        let slot = &mut self.slots[id.index as usize];
+        if let Some(cleanup) = slot.cleanup.take() {
             cleanup();
         }
+        self.tasks.cancels.append(&mut slot.tasks);
+        let node = slot.node;
+        self.gone_exits
+            .extend(slot.exits.drain(..).map(|exit| (node, exit)));
         self.deindex(id);
         let EffectSlot {
             node, prev, next, ..

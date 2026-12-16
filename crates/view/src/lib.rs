@@ -104,7 +104,7 @@ pub use shell::{HostShell, install_shell};
 pub use tick_capture::{
     close_tick_capture, hand_over_ticks, open_tick_capture, take_captured_ticks, tick_capture,
 };
-pub use timers::{MakeTimers, install_timers};
+pub use timers::{MakeTimers, install_timers, sleep};
 pub use viso_dev_protocol::{headless, profile, tape};
 // The expression `view!` picks the target backend's code of a shader with.
 pub use tasks::release_tasks;

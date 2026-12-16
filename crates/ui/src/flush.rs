@@ -191,8 +191,8 @@ pub fn settle_states(
 pub struct EffectsRan {
     /// How many effects ran.
     pub ran: u32,
-    /// Whether writes or newly registered effects wait for the next frame,
-    /// which the caller schedules.
+    /// Whether writes, newly registered effects or effects whose gate asked
+    /// again wait for the next frame, which the caller schedules.
     pub pending: bool,
     /// The effects cut because they kept waking each other frame after frame:
     /// a reactive cycle across frames. Their last writes stand.
@@ -232,7 +232,7 @@ pub fn run_effects(
             });
         }
     }
-    done.pending = states.has_pending() || store.has_pending_effects();
+    done.pending = states.has_pending() || store.has_pending_effects() || effects.has_queued();
     done
 }
 
@@ -938,5 +938,95 @@ mod tests {
             "the cycle's writes are dropped"
         );
         assert_eq!(stores.settle(), Ok(0), "the next frame is quiet");
+    }
+
+    /// Adds one to the int cell `id` from an effect context.
+    fn bump(cx: &mut crate::EffectCx<'_>, id: StateId) {
+        if let Some(StateValue::Int(n)) = cx.get(id) {
+            cx.set(id, StateValue::Int(n + 1));
+        }
+    }
+
+    #[test]
+    fn a_rerun_cancels_the_last_runs_tasks_and_runs_its_exits() {
+        let mut stores = Stores::default();
+        let source = stores.states.alloc(StateValue::Int(0));
+        let undone = stores.states.alloc(StateValue::Int(0));
+        let mut cx = BuildCx::new(&mut stores.store);
+        let root = cx.leaf(LeafStyle::default());
+        // A tracked effect: the cells its body reads are what rerun it.
+        cx.effect(root, move |cx| {
+            cx.get(source);
+            cx.spawn(core::future::pending::<()>());
+            cx.on_cleanup(move |cx| bump(cx, undone));
+            None
+        });
+        let (_, done) = stores.frame();
+        assert_eq!(done.ran, 1);
+        assert_eq!(stores.store.task_count(), 1);
+
+        stores.states.set(source, StateValue::Int(1));
+        let (_, done) = stores.frame();
+        assert_eq!(done.ran, 1, "a read cell reruns it");
+        assert_eq!(
+            stores.store.task_count(),
+            1,
+            "the last run's task is cancelled, the new run's spawned"
+        );
+        stores.frame();
+        assert_eq!(int(&stores.states, undone), 1, "the exit's write lands");
+
+        let mut scratch = Vec::new();
+        stores
+            .store
+            .free_tree(root.id(), &mut stores.effects, &mut scratch);
+        assert_eq!(stores.store.task_count(), 0);
+        stores.frame();
+        stores.frame();
+        assert_eq!(
+            int(&stores.states, undone),
+            2,
+            "the exit runs, and writes, after its node goes"
+        );
+        let (_, done) = stores.frame();
+        assert_eq!((done.ran, done.pending), (0, false));
+    }
+
+    #[test]
+    fn an_effect_whose_gate_cannot_look_runs_the_next_frame() {
+        let mut stores = Stores::default();
+        let runs = stores.states.alloc(StateValue::Int(0));
+        let root = BuildCx::new(&mut stores.store)
+            .leaf(LeafStyle::default())
+            .id();
+        let mut busy = 2;
+        let mut mounted = false;
+        stores.store.add_effect(
+            root,
+            move |cx| {
+                if busy > 0 {
+                    busy -= 1;
+                    cx.__retry();
+                    return false;
+                }
+                !core::mem::replace(&mut mounted, true)
+            },
+            move |cx| {
+                bump(cx, runs);
+                None
+            },
+        );
+        let (_, done) = stores.frame();
+        assert_eq!(done.ran, 0);
+        assert!(done.pending, "the frame after asks again");
+        let (_, done) = stores.frame();
+        assert_eq!(done.ran, 0);
+        assert!(done.pending);
+        let (_, done) = stores.frame();
+        assert_eq!(done.ran, 1, "it runs once the gate can look");
+        stores.frame();
+        assert_eq!(int(&stores.states, runs), 1);
+        let (_, done) = stores.frame();
+        assert_eq!((done.ran, done.pending), (0, false));
     }
 }

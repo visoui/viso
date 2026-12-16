@@ -1982,6 +1982,8 @@ impl<'a> EventCx<'a> {
     /// The callback receives only `&mut NodeStore` (an animation's `on_done`
     /// discipline): it may hide a node or restore state, but cannot itself arm
     /// another timer or animation. A toast's auto-dismiss records its hide here.
+    /// A timer that writes state, or that may be cancelled, is a task: a
+    /// sleep (`viso::time::sleep`) run with [`spawn_then`](Self::spawn_then).
     #[inline]
     pub fn request_timer(
         &mut self,

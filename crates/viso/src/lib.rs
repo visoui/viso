@@ -68,6 +68,7 @@ pub mod system_fonts;
 mod text_content;
 mod text_harness;
 mod text_worker;
+pub mod time;
 mod videos;
 pub use videos::cameras;
 

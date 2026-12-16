@@ -3,9 +3,12 @@
 //! follows the app's frame clock instead of the process's timer thread.
 
 use std::cell::RefCell;
+use std::future::Future;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::time::Duration;
 
-use viso_behavior::native::Timers;
+use viso_behavior::native::{Services, Timers};
 
 /// What makes each view host its timers.
 pub type MakeTimers = Rc<dyn Fn() -> Box<dyn Timers>>;
@@ -23,4 +26,13 @@ pub fn install_timers(make: Option<MakeTimers>) {
 /// The timers of a view host built now, when some are installed.
 pub(crate) fn service() -> Option<Box<dyn Timers>> {
     INSTALLED.with(|installed| installed.borrow().as_ref().map(|make| make()))
+}
+
+/// Work that finishes once `duration` has passed: on the installed timers,
+/// the app's frame clock, else on the process's timer thread.
+pub fn sleep(duration: Duration) -> Pin<Box<dyn Future<Output = ()>>> {
+    match service() {
+        Some(mut timers) => timers.sleep(duration),
+        None => viso_behavior::native::sleep(&mut Services::default(), duration),
+    }
 }
