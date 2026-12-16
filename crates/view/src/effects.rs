@@ -54,8 +54,9 @@ pub fn mount_effects(store: &mut NodeStore, host: &Rc<RefCell<ViewHost>>, owner:
         }
         Err(_) => return,
     };
+    let scope = Rc::new(Scope::EMPTY);
     for effect in effects {
-        mount_effect(store, host, effect, Scope::EMPTY, owner);
+        mount_effect(store, host, effect, Rc::clone(&scope), owner);
     }
 }
 
@@ -79,30 +80,33 @@ pub fn release_effects(host: &Rc<RefCell<ViewHost>>, effects: &mut EffectStore) 
 }
 
 /// Mounts `effect` of the view `host` runs on `owner`, run in `scope`, named
-/// by its body's entry in the view's handler table. An
+/// by its body's entry in the view's handler table, and returns what its
+/// closures share, through which its mounter moves it to another scope. An
 /// effect region content mounts is owned by the node it mounts on alone: the
 /// hot reload of a view with regions rebuilds the view, freeing that node.
 pub(crate) fn mount_effect(
     store: &mut NodeStore,
     host: &Rc<RefCell<ViewHost>>,
     effect: ComponentEffect,
-    scope: Scope,
+    scope: Rc<Scope>,
     owner: NodeId,
-) {
-    let Ok((epoch, loads)) = host.try_borrow_mut().map(|mut view| {
-        let store = match effect.resource.and_then(|load| load.shared) {
-            Some(pool) => view.pool(pool),
-            None => Rc::default(),
-        };
-        (view.epoch(), store)
-    }) else {
-        return;
-    };
+) -> Option<Rc<Mount>> {
+    let (epoch, loads) = host
+        .try_borrow_mut()
+        .map(|mut view| {
+            let store = match effect.resource.and_then(|load| load.shared) {
+                Some(pool) => view.pool(pool),
+                None => Rc::default(),
+            };
+            (view.epoch(), store)
+        })
+        .ok()?;
     let mount = Rc::new(Mount {
         host: Rc::clone(host),
-        scope,
+        scope: RefCell::new(scope),
         epoch,
     });
+    let shared = Rc::clone(&mount);
     let mut gate = Gate {
         mount: Rc::clone(&mount),
         deps: effect.deps,
@@ -138,6 +142,7 @@ pub(crate) fn mount_effect(
             move |cx| mount.run(body, cx),
         ),
     }
+    Some(shared)
 }
 
 /// What an effect's closures share: the view and the scope it runs in. The
@@ -145,12 +150,24 @@ pub(crate) fn mount_effect(
 /// handler does.
 pub(crate) struct Mount {
     host: Rc<RefCell<ViewHost>>,
-    pub(crate) scope: Scope,
+    /// The scope it runs in now: a kept `for` item whose value changed moves
+    /// it to the item's new scope.
+    scope: RefCell<Rc<Scope>>,
     /// The host's epoch when it mounted.
     epoch: u64,
 }
 
 impl Mount {
+    /// The scope it runs in now.
+    pub(crate) fn scope(&self) -> Rc<Scope> {
+        Rc::clone(&self.scope.borrow())
+    }
+
+    /// Moves it to `scope`, which its next gate and body run in.
+    pub(crate) fn rescope(&self, scope: Rc<Scope>) {
+        *self.scope.borrow_mut() = scope;
+    }
+
     /// The host, while it still runs the module the effect was mounted from.
     pub(crate) fn live(&self) -> Option<Rc<RefCell<ViewHost>>> {
         let live = self
@@ -171,7 +188,7 @@ impl Mount {
         let value = host
             .try_borrow_mut()
             .ok()?
-            .run_effect(body, &self.scope, &mut Writes(cx))?;
+            .run_effect(body, &self.scope(), &mut Writes(cx))?;
         if !matches!(value, Value::Closure(_)) {
             return None;
         }
@@ -180,7 +197,7 @@ impl Mount {
             if let Some(host) = mount.live()
                 && let Ok(mut view) = host.try_borrow_mut()
             {
-                view.run_cleanup(&value, &mount.scope);
+                view.run_cleanup(&value, &mount.scope());
             }
         }))
     }
@@ -218,12 +235,13 @@ impl Gate {
         let Some(deps) = self.deps else {
             return first;
         };
+        let scope = self.mount.scope();
         self.cells.clear();
-        view.entry_cells(deps, &self.mount.scope, &mut self.cells);
+        view.entry_cells(deps, &scope, &mut self.cells);
         for &id in &self.cells {
             cx.get(id);
         }
-        let value = match view.evaluate(deps, &self.mount.scope, None, &Reads(cx)) {
+        let value = match view.evaluate(deps, &scope, None, &Reads(cx)) {
             Ok(value) => value,
             Err(fault) => {
                 view.record_fault(fault);

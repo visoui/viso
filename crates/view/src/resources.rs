@@ -170,7 +170,7 @@ impl Resource {
         let Ok(mut view) = host.try_borrow_mut() else {
             return;
         };
-        let scope = &self.mount.scope;
+        let scope = &self.mount.scope();
         let (key, debounce) = {
             let mut run = self.run.borrow_mut();
             let Some(key) = run.key.clone() else {
@@ -278,7 +278,7 @@ impl Resource {
         let Ok(mut view) = host.try_borrow_mut() else {
             return;
         };
-        let scope = &self.mount.scope;
+        let scope = &self.mount.scope();
         let owner = match self.load.shared {
             Some(_) => view.root.unwrap_or(self.owner),
             None => self.owner,
@@ -292,7 +292,7 @@ impl Resource {
             load: self.load,
             key: key.clone(),
         });
-        match view.run_start(start, None, sink, scope.clone(), owner, cells) {
+        match view.run_start(start, None, sink, Scope::clone(scope), owner, cells) {
             Some(token) => self.store.borrow_mut().flights.push(Flight {
                 token,
                 key,
@@ -305,7 +305,7 @@ impl Resource {
     /// Takes the state back to where it stood before a load that ended with
     /// no result: the value it held, else `idle`.
     fn fall_back(&self, view: &mut ViewHost, cells: &mut dyn StateCells) {
-        let scope = &self.mount.scope;
+        let scope = &self.mount.scope();
         let back = match view.evaluate(self.load.state, scope, None, &*cells) {
             Ok(Value::Agg(agg)) if agg.tag == RELOADING => {
                 payload(READY, agg.fields.first().cloned().unwrap_or_default())
@@ -330,7 +330,7 @@ impl ViewHost {
             .resources
             .iter()
             .filter_map(Weak::upgrade)
-            .filter(|r| r.mount.scope.cell(slot) == cell && self.reads_slot(r.load.state, slot))
+            .filter(|r| r.mount.scope().cell(slot) == cell && self.reads_slot(r.load.state, slot))
             .collect();
         for resource in resources {
             let owner = resource.owner;
@@ -455,7 +455,7 @@ impl ViewHost {
                 self.dispatch(
                     resource.load.write,
                     state.clone(),
-                    &resource.mount.scope,
+                    &resource.mount.scope(),
                     cells,
                 );
             }

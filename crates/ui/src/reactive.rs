@@ -1094,8 +1094,9 @@ impl EffectStore {
 
     /// Moves the effects registered on `store` since the last call into the
     /// store and queues each for its first run, in registration order; an
-    /// effect whose node was freed meanwhile is dropped. Returns how many it
-    /// queued.
+    /// effect whose node was freed meanwhile is dropped. Then queues the
+    /// effects of the nodes [`NodeStore::wake_effects`](crate::NodeStore)
+    /// named. Returns how many it queued.
     pub fn adopt(&mut self, store: &mut crate::NodeStore) -> u32 {
         // Effects of nodes freed where no store reached go before any added:
         // a new node may reuse a freed node's slot.
@@ -1110,6 +1111,34 @@ impl EffectStore {
             if self.enqueue(id, 0) {
                 queued += 1;
             }
+        }
+        for node in store.take_effect_wakes() {
+            queued += self.wake_node(node);
+        }
+        queued
+    }
+
+    /// Queues every live effect scoped to `node`, at the start of a chain.
+    /// Returns how many it newly queued.
+    fn wake_node(&mut self, node: NodeId) -> u32 {
+        let Some(&head) = self.node_head.get(node.index() as usize) else {
+            return 0;
+        };
+        let mut queued = 0;
+        let mut cursor = head;
+        while cursor != NO_EFFECT {
+            let slot = &self.slots[cursor as usize];
+            let next = slot.next;
+            if slot.node == node {
+                let id = EffectId {
+                    index: cursor,
+                    generation: slot.generation,
+                };
+                if self.enqueue(id, 0) {
+                    queued += 1;
+                }
+            }
+            cursor = next;
         }
         queued
     }

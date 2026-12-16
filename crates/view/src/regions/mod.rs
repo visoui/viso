@@ -54,7 +54,7 @@ use viso_ui::state::StateKey;
 use viso_ui::{BuildCx, DirtyClass, NodeId, NodeStore, StateId, StateValue, StructureCx, Template};
 
 use crate::attach::attach_node;
-use crate::effects::mount_effect;
+use crate::effects::{Mount as EffectMount, mount_effect};
 use crate::host::ViewHost;
 use crate::nodes::NamedNodes;
 use crate::scope::{LocalEnv, Locals, Scope};
@@ -412,6 +412,8 @@ struct Frag {
     routed: Vec<(NodeId, u32)>,
     /// Each node showing a value of the view.
     shown: Vec<Shown>,
+    /// Each effect it mounted, with the node it is scoped to.
+    effects: Vec<(NodeId, Rc<EffectMount>)>,
     /// What everything in it read at its last patch, [`Reach::ALL`] before
     /// its first.
     reach: Reach,
@@ -988,6 +990,13 @@ impl Patch<'_, '_> {
                     );
                 }
             }
+            if !frag.effects.is_empty() {
+                let scope = Rc::new(frag.scope.clone());
+                for (node, mount) in &frag.effects {
+                    mount.rescope(Rc::clone(&scope));
+                    self.cx.store.wake_effects(*node);
+                }
+            }
             force = true;
         }
         if !frag.shown.is_empty()
@@ -1264,15 +1273,21 @@ impl Patch<'_, '_> {
         ) && self.names[region as usize];
         let named = region_names.then(|| Rc::new(NamedNodes::default()));
         let frag_scope = frag_scope(scope, extra, own.as_ref(), named.as_ref());
-        for effect in &template.effects {
-            if let Some(id) = anchored(&built, effect.anchor, owner) {
-                mount_effect(
-                    self.cx.store,
-                    self.host,
-                    effect.effect,
-                    frag_scope.clone(),
-                    id,
-                );
+        let mut effects = Vec::new();
+        if !template.effects.is_empty() {
+            let scope = Rc::new(frag_scope.clone());
+            for effect in &template.effects {
+                if let Some(id) = anchored(&built, effect.anchor, owner)
+                    && let Some(mount) = mount_effect(
+                        self.cx.store,
+                        self.host,
+                        effect.effect,
+                        Rc::clone(&scope),
+                        id,
+                    )
+                {
+                    effects.push((id, mount));
+                }
             }
         }
         let mut routed = Vec::new();
@@ -1334,6 +1349,7 @@ impl Patch<'_, '_> {
             named,
             routed,
             shown,
+            effects,
             reach: Reach::ALL,
             anchor: None,
         }

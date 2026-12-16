@@ -98,3 +98,91 @@ fn a_component_effect_runs_after_the_build_and_on_change() {
     assert_eq!(states.get(count), Some(StateValue::Int(1)));
     assert_eq!(states.get(runs), Some(StateValue::Int(2)));
 }
+
+#[test]
+fn an_effect_in_a_kept_item_runs_again_when_the_item_changes() {
+    let mut store = NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let mut computeds = ComputedStore::new();
+    let mut effects = EffectStore::new();
+    let build = viso::view!("fixtures/item_effect.vs");
+    let root = {
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut text_edits,
+            &mut projectors,
+        );
+        build(&mut cx).root
+    };
+    let surface = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 300.0,
+    };
+    let mut changed = Vec::new();
+    let mut settle =
+        |store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable| {
+            for _ in 0..3 {
+                settle_states(
+                    store,
+                    states,
+                    bindings,
+                    &mut computeds,
+                    &mut projectors,
+                    &mut effects,
+                    &mut VirtualLists::new(),
+                    &mut changed,
+                )
+                .expect("settles");
+                run_effects(store, states, &mut effects);
+            }
+            store.layout(root.id(), surface, &mut Vec::new());
+        };
+    // The watcher's column: the root's second child holds the item.
+    let watch = |store: &NodeStore| {
+        let row = store.arena().children(root.id()).nth(1).expect("the row");
+        let item = store.arena().children(row).next().expect("the item");
+        store.arena().children(item).count()
+    };
+    settle(&mut store, &mut states, &mut bindings);
+    assert_eq!(watch(&store), 0, "the effect ran once, on mount");
+
+    let item = {
+        let row = store.arena().children(root.id()).nth(1).expect("the row");
+        store.arena().children(row).next().expect("the item")
+    };
+    let mut chain = Vec::new();
+    for phase in [PointerPhase::Down, PointerPhase::Up] {
+        let event = PointerEvent {
+            x: 20.0,
+            y: 20.0,
+            phase,
+            buttons: PointerButtons::PRIMARY,
+            modifiers: Default::default(),
+        };
+        PointerRouter::route(
+            &mut store,
+            &mut states,
+            &bindings,
+            root.id(),
+            event,
+            &mut chain,
+        );
+    }
+    settle(&mut store, &mut states, &mut bindings);
+    let row = store.arena().children(root.id()).nth(1).expect("the row");
+    assert_eq!(
+        store.arena().children(row).next(),
+        Some(item),
+        "the item's key held, so its nodes stay"
+    );
+    assert_eq!(watch(&store), 1, "the effect ran again for the new value");
+}

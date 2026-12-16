@@ -1207,6 +1207,9 @@ pub struct NodeStore {
     /// list row rebuilt in place), whose effects the window's store cancels
     /// before it runs or adopts any.
     effect_orphans: Vec<NodeId>,
+    /// Cold: the nodes whose effects open their gates again in the next
+    /// flush, the scope they run in having changed.
+    effect_wakes: Vec<NodeId>,
     /// Cold, transient: the semantic-state projections a build without the
     /// projector registry registered, waiting for the flush to adopt them.
     pending_projections: crate::reactive::PendingProjections,
@@ -1440,6 +1443,7 @@ impl NodeStore {
         self.lengths.clear();
         self.pending_effects.clear();
         self.effect_orphans.clear();
+        self.effect_wakes.clear();
         self.pending_projections.clear();
         self.suspend_hooks.clear();
         self.open_hooks.clear();
@@ -1478,9 +1482,23 @@ impl NodeStore {
         self.pending_effects.push(node, origin, when, body);
     }
 
-    /// Whether an effect registered since the last flush waits to run.
+    /// Whether an effect registered since the last flush waits to run, or
+    /// to open its gate again.
     pub fn has_pending_effects(&self) -> bool {
-        !self.pending_effects.is_empty()
+        !self.pending_effects.is_empty() || !self.effect_wakes.is_empty()
+    }
+
+    /// Has the next flush open the gates of the effects scoped to `node`
+    /// again, as if a cell they read had changed: what their mounter does
+    /// when it moved them to another scope, which no cell tells.
+    pub fn wake_effects(&mut self, node: NodeId) {
+        self.effect_wakes.push(node);
+    }
+
+    /// The nodes [`wake_effects`](Self::wake_effects) named since the last
+    /// call.
+    pub(crate) fn take_effect_wakes(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.effect_wakes)
     }
 
     pub(crate) fn pending_effects_mut(&mut self) -> &mut crate::reactive::PendingEffects {
