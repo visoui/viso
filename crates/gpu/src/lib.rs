@@ -31,6 +31,7 @@ pub mod gles;
 pub mod metal;
 #[cfg(any(
     target_vendor = "apple",
+    target_os = "windows",
     feature = "vulkan",
     all(
         any(target_os = "linux", target_os = "android"),

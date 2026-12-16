@@ -91,6 +91,9 @@ const PRESENT_RECTS: usize = 8;
 const ACQUIRE_WAIT_NS: u64 = 100_000_000;
 /// The smallest staging chunk a frame slot allocates for texture uploads.
 const STAGING_CHUNK: u64 = 4 << 20;
+/// The light rounds in a row after which a frame slot's staging lets go of
+/// what a large upload grew it by: some seconds of frames.
+const STAGING_QUIET: u32 = 240;
 /// Descriptor sets per descriptor pool; a full pool is followed by a new one.
 const SETS_PER_POOL: u32 = 256;
 /// The binding of a 2D program's second texture, `dst_tex`, in set 0.
@@ -399,6 +402,41 @@ struct Staging {
     chunks: Vec<StagingChunk>,
     current: usize,
     cursor: u64,
+    /// The rounds in a row that staged no more than one standard chunk.
+    quiet: u32,
+}
+
+impl Staging {
+    /// Rewinds the arena for the slot's next round, once the round before
+    /// it has finished on the GPU. After [`STAGING_QUIET`] light rounds in a
+    /// row, what a large upload grew it by goes: the chunks it hands back,
+    /// all but a first one of the standard size.
+    fn rewind(&mut self) -> Vec<StagingChunk> {
+        let used = match self.chunks.get(self.current) {
+            Some(_) => {
+                self.chunks[..self.current]
+                    .iter()
+                    .map(|c| c.size)
+                    .sum::<u64>()
+                    + self.cursor
+            }
+            None => 0,
+        };
+        self.current = 0;
+        self.cursor = 0;
+        self.quiet = match used <= STAGING_CHUNK {
+            true => self.quiet.saturating_add(1),
+            false => 0,
+        };
+        let grown =
+            self.chunks.len() > 1 || self.chunks.first().is_some_and(|c| c.size > STAGING_CHUNK);
+        if self.quiet < STAGING_QUIET || !grown {
+            return Vec::new();
+        }
+        self.quiet = 0;
+        let keep = usize::from(self.chunks.first().is_some_and(|c| c.size == STAGING_CHUNK));
+        self.chunks.split_off(keep)
+    }
 }
 
 /// Everything one in-flight frame owns.
@@ -2504,8 +2542,15 @@ impl VulkanBackend {
                 slot.clocking = true;
             }
         }
-        slot.staging.current = 0;
-        slot.staging.cursor = 0;
+        let trimmed = slot.staging.rewind();
+        for chunk in trimmed {
+            // SAFETY: the slot's last submission, the only reader of its
+            // staging, has finished.
+            unsafe {
+                self.device.destroy_buffer(chunk.buffer, None);
+                self.device.free_memory(chunk.memory, None);
+            }
+        }
         self.recording = Some(self.current_epoch);
     }
 
@@ -5811,5 +5856,41 @@ fn attr_format(format: AttrFormat) -> vk::Format {
         AttrFormat::Uint1 => vk::Format::R32_UINT,
         AttrFormat::Uint2 => vk::Format::R32G32_UINT,
         AttrFormat::Uint4 => vk::Format::R32G32B32A32_UINT,
+    }
+}
+
+#[cfg(test)]
+mod staging_tests {
+    use super::*;
+
+    fn chunk(size: u64) -> StagingChunk {
+        StagingChunk {
+            buffer: vk::Buffer::null(),
+            memory: vk::DeviceMemory::null(),
+            ptr: core::ptr::null_mut(),
+            size,
+        }
+    }
+
+    #[test]
+    fn staging_grown_by_a_large_upload_shrinks_after_light_rounds() {
+        let mut staging = Staging {
+            chunks: vec![chunk(STAGING_CHUNK), chunk(64 << 20)],
+            current: 1,
+            cursor: 40 << 20,
+            quiet: 0,
+        };
+        assert!(staging.rewind().is_empty(), "a heavy round keeps it all");
+        for _ in 1..STAGING_QUIET {
+            staging.cursor = 1 << 20;
+            assert!(staging.rewind().is_empty());
+        }
+        staging.cursor = 1 << 20;
+        let gone = staging.rewind();
+        assert_eq!(gone.iter().map(|c| c.size).collect::<Vec<_>>(), [64 << 20]);
+        assert_eq!(staging.chunks.len(), 1, "the standard chunk stays");
+        for _ in 0..2 * STAGING_QUIET {
+            assert!(staging.rewind().is_empty(), "one standard chunk is kept");
+        }
     }
 }

@@ -66,7 +66,7 @@ use core::ptr::NonNull;
 use std::cell::Cell;
 use std::ffi::CString;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use viso_handle::{ExternalHold, ExternalHolds, ExternalImage, PresentFeedback, RawWindowHandle};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0};
@@ -90,6 +90,7 @@ use crate::backend::{
     InlineUniforms, LoadOp, QUAD_INDICES, RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, InstanceSchema};
+use crate::pipeline_workers::PipelineWorkers;
 use crate::program::{
     PROGRAM_SAMPLERS, PROGRAM_TEXTURES, ProgramCode, ProgramCompiler, ProgramDesc,
 };
@@ -107,6 +108,9 @@ use crate::{BindGroupId, BufferId, ColorSpace, PipelineId, SamplerId, SurfaceId,
 const FRAMES_IN_FLIGHT: usize = 2;
 /// The smallest staging chunk a frame slot allocates for texture uploads.
 const STAGING_CHUNK: u64 = 4 << 20;
+/// The light rounds in a row after which a frame slot's staging lets go of
+/// what a large upload grew it by: some seconds of frames.
+const STAGING_QUIET: u32 = 240;
 /// Swapchain buffers: one on screen, one queued, one being drawn.
 const SWAP_BUFFERS: u32 = 3;
 /// Descriptor units in the shader-visible SRV heap (unit 0 is all null views).
@@ -323,7 +327,7 @@ struct Opened {
 
 /// A registered pipeline and the vertex stride its input layout reads.
 struct D3D12Pipeline {
-    pso: ID3D12PipelineState,
+    pso: Pso,
     stride: u32,
     /// The scene built-in, drawn under the scene root signature.
     scene: bool,
@@ -333,6 +337,128 @@ struct D3D12Pipeline {
     /// A compute kernel's root signature: its four buffers, each a root
     /// shader-resource or unordered-access view.
     compute: Option<ID3D12RootSignature>,
+}
+
+/// A pipeline's state object: built, or a standard pipeline building.
+enum Pso {
+    Ready(ID3D12PipelineState),
+    Building(Arc<PsoBuild>),
+}
+
+impl Pso {
+    /// The state object, built here unless it is built or building already.
+    fn get(&self) -> &ID3D12PipelineState {
+        match self {
+            Pso::Ready(pso) => pso,
+            Pso::Building(build) => build.pso(),
+        }
+    }
+}
+
+/// The stages compiled for standard pipelines, by source, entry and stage:
+/// a vertex entry several pipelines share compiles once.
+type StageCache = Mutex<Vec<CompiledStage>>;
+
+/// A standard pipeline, built by whichever comes first: a build worker, or
+/// the first draw that binds it.
+struct PsoBuild {
+    device: ID3D12Device,
+    root: ID3D12RootSignature,
+    stages: Arc<StageCache>,
+    label: &'static str,
+    source: &'static str,
+    entries: (&'static str, &'static str),
+    elements: Vec<InputElement>,
+    fixed: Fixed,
+    built: OnceLock<Result<ID3D12PipelineState, String>>,
+}
+
+impl crate::pipeline_workers::PipelineBuild for PsoBuild {
+    fn build(&self) {
+        self.built.get_or_init(|| self.make());
+    }
+}
+
+impl PsoBuild {
+    /// The state object, built here unless built already or building
+    /// elsewhere.
+    ///
+    /// # Panics
+    ///
+    /// When it does not build.
+    fn pso(&self) -> &ID3D12PipelineState {
+        match self.built.get_or_init(|| self.make()) {
+            Ok(pso) => pso,
+            Err(e) => panic!(
+                "failed to create the Direct3D 12 pipeline `{}`: {e}",
+                self.label
+            ),
+        }
+    }
+
+    fn make(&self) -> Result<ID3D12PipelineState, String> {
+        let vs = compile_cached(&self.stages, self.source, self.entries.0, false)?;
+        let ps = compile_cached(&self.stages, self.source, self.entries.1, true)?;
+        let elements: Vec<D3D12_INPUT_ELEMENT_DESC> = self
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(index, e)| D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: PCSTR(ATTR_SEMANTIC.as_ptr().cast()),
+                SemanticIndex: index as u32,
+                Format: e.format,
+                InputSlot: e.slot,
+                AlignedByteOffset: e.offset,
+                InputSlotClass: e.class,
+                InstanceDataStepRate: e.step,
+            })
+            .collect();
+        create_pso(&self.device, &self.root, &vs, &ps, &elements, self.fixed)
+    }
+}
+
+/// One vertex input element, at the semantic index its place gives it.
+#[derive(Clone, Copy)]
+struct InputElement {
+    format: DXGI_FORMAT,
+    slot: u32,
+    offset: u32,
+    class: D3D12_INPUT_CLASSIFICATION,
+    step: u32,
+}
+
+/// `source`'s `entry` compiled for its stage, once for every pipeline that
+/// reads it.
+fn compile_cached(
+    stages: &StageCache,
+    source: &'static str,
+    entry: &'static str,
+    pixel: bool,
+) -> Result<ID3DBlob, String> {
+    let key = |c: &CompiledStage| {
+        c.source == source.as_ptr() as usize
+            && c.entry == entry.as_ptr() as usize
+            && c.pixel == pixel
+    };
+    let cached = stages
+        .lock()
+        .ok()
+        .and_then(|stages| stages.iter().find(|c| key(c)).map(|c| c.blob.clone()));
+    if let Some(blob) = cached {
+        return Ok(blob);
+    }
+    let blob = compile_stage(source, entry, pixel)?;
+    if let Ok(mut stages) = stages.lock()
+        && !stages.iter().any(key)
+    {
+        stages.push(CompiledStage {
+            source: source.as_ptr() as usize,
+            entry: entry.as_ptr() as usize,
+            pixel,
+            blob: blob.clone(),
+        });
+    }
+    Ok(blob)
 }
 
 /// The root signature a user program is drawn under.
@@ -578,6 +704,41 @@ struct Staging {
     chunks: Vec<StagingChunk>,
     current: usize,
     cursor: u64,
+    /// The rounds in a row that staged no more than one standard chunk.
+    quiet: u32,
+}
+
+impl Staging {
+    /// Rewinds the arena for the slot's next round, once the round before
+    /// it has finished on the GPU. After [`STAGING_QUIET`] light rounds in a
+    /// row, what a large upload grew it by goes: the chunks it hands back,
+    /// all but a first one of the standard size.
+    fn rewind(&mut self) -> Vec<StagingChunk> {
+        let used = match self.chunks.get(self.current) {
+            Some(_) => {
+                self.chunks[..self.current]
+                    .iter()
+                    .map(|c| c.size)
+                    .sum::<u64>()
+                    + self.cursor
+            }
+            None => 0,
+        };
+        self.current = 0;
+        self.cursor = 0;
+        self.quiet = match used <= STAGING_CHUNK {
+            true => self.quiet.saturating_add(1),
+            false => 0,
+        };
+        let grown =
+            self.chunks.len() > 1 || self.chunks.first().is_some_and(|c| c.size > STAGING_CHUNK);
+        if self.quiet < STAGING_QUIET || !grown {
+            return Vec::new();
+        }
+        self.quiet = 0;
+        let keep = usize::from(self.chunks.first().is_some_and(|c| c.size == STAGING_CHUNK));
+        self.chunks.split_off(keep)
+    }
 }
 
 /// Everything one in-flight frame owns.
@@ -671,8 +832,8 @@ struct Acquired {
 
 /// A compiled shader stage, cached by the program text it came from.
 struct CompiledStage {
-    source: *const u8,
-    entry: *const u8,
+    source: usize,
+    entry: usize,
     pixel: bool,
     blob: ID3DBlob,
 }
@@ -739,7 +900,9 @@ pub struct D3D12Backend {
     /// The device shares cache-coherent memory with the CPU: `CPU_WRITE`
     /// buffers lie in write-back memory, lent to be written in place.
     lends_buffers: bool,
-    shader_cache: Vec<CompiledStage>,
+    shader_cache: Arc<StageCache>,
+    /// The threads building standard pipelines, started with the first.
+    workers: Option<PipelineWorkers<PsoBuild>>,
     fence: ID3D12Fence,
     fence_event: HANDLE,
     /// The event a shared texture's copy waits on its writer's fence with.
@@ -930,7 +1093,8 @@ impl D3D12Backend {
             dsv_increment,
             gpu_upload_heap,
             lends_buffers,
-            shader_cache: Vec::new(),
+            shader_cache: Arc::default(),
+            workers: None,
             fence,
             fence_event,
             shared_event,
@@ -1373,8 +1537,9 @@ impl D3D12Backend {
                 slot.clocking = true;
             }
         }
-        slot.staging.current = 0;
-        slot.staging.cursor = 0;
+        // The slot's last submission, the only reader of its staging, has
+        // finished: the chunks it lets go of release here.
+        drop(slot.staging.rewind());
         self.recording = Some(self.current_epoch);
     }
 
@@ -1924,25 +2089,6 @@ impl D3D12Backend {
         }
     }
 
-    /// `source`'s `entry` compiled for `profile`, compiled once per program.
-    fn compile(&mut self, source: &'static str, entry: &'static str, pixel: bool) -> ID3DBlob {
-        if let Some(c) = self
-            .shader_cache
-            .iter()
-            .find(|c| c.source == source.as_ptr() && c.entry == entry.as_ptr() && c.pixel == pixel)
-        {
-            return c.blob.clone();
-        }
-        let blob = compile_stage(source, entry, pixel).unwrap_or_else(|e| panic!("{e}"));
-        self.shader_cache.push(CompiledStage {
-            source: source.as_ptr(),
-            entry: entry.as_ptr(),
-            pixel,
-            blob: blob.clone(),
-        });
-        blob
-    }
-
     /// Create a swapchain's buffers' views into `rtvs`.
     fn fetch_buffers(
         &self,
@@ -2202,7 +2348,7 @@ impl D3D12Backend {
             // signature and every bound buffer live past the recording.
             unsafe {
                 cmd.SetComputeRootSignature(root);
-                cmd.SetPipelineState(&p.pso);
+                cmd.SetPipelineState(p.pso.get());
             }
             for (k, b) in d.buffers.iter().enumerate() {
                 let Some((id, offset)) = *b else {
@@ -2322,7 +2468,7 @@ impl D3D12Backend {
             }
             // SAFETY: `cmd` is recording; the PSO was built against the root
             // signature just bound.
-            unsafe { cmd.SetPipelineState(&p.pso) };
+            unsafe { cmd.SetPipelineState(p.pso.get()) };
             bound.pipeline = Some(c.pipeline);
         }
         let stride = p.stride;
@@ -2880,9 +3026,6 @@ impl GpuBackend for D3D12Backend {
                 desc.code.lang()
             );
         };
-        let vs = self.compile(source, desc.vertex_entry, false);
-        let ps = self.compile(source, desc.fragment_entry, true);
-
         let scene = desc.builtin == BuiltinShader::Scene;
         let per_vertex = (D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0);
         let per_instance = (D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1);
@@ -2903,14 +3046,12 @@ impl GpuBackend for D3D12Backend {
         for (slot, (schema, (class, step))) in streams.iter().enumerate() {
             let mut offset = 0u32;
             for a in schema.attributes {
-                elements.push(D3D12_INPUT_ELEMENT_DESC {
-                    SemanticName: PCSTR(ATTR_SEMANTIC.as_ptr().cast()),
-                    SemanticIndex: elements.len() as u32,
-                    Format: attr_format(a.format),
-                    InputSlot: slot as u32,
-                    AlignedByteOffset: offset,
-                    InputSlotClass: *class,
-                    InstanceDataStepRate: *step,
+                elements.push(InputElement {
+                    format: attr_format(a.format),
+                    slot: slot as u32,
+                    offset,
+                    class: *class,
+                    step: *step,
                 });
                 offset += a.format.size() as u32;
             }
@@ -2921,12 +3062,26 @@ impl GpuBackend for D3D12Backend {
         } else {
             &self.root_signature
         };
-        let pso = create_pso(&self.device, root, &vs, &ps, &elements, desc)
-            .unwrap_or_else(|e| panic!("failed to create a Direct3D 12 pipeline: {e}"));
+        // Built off this thread: device init asks for every standard
+        // pipeline, and a frame waits only for those it draws with.
+        let build = Arc::new(PsoBuild {
+            device: self.device.clone(),
+            root: root.clone(),
+            stages: Arc::clone(&self.shader_cache),
+            label: desc.label,
+            source,
+            entries: (desc.vertex_entry, desc.fragment_entry),
+            elements,
+            fixed: Fixed::from(desc),
+            built: OnceLock::new(),
+        });
+        self.workers
+            .get_or_insert_with(|| PipelineWorkers::new("viso-d3d12-pipelines"))
+            .start(&build);
         Ok(self
             .pipelines
             .insert(D3D12Pipeline {
-                pso,
+                pso: Pso::Building(build),
                 stride: layout.stride as u32,
                 scene,
                 program: None,
@@ -2955,7 +3110,7 @@ impl GpuBackend for D3D12Backend {
         Some(
             self.pipelines
                 .insert(D3D12Pipeline {
-                    pso,
+                    pso: Pso::Ready(pso),
                     // A kernel has no vertex stride: it keeps its written slots.
                     stride: u32::from(desc.writes),
                     scene: false,
@@ -3063,7 +3218,7 @@ impl GpuBackend for D3D12Backend {
     fn install_program(&mut self, program: D3D12Program) -> PipelineId {
         self.pipelines
             .insert(D3D12Pipeline {
-                pso: program.pso,
+                pso: Pso::Ready(program.pso),
                 stride: 0,
                 scene: false,
                 program: Some(program.root),
@@ -4020,6 +4175,7 @@ fn blend_desc(blend: BlendMode) -> D3D12_RENDER_TARGET_BLEND_DESC {
 /// under `root`, reading `elements` as its input layout.
 /// The fixed-function state of a pipeline: what `desc` says of blending,
 /// depth and culling.
+#[derive(Clone, Copy)]
 struct Fixed {
     color_format: TextureFormat,
     blend: BlendMode,
