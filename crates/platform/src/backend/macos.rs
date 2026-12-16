@@ -28,7 +28,7 @@
 //! asks for waits for the window's next beat, the pump blocks until then, and
 //! the beat reports when its frame reaches the screen
 //! ([`PlatformApp::frame_timing`]). Both beat in the common run loop modes, so
-//! they also drive a live resize's modal loop. A window with no link (no
+//! they also drive a live resize's modal loop and a menu's tracking. A window with no link (no
 //! display at all) takes its redraws at once, paced by the drawable.
 //!
 //! Both objects hold a raw `Rc<RefCell<..>>` to the pump's shared state and wrap
@@ -68,13 +68,14 @@ use objc2_app_kit::{
     NSBitmapImageRep, NSColor, NSColorSpace, NSCursor, NSDeviceRGBColorSpace, NSDragOperation,
     NSDraggingContext, NSDraggingDestination, NSDraggingInfo, NSDraggingItem, NSDraggingSession,
     NSDraggingSource, NSEvent, NSEventMask, NSEventModifierFlags, NSEventPhase, NSEventType,
-    NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL,
-    NSPasteboardTypeString, NSPasteboardTypeURL, NSPreferredScrollerStyleDidChangeNotification,
-    NSScreen, NSScroller, NSScrollerStyle, NSSystemColorsDidChangeNotification, NSTextInputClient,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode,
-    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate,
-    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
-    NSWorkspace, NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
+    NSImage, NSMenu, NSMenuDidBeginTrackingNotification, NSMenuDidEndTrackingNotification,
+    NSMenuItem, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypeString,
+    NSPasteboardTypeURL, NSPreferredScrollerStyleDidChangeNotification, NSScreen, NSScroller,
+    NSScrollerStyle, NSSystemColorsDidChangeNotification, NSTextInputClient, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowDelegate, NSWindowOcclusionState,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey,
@@ -120,6 +121,9 @@ struct PumpQueue {
     timing: Option<crate::FrameTiming>,
     /// A window's live resize runs AppKit's modal loop.
     live_resize: bool,
+    /// A menu's tracking runs AppKit's modal loop: the menu bar's, or a
+    /// context menu's.
+    menu_tracking: bool,
     /// Set true once a window has been asked to close and accepted.
     should_exit: bool,
     /// The pump's app and handler, exposed to delegates only while a pump
@@ -307,6 +311,21 @@ impl MacApp {
                 &app_delegate,
                 sel!(accessibilityDisplayOptionsChanged:),
                 Some(NSSystemColorsDidChangeNotification),
+                None,
+            );
+            // A menu's tracking holds the thread in its own loop, which the
+            // display links beat: frames draw there, so what animates goes
+            // on while a menu is open.
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &app_delegate,
+                sel!(menuDidBeginTracking:),
+                Some(NSMenuDidBeginTrackingNotification),
+                None,
+            );
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &app_delegate,
+                sel!(menuDidEndTracking:),
+                Some(NSMenuDidEndTrackingNotification),
                 None,
             );
             // The preferred languages change outside the app, in Settings.
@@ -1693,11 +1712,11 @@ fn window_beat(
     }
     q.timing = Some(timing);
     let drive = q.drive;
-    let live = q.live_resize;
+    let live = q.live_resize || q.menu_tracking;
     drop(q);
     match drive {
-        // A live resize's modal loop holds the thread: draw the frame inside
-        // it.
+        // A live resize's or a menu's modal loop holds the thread: draw the
+        // frame inside it.
         // SAFETY: `drive` is what `MacApp::run` installed for the AppKit turn
         // the modal loop runs inside, on the main thread, while the pump holds
         // no borrow of the app or handler. See `drain_and_drive`.
@@ -2168,6 +2187,20 @@ define_class!(
             let shared = self.ivars().shared.clone();
             let _ = catch_unwind(AssertUnwindSafe(|| report_locale(&shared)));
             wake_pump();
+        }
+
+        #[unsafe(method(menuDidBeginTracking:))]
+        fn menu_did_begin_tracking(&self, _notification: &NSNotification) {
+            if let Ok(mut q) = self.ivars().shared.try_borrow_mut() {
+                q.menu_tracking = true;
+            }
+        }
+
+        #[unsafe(method(menuDidEndTracking:))]
+        fn menu_did_end_tracking(&self, _notification: &NSNotification) {
+            if let Ok(mut q) = self.ivars().shared.try_borrow_mut() {
+                q.menu_tracking = false;
+            }
         }
     }
 );
