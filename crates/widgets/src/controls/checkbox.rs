@@ -41,7 +41,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use viso_ui::{BuildCx, CheckShape, Component, EventCx, Length, Rgba, Sizing};
+use viso_ui::{BuildCx, CheckShape, Component, EventCx, Length, Rgba, Sizing, StateId};
 
 use super::check::{Check, INK, SharedChange};
 
@@ -87,6 +87,8 @@ pub struct CheckBox {
     /// [`CheckBox::on_change`] is called; a checkbox with no handler still
     /// toggles its visible state, just without notifying anyone.
     on_change: SharedChange,
+    /// The bool cell it shows and writes, when bound.
+    cell: Option<StateId>,
 }
 
 /// Construct a [`CheckBox`] with the given caption, unchecked, and no handler
@@ -99,6 +101,7 @@ pub fn checkbox(label: impl Into<String>) -> CheckBox {
         checked: false,
         style: CheckBoxStyle::default(),
         on_change: Rc::new(RefCell::new(None)),
+        cell: None,
     }
 }
 
@@ -114,6 +117,14 @@ impl CheckBox {
     /// Set the initial checked state (defaults to `false`).
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+
+    /// Show and write bool cell `cell` (a `State<bool>` or its id) in place
+    /// of a cell of its own: a write to it from elsewhere shows, without
+    /// `on_change`; a user's flip writes it and tells `on_change` once.
+    pub fn bind(mut self, cell: impl Into<StateId>) -> Self {
+        self.cell = Some(cell.into());
         self
     }
 
@@ -145,6 +156,7 @@ impl Component for CheckBox {
             size: self.style.size,
             color: self.style.color,
             on_change: &self.on_change,
+            cell: self.cell,
         }
         .build(cx);
     }

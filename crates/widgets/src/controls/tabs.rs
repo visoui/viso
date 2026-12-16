@@ -162,6 +162,8 @@ pub struct Tabs {
     on_change: SharedTab,
     on_close: SharedTab,
     on_reorder: SharedMove,
+    /// The int cell of the selected tab it shows and writes, when bound.
+    cell: Option<StateId>,
 }
 
 /// A control with no tabs yet, the first to be selected.
@@ -176,6 +178,7 @@ pub fn tabs() -> Tabs {
         on_change: Rc::new(RefCell::new(None)),
         on_close: Rc::new(RefCell::new(None)),
         on_reorder: Rc::new(RefCell::new(None)),
+        cell: None,
     }
 }
 
@@ -229,6 +232,15 @@ impl Tabs {
     /// Start with tab `tab` selected (default the first).
     pub fn selected(mut self, tab: usize) -> Self {
         self.selected = tab;
+        self
+    }
+
+    /// Show and write int cell `cell` (a `State<i32>` or its id), the
+    /// selected tab as declared or `-1` for none, in place of a cell of its
+    /// own: a write to it from elsewhere shows that tab, without
+    /// `on_change`; a user's choice writes it and tells `on_change` once.
+    pub fn bind(mut self, cell: impl Into<StateId>) -> Self {
+        self.cell = Some(cell.into());
         self
     }
 
@@ -523,7 +535,15 @@ impl Strip {
         let selected = match s.states.get(self.selected) {
             Some(StateValue::Int(i)) if i >= 0 => Some(i as usize),
             _ => None,
-        };
+        }
+        .filter(|tab| order.contains(tab));
+        // The tab the cell names shows, however it came to name it.
+        for &tab in order.iter() {
+            let t = self.tabs[tab];
+            let on = selected == Some(tab);
+            s.states.set(t.on, StateValue::Bool(on));
+            s.store.set_hidden(t.panel, !on);
+        }
         let n = order.len() as u32;
         for (at, &tab) in order.iter().enumerate() {
             s.store.set_semantic_state(
@@ -541,8 +561,21 @@ impl Strip {
 impl Component for Tabs {
     fn build(&self, cx: &mut BuildCx<'_>) {
         let style = self.style;
-        let initial = (!self.tabs.is_empty()).then(|| self.selected.min(self.tabs.len() - 1));
-        let selected = cx.state(StateValue::Int(initial.map_or(-1, |i| i as i32)));
+        let (initial, selected) = match self.cell {
+            Some(cell) => (
+                viso_ui::State::<i32>::from_id(cell)
+                    .get(cx)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .filter(|&i| i < self.tabs.len()),
+                cell,
+            ),
+            None => {
+                let initial =
+                    (!self.tabs.is_empty()).then(|| self.selected.min(self.tabs.len() - 1));
+                let cell = cx.state(StateValue::Int(initial.map_or(-1, |i| i as i32)));
+                (initial, cell)
+            }
+        };
         let revision = cx.state(StateValue::Int(0));
         let mut built: Vec<Built> = Vec::new();
         let mut panels: Vec<Handle> = Vec::new();

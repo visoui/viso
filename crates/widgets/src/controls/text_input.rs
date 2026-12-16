@@ -60,8 +60,8 @@ use std::rc::Rc;
 use viso_ui::ColorToken;
 
 use viso_ui::{
-    Autofill, BuildCx, Component, EventCx, FieldEvent, FieldLook, FontSize, InputFilter, InputKind,
-    LeafStyle, Length, Rgba, Role, Semantics, Sizing, TextRequest, field_input,
+    Autofill, BuildCx, Component, EventCx, FieldEvent, FieldLook, FieldSeed, FontSize, InputFilter,
+    InputKind, LeafStyle, Length, Rgba, Role, Semantics, Sizing, State, TextRequest, field_input,
 };
 
 /// A shared, mutable change callback carrying the field's new text, fired from
@@ -137,6 +137,8 @@ pub struct TextInput {
     /// The shared submit callback. `None` until [`TextInput::on_submit`] is
     /// called.
     on_submit: SharedSubmit,
+    /// The text cell it shows and writes, when bound.
+    cell: Option<State<String>>,
 }
 
 /// Construct a [`TextInput`] with the given accessible label, empty initial text,
@@ -150,6 +152,7 @@ pub fn text_input(label: impl Into<String>) -> TextInput {
         style: TextInputStyle::default(),
         on_change: Rc::new(RefCell::new(None)),
         on_submit: Rc::new(RefCell::new(None)),
+        cell: None,
     }
 }
 
@@ -173,6 +176,15 @@ impl TextInput {
     /// end of the seeded text.
     pub fn value(mut self, value: impl Into<String>) -> Self {
         self.value = value.into();
+        self
+    }
+
+    /// Show and write text cell `cell` in place of [`value`](Self::value): a
+    /// write to it from elsewhere replaces the field's text, without
+    /// `on_change`; an edit writes it and tells `on_change` once. Needs a
+    /// [`BuildCx::with_reactive`] cx.
+    pub fn bind(mut self, cell: State<String>) -> Self {
+        self.cell = Some(cell);
         self
     }
 
@@ -259,23 +271,50 @@ impl Component for TextInput {
         // driver's `TextEdits` and declares the request so the first frame shapes
         // the seed text). `build` takes `&self`, so the seed text is cloned once
         // at build time (cold, not a per-frame path).
+        let cell = self.cell.filter(|_| cx.is_reactive());
+        let request = TextRequest {
+            spans: Vec::new(),
+            text: match cell {
+                Some(cell) => cell.get(cx).unwrap_or_default(),
+                None => self.value.clone(),
+            },
+            font_size: FontSize::Fixed(self.style.font_size),
+            color: self.style.color,
+            // The buffer declares whether its text wraps.
+            soft_wrap: false,
+            locale: None,
+            style: viso_ui::TextStyle::default(),
+        };
+        let seed = cell.map(|_| (request.clone(), self.look.clone()));
         let root = cx.text_input(
             LeafStyle {
                 size: self.style.size,
                 style: viso_ui::BoxStyle::NONE,
             },
-            TextRequest {
-                spans: Vec::new(),
-                text: self.value.clone(),
-                font_size: FontSize::Fixed(self.style.font_size),
-                color: self.style.color,
-                // The buffer declares whether its text wraps.
-                soft_wrap: false,
-                locale: None,
-                style: viso_ui::TextStyle::default(),
-            },
+            request,
             self.look.clone(),
         );
+        // A write to the bound cell from elsewhere seeds the field: it shows
+        // the text, which reports no change. An edit's own write seeds the
+        // text the field already holds, which does nothing.
+        if let (Some(cell), Some((request, look))) = (cell, seed) {
+            let node = root.id();
+            cx.structure(|s| {
+                s.store.add_structure_hook(node, [cell.id()], move |s, _| {
+                    if let Some(text) = cell.get(s) {
+                        let seed = FieldSeed {
+                            request: TextRequest {
+                                text,
+                                ..request.clone()
+                            },
+                            valued: true,
+                            look: look.clone(),
+                        };
+                        s.store.seed_text(node, seed);
+                    }
+                });
+            });
+        }
 
         // Focusable so keystrokes and IME events route to it while focused.
         cx.focusable(root, true);
@@ -291,6 +330,9 @@ impl Component for TextInput {
         let on_submit = Rc::clone(&self.on_submit);
         cx.on_key(root, move |ev| {
             if let Some(text) = ev.text_change() {
+                if let Some(cell) = cell {
+                    cell.set(ev, text.to_owned());
+                }
                 if let Some(handler) = on_change.borrow_mut().as_mut() {
                     handler(ev, text);
                 }

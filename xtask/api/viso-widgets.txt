@@ -75,6 +75,7 @@ impl CaptionBar :: pub fn title_color(mut self, color: Rgba) -> Self
 impl Carousel :: pub fn items(mut self, items: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl Carousel :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Carousel :: pub fn on_snap( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize) + 'static, ) -> Self
+impl CheckBox :: pub fn bind(mut self, cell: impl Into<StateId>) -> Self
 impl CheckBox :: pub fn checked(mut self, checked: bool) -> Self
 impl CheckBox :: pub fn color(mut self, color: Rgba) -> Self
 impl CheckBox :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, bool) + 'static) -> Self
@@ -505,6 +506,7 @@ impl RadialMenuHandle :: pub fn close(self, ev: &mut EventCx<'_>)
 impl RadialMenuHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
 impl RadialMenuHandle :: pub fn lit(self, cx: &impl Controls) -> Option<usize>
 impl RadialMenuHandle :: pub fn open_at(self, ev: &mut EventCx<'_>, at: Vec2)
+impl RadioGroup :: pub fn bind(mut self, cell: impl Into<StateId>) -> Self
 impl RadioGroup :: pub fn color(mut self, color: Rgba) -> Self
 impl RadioGroup :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
 impl RadioGroup :: pub fn selected(mut self, index: usize) -> Self
@@ -564,6 +566,7 @@ impl SegmentedControl :: pub fn on_change(self, handler: impl FnMut(&mut EventCx
 impl SegmentedControl :: pub fn selected(mut self, index: usize) -> Self
 impl SegmentedControl :: pub fn size(mut self, size: Sizing) -> Self
 impl SegmentedControl :: pub fn style(mut self, style: SegmentedStyle) -> Self
+impl Select :: pub fn bind(mut self, cell: impl Into<StateId>) -> Self
 impl Select :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SelectHandle
 impl Select :: pub fn handle(mut self, handle: SelectHandle) -> Self
 impl Select :: pub fn label(mut self, label: impl Into<String>) -> Self
@@ -667,6 +670,7 @@ impl SwipeRowHandle :: pub fn open(self, ev: &mut EventCx<'_>, edge: SwipeEdge)
 impl SwipeRowParts :: pub fn close(&self, ev: &mut EventCx<'_>)
 impl SwipeRowParts :: pub fn node(&self) -> NodeId
 impl SwipeRowParts :: pub fn open(&self, ev: &mut EventCx<'_>, edge: SwipeEdge)
+impl Tabs :: pub fn bind(mut self, cell: impl Into<StateId>) -> Self
 impl Tabs :: pub fn closable(mut self, on: bool) -> Self
 impl Tabs :: pub fn close_label(mut self, label: impl Into<String>) -> Self
 impl Tabs :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
@@ -684,6 +688,7 @@ impl TagField :: pub fn placeholder(mut self, placeholder: impl Into<String>) ->
 impl TagField :: pub fn separator(mut self, separator: char) -> Self
 impl TagField :: pub fn tags<S: Into<String>>(mut self, tags: impl IntoIterator<Item = S>) -> Self
 impl TextInput :: pub fn autofill(mut self, hint: Autofill) -> Self
+impl TextInput :: pub fn bind(mut self, cell: State<String>) -> Self
 impl TextInput :: pub fn color(mut self, color: Rgba) -> Self
 impl TextInput :: pub fn filter(mut self, filter: impl Fn(&str) -> String + 'static) -> Self
 impl TextInput :: pub fn font_size(mut self, font_size: f32) -> Self
@@ -726,6 +731,7 @@ impl ToastHandle :: pub fn dismiss(self, ev: &mut EventCx<'_>)
 impl ToastHandle :: pub fn show(self, ev: &mut EventCx<'_>)
 impl ToastParts :: pub fn dismiss(&self, ev: &mut EventCx<'_>)
 impl ToastParts :: pub fn show(&self, ev: &mut EventCx<'_>)
+impl Toggle :: pub fn bind(mut self, cell: impl Into<StateId>) -> Self
 impl Toggle :: pub fn color(mut self, color: Rgba) -> Self
 impl Toggle :: pub fn on(mut self, on: bool) -> Self
 impl Toggle :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, bool) + 'static) -> Self

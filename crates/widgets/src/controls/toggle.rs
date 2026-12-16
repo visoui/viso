@@ -38,7 +38,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use viso_ui::{BuildCx, CheckShape, Component, EventCx, Length, Rgba, Sizing};
+use viso_ui::{BuildCx, CheckShape, Component, EventCx, Length, Rgba, Sizing, StateId};
 
 use super::check::{Check, INK, SharedChange};
 
@@ -83,6 +83,8 @@ pub struct Toggle {
     /// [`Toggle::on_change`] is called; a toggle with no handler still flips its
     /// visible state, just without notifying anyone.
     on_change: SharedChange,
+    /// The bool cell it shows and writes, when bound.
+    cell: Option<StateId>,
 }
 
 /// Construct a [`Toggle`] with the given caption, off, and no handler yet. Chain
@@ -94,6 +96,7 @@ pub fn toggle(label: impl Into<String>) -> Toggle {
         on: false,
         style: ToggleStyle::default(),
         on_change: Rc::new(RefCell::new(None)),
+        cell: None,
     }
 }
 
@@ -108,6 +111,14 @@ impl Toggle {
     /// Set the initial on state (defaults to `false`).
     pub fn on(mut self, on: bool) -> Self {
         self.on = on;
+        self
+    }
+
+    /// Show and write bool cell `cell` (a `State<bool>` or its id) in place
+    /// of a cell of its own: a write to it from elsewhere shows, without
+    /// `on_change`; a user's flip writes it and tells `on_change` once.
+    pub fn bind(mut self, cell: impl Into<StateId>) -> Self {
+        self.cell = Some(cell.into());
         self
     }
 
@@ -139,6 +150,7 @@ impl Component for Toggle {
             size: self.style.size,
             color: self.style.color,
             on_change: &self.on_change,
+            cell: self.cell,
         }
         .build(cx);
     }

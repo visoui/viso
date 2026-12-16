@@ -218,6 +218,8 @@ pub struct Select {
     on_change: Option<Change>,
     /// The handle `build` binds, when the app minted one up front.
     handle: Option<SelectHandle>,
+    /// The int cell of the chosen index it shows and writes, when bound.
+    cell: Option<StateId>,
 }
 
 /// A select of `options`, none chosen yet.
@@ -235,6 +237,7 @@ where
         style: SelectStyle::default(),
         on_change: None,
         handle: None,
+        cell: None,
     }
 }
 
@@ -266,6 +269,15 @@ impl Select {
     /// Replace the whole [`SelectStyle`].
     pub fn style(mut self, style: SelectStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// Show and write int cell `cell` (a `State<i32>` or its id), the chosen
+    /// option's index or `-1` for none, in place of a cell of its own: a
+    /// write to it from elsewhere shows, without `on_change`; a user's choice
+    /// writes it and tells `on_change` once.
+    pub fn bind(mut self, cell: impl Into<StateId>) -> Self {
+        self.cell = Some(cell.into());
         self
     }
 
@@ -333,9 +345,24 @@ fn line(text: &str, ink: Rgba, style: &SelectStyle) -> TextRequest {
 fn build(cx: &mut BuildCx<'_>, select: &Select) -> Rc<SelectState> {
     let style = &select.style;
     let n = select.options.len();
-    let chosen = select.selected.filter(|&i| i < n);
+    let (chosen, chosen_cell) = match select.cell {
+        Some(cell) => {
+            let held = viso_ui::State::<i32>::from_id(cell).get(cx);
+            (
+                held.and_then(|i| usize::try_from(i).ok())
+                    .filter(|&i| i < n),
+                cell,
+            )
+        }
+        None => {
+            let chosen = select.selected.filter(|&i| i < n);
+            (
+                chosen,
+                cx.state(StateValue::Int(chosen.map_or(-1, |i| i as i32))),
+            )
+        }
+    };
     let shared: Shared = Rc::new(OnceCell::new());
-    let chosen_cell = cx.state(StateValue::Int(chosen.map_or(-1, |i| i as i32)));
     let open_cell = cx.state(StateValue::Bool(false));
     let hover_cell = cx.state(StateValue::Bool(false));
     let shown = |i: Option<usize>| match i {
@@ -478,6 +505,19 @@ fn build(cx: &mut BuildCx<'_>, select: &Select) -> Rc<SelectState> {
         on_change: select.on_change.clone(),
     });
     let _ = shared.set(Rc::clone(&state));
+    if select.cell.is_some() {
+        let (shown, wrapper) = (Rc::clone(&state), wrapper.id());
+        cx.structure(|s| {
+            s.store
+                .add_structure_hook(wrapper, [chosen_cell], move |s, _| {
+                    let row = viso_ui::State::<i32>::from_id(chosen_cell)
+                        .get(s)
+                        .and_then(|i| usize::try_from(i).ok())
+                        .filter(|&i| i < shown.options.len());
+                    shown.follow(s.store, row);
+                });
+        });
+    }
     state
 }
 
@@ -775,6 +815,22 @@ impl SelectState {
         if by_user && let (Some(row), Some(change)) = (row, &self.on_change) {
             (change.borrow_mut())(ev, row);
         }
+    }
+
+    /// Show option `row`, or none, as the chosen one, as a write to its cell
+    /// from elsewhere asks: `on_change` is not told.
+    fn follow(&self, store: &mut viso_ui::NodeStore, row: Option<usize>) {
+        let was = self.chosen.replace(row);
+        if was == row {
+            return;
+        }
+        for (r, on) in [(was, false), (row, true)] {
+            if let Some(mark) = r.and_then(|r| self.options[r].mark) {
+                store.set_hidden(mark, !on);
+            }
+        }
+        let shown = row.unwrap_or(self.options.len());
+        store.set_text(self.text, self.shown[shown].clone());
     }
 
     /// Choose option `row` and close the list.

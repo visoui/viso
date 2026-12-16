@@ -117,6 +117,8 @@ pub struct RadioGroup {
     /// [`RadioGroup::on_change`] is called; a group with no handler still updates
     /// its visible selection, just without notifying anyone.
     on_change: SharedChange,
+    /// The int cell of the chosen index it shows and writes, when bound.
+    cell: Option<StateId>,
 }
 
 /// Construct a [`RadioGroup`] from a sequence of option captions, with the first
@@ -133,6 +135,7 @@ where
         selected: 0,
         style: RadioStyle::default(),
         on_change: Rc::new(RefCell::new(None)),
+        cell: None,
     }
 }
 
@@ -149,6 +152,15 @@ impl RadioGroup {
     /// the last option selects nothing until an option is activated.
     pub fn selected(mut self, index: usize) -> Self {
         self.selected = index;
+        self
+    }
+
+    /// Show and write int cell `cell` (a `State<i32>` or its id), the chosen
+    /// option's index, in place of a cell of its own: a write to it from
+    /// elsewhere shows, without `on_change`; a user's choice writes it and
+    /// tells `on_change` once.
+    pub fn bind(mut self, cell: impl Into<StateId>) -> Self {
+        self.cell = Some(cell.into());
         self
     }
 
@@ -215,7 +227,18 @@ impl Component for RadioGroup {
     fn build(&self, cx: &mut BuildCx<'_>) {
         // One shared `selected` cell holding the chosen index; each option
         // projects it into its own checked state, which moves its mark.
-        let selected = cx.state(StateValue::Int(self.selected as i32));
+        let (selected, initial) = match self.cell {
+            Some(cell) => (
+                cell,
+                viso_ui::State::<i32>::from_id(cell)
+                    .get(cx)
+                    .and_then(|i| usize::try_from(i).ok()),
+            ),
+            None => (
+                cx.state(StateValue::Int(self.selected as i32)),
+                Some(self.selected),
+            ),
+        };
         let color = self.style.color;
         let captions: Vec<Mnemonic> = self.options.iter().map(|o| Mnemonic::of(o)).collect();
         let mut options = Vec::with_capacity(captions.len());
@@ -243,7 +266,7 @@ impl Component for RadioGroup {
                         option,
                         CheckMark {
                             shape: CheckShape::Radio,
-                            checked: index == self.selected,
+                            checked: Some(index) == initial,
                         },
                     );
                     cx.semantics(

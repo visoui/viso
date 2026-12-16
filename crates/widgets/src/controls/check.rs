@@ -39,6 +39,8 @@ pub(crate) struct Check<'a> {
     pub size: Sizing,
     pub color: Rgba,
     pub on_change: &'a SharedChange,
+    /// The bool cell it shows and writes in place of one of its own.
+    pub cell: Option<StateId>,
 }
 
 /// Fires the change callback with `checked`, if one is set.
@@ -59,7 +61,15 @@ fn flip(ev: &mut EventCx<'_>, cell: StateId, cb: &SharedChange) {
 impl Check<'_> {
     /// Builds the check's node.
     pub(crate) fn build(&self, cx: &mut BuildCx<'_>) {
-        let cell = cx.state(StateValue::Bool(self.checked));
+        let (cell, checked) = match self.cell {
+            Some(cell) => (
+                cell,
+                viso_ui::State::<bool>::from_id(cell)
+                    .get(cx)
+                    .unwrap_or(false),
+            ),
+            None => (cx.state(StateValue::Bool(self.checked)), self.checked),
+        };
         let node = cx.leaf(LeafStyle {
             size: self.size,
             style: BoxStyle::NONE,
@@ -70,7 +80,7 @@ impl Check<'_> {
             node,
             CheckMark {
                 shape: self.shape,
-                checked: self.checked,
+                checked,
             },
         );
         cx.semantics(
