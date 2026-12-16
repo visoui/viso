@@ -1198,6 +1198,14 @@ impl<'a> EventCx<'a> {
         self.states.epoch()
     }
 
+    /// The input event this handler runs for, while the driver dispatches
+    /// one: the view handlers of one event commit as one transaction.
+    #[doc(hidden)]
+    #[inline]
+    pub fn __event(&self) -> Option<u64> {
+        self.states.__event()
+    }
+
     /// The values of the window's `@shared` states, for the view runtime.
     #[doc(hidden)]
     pub fn __shared_states(&self) -> &crate::shared_state::SharedStates {

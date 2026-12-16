@@ -166,6 +166,10 @@ pub struct StateStore {
     pub(crate) derived: Vec<crate::reactive::Derivation>,
     /// How many cells have been freed, ever.
     freed: u64,
+    /// The input event being dispatched, while one is.
+    event: Option<u64>,
+    /// How many input events have been dispatched.
+    events: u64,
 }
 
 impl StateStore {
@@ -465,6 +469,27 @@ impl StateStore {
     #[inline]
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Opens the dispatch of one input event: the view handlers it runs
+    /// commit as one transaction, until [`__end_event`](Self::__end_event).
+    #[doc(hidden)]
+    pub fn __begin_event(&mut self) {
+        self.events += 1;
+        self.event = Some(self.events);
+    }
+
+    /// Closes the input event [`__begin_event`](Self::__begin_event) opened.
+    #[doc(hidden)]
+    pub fn __end_event(&mut self) {
+        self.event = None;
+    }
+
+    /// The input event being dispatched, while one is.
+    #[doc(hidden)]
+    #[inline]
+    pub fn __event(&self) -> Option<u64> {
+        self.event
     }
 
     /// Whether any write is waiting to be flushed this frame.

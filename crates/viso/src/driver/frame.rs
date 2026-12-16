@@ -226,646 +226,14 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
     }
 
     fn on_input(&mut self, sample: viso_runtime::InputSample, at: viso_runtime::Instant) {
-        // The sample arrives in physical pixels (the scheduler resolved the
-        // window scale), but layout and hit testing run in logical points, so
-        // pointer/scroll positions are divided by the scale factor before they
-        // reach the router — the same space as node bounds. Route it to the
-        // target window's tree along the hit node's ancestry; any state a handler
-        // writes lands in that window's pending set and is turned into targeted
-        // dirtying by the next frame's flush (the scheduler already flagged the
-        // frame input-dirty). A sample naming an unknown window (already closed)
-        // is dropped.
-        let _input = crate::profile::time(Span::Input);
-        #[cfg(any(feature = "hot-reload", feature = "headless"))]
-        if let Some(recorder) = &mut self.recorder {
-            recorder.input(&sample);
+        // The view handlers one input event runs commit as one transaction.
+        let window = sample.window();
+        if let Some(ws) = self.window_mut(window) {
+            ws.states.__begin_event();
         }
-        let target = sample.window();
-        let Some(ws) = self.window_mut(target) else {
-            return;
-        };
-        let Some(root) = ws.root else {
-            return;
-        };
-        ws.store.set_input_time(at);
-        let scale = ws.dpi.max(1.0);
-        #[cfg(any(feature = "hot-reload", feature = "headless"))]
-        let journaled = match ws.journal {
-            Some(_) => {
-                ws.route_chain.clear();
-                crate::inspect::input_name(&sample, scale)
-            }
-            None => None,
-        };
-        let cause = ws.store.set_dirty_cause(DirtyCause::Input);
-        // Samples that can edit the focused text control settle their edits
-        // once routed; a pointer sample settles only when a handler placed a
-        // caret, and scroll samples never record one.
-        let edits_text = matches!(
-            sample,
-            viso_runtime::InputSample::Key(_)
-                | viso_runtime::InputSample::Text(_)
-                | viso_runtime::InputSample::Paste(_)
-                | viso_runtime::InputSample::ImePreedit(_)
-                | viso_runtime::InputSample::EditMenu(_)
-        );
-        match sample {
-            viso_runtime::InputSample::Pointer(p) => {
-                if p.phase == viso_runtime::PointerPhase::Down {
-                    // A press while Alt is held makes it no menu-bar Alt.
-                    ws.alt_alone = false;
-                }
-                let ev = PointerEvent {
-                    x: p.x / scale,
-                    y: p.y / scale,
-                    phase: match p.phase {
-                        viso_runtime::PointerPhase::Down => PointerPhase::Down,
-                        viso_runtime::PointerPhase::Move => PointerPhase::Move,
-                        viso_runtime::PointerPhase::Up => PointerPhase::Up,
-                        // A cancelled contact must not activate anything: it
-                        // reaches the tree as a leave, which clears press and
-                        // hover without a click.
-                        viso_runtime::PointerPhase::Leave | viso_runtime::PointerPhase::Cancel => {
-                            PointerPhase::Leave
-                        }
-                    },
-                    buttons: PointerButtons(p.buttons),
-                    modifiers: Modifiers {
-                        shift: p.modifiers.shift,
-                        control: p.modifiers.control,
-                        alt: p.modifiers.alt,
-                        logo: p.modifiers.logo,
-                    },
-                };
-                // Every pointer routes on its own; a finger or pen is a direct
-                // contact (landing capture + pan arbitration). A cancelled
-                // contact arrives as a leave, which ends it and its capture.
-                let contact = viso_ui::PointerContact {
-                    id: viso_ui::PointerId(p.pointer.0),
-                    direct: p.kind != viso_runtime::PointerKind::Mouse,
-                };
-                environment::note_pointer(&mut ws.states, p.kind);
-                // A press outside a menu, a list or a popover dismisses it
-                // before it goes on to what it landed on.
-                if ev.phase == PointerPhase::Down {
-                    for layer in ws.store.dismissed_by_press(ev.x, ev.y) {
-                        KeyRouter::route_dismiss(
-                            &mut ws.store,
-                            &mut ws.states,
-                            &ws.bindings,
-                            &mut ws.text_edits,
-                            layer,
-                        );
-                    }
-                }
-                PointerRouter::route_contact(
-                    &mut ws.store,
-                    &mut ws.states,
-                    &ws.bindings,
-                    root,
-                    contact,
-                    ev,
-                    &mut ws.route_chain,
-                );
-                let what = match ev.phase {
-                    PointerPhase::Down if ev.buttons.contains(PointerButtons::PRIMARY) => {
-                        Some(LinkPointer::Down)
-                    }
-                    PointerPhase::Down => None,
-                    PointerPhase::Up => Some(LinkPointer::Up),
-                    PointerPhase::Leave => Some(LinkPointer::Left),
-                    _ => Some(LinkPointer::Moved),
-                };
-                if let Some(what) = what
-                    && let Some((host, target)) =
-                        ws.store.link_pointer(root, contact.id, what, ev.x, ev.y)
-                {
-                    KeyRouter::route_link(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &ws.bindings,
-                        &mut ws.text_edits,
-                        host,
-                        &target,
-                    );
-                }
-            }
-            viso_runtime::InputSample::Key(k) => {
-                // Lower the runtime-tier key sample onto the UI-tier event, then
-                // route by focus (not hit test). Tab is a framework-level
-                // focus-traversal command: on a Tab press we advance the focus
-                // ring instead of routing the key to a handler (Shift-Tab goes
-                // backward). Every other key routes to the focused node's
-                // ancestry so a control can react to it.
-                let modifiers = lower_modifiers(k.modifiers);
-                environment::note_key(&mut ws.states);
-                // Escape ends a pointer lock, as a browser's does, then goes
-                // on to the focused node like any key.
-                if k.pressed
-                    && k.key == viso_runtime::Key::Escape
-                    && ws.store.pointer_lock().is_some()
-                {
-                    KeyRouter::route_pointer_lock_end(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &ws.bindings,
-                        &mut ws.text_edits,
-                    );
-                }
-                // Off Apple systems Alt shows the access keys' cues while it is
-                // held, and let go alone asks for the menu bar.
-                let access = alt_access() && ws.store.has_access_keys();
-                let alt = matches!(
-                    k.key,
-                    viso_runtime::Key::AltLeft | viso_runtime::Key::AltRight
-                );
-                if access && alt {
-                    let cues = k.pressed;
-                    if k.pressed && !k.repeat {
-                        ws.alt_alone = !(modifiers.control || modifiers.logo || modifiers.shift);
-                    }
-                    KeyRouter::route_cues(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &ws.bindings,
-                        &mut ws.text_edits,
-                        cues,
-                    );
-                    if !k.pressed && std::mem::take(&mut ws.alt_alone) {
-                        KeyRouter::route_menu_bar(
-                            &mut ws.store,
-                            &mut ws.states,
-                            &ws.bindings,
-                            &mut ws.text_edits,
-                        );
-                    }
-                } else if k.pressed {
-                    ws.alt_alone = false;
-                }
-                // Alt and a letter or digit, and F10, reach the access keys
-                // and the menu bar when the focused node's handlers leave them.
-                let access_key = access
-                    .then(|| access_key_of(k.shortcut_key(), modifiers))
-                    .flatten()
-                    .filter(|_| k.pressed && !k.repeat);
-                let menu_key = ws.drawn_menu.key(&mut ws.states, k.key, k.pressed);
-                if menu_key == edit_menu::MenuKey::Close {
-                    ws.close_drawn_menu();
-                }
-                if menu_key != edit_menu::MenuKey::Ignored {
-                    // The drawn context menu takes the keys it answers.
-                } else if matches!(
-                    k.key,
-                    viso_runtime::Key::Tab | viso_runtime::Key::Escape | viso_runtime::Key::Back
-                ) && k.pressed
-                {
-                    // A handler may take Tab, Escape or the system back
-                    // action first; else Tab moves the focus, Escape
-                    // dismisses the innermost transient layer (a tooltip, a
-                    // list the focus is not in), and back does so too or,
-                    // with none, turns the deepest navigation stack back.
-                    // An Escape nothing dismisses reaches a running game
-                    // that takes the keys.
-                    let ev = KeyEvent {
-                        key: k.key,
-                        logical: k.logical,
-                        pressed: k.pressed,
-                        repeat: k.repeat,
-                        modifiers,
-                    };
-                    let taken = KeyRouter::route_key_taken(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &ws.bindings,
-                        &mut ws.text_edits,
-                        root,
-                        ev,
-                        &mut ws.route_chain,
-                    );
-                    if taken || ws.store.carry_key(&ev) {
-                        // The handler, or a gesture the keys carry on, did
-                        // what the key does.
-                    } else if matches!(k.key, viso_runtime::Key::Tab) {
-                        focus_next(&mut ws.store, root, !modifiers.shift);
-                    } else if let Some(layer) = ws.store.dismissed_by_escape() {
-                        KeyRouter::route_dismiss(
-                            &mut ws.store,
-                            &mut ws.states,
-                            &ws.bindings,
-                            &mut ws.text_edits,
-                            layer,
-                        );
-                    } else if matches!(k.key, viso_runtime::Key::Escape)
-                        && !k.repeat
-                        && ws.store.keys_reach_clients()
-                        && ws.store.frame_clients_key(k.key, k.pressed)
-                    {
-                        // The game took it.
-                    } else if matches!(k.key, viso_runtime::Key::Back)
-                        && !k.repeat
-                        && let Some(stack) = ws.store.back_target()
-                    {
-                        KeyRouter::route_back(
-                            &mut ws.store,
-                            &mut ws.states,
-                            &ws.bindings,
-                            &mut ws.text_edits,
-                            root,
-                            stack,
-                            ev,
-                            &mut ws.route_chain,
-                        );
-                    }
-                } else if let Some((host, target)) = ws.store.link_key(
-                    matches!(k.key, viso_runtime::Key::Enter) && !k.repeat,
-                    k.pressed,
-                ) {
-                    KeyRouter::route_link(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &ws.bindings,
-                        &mut ws.text_edits,
-                        host,
-                        &target,
-                    );
-                } else if let Some(key) = access_key
-                    && ws.route_access_key(root, key, k.key, k.logical, modifiers)
-                {
-                    // The focused node's handlers, an access key or the menu
-                    // bar took it.
-                } else if ws.store.keys_reach_clients()
-                    && (ws.store.focused().is_none()
-                        || (k.repeat && ws.store.frame_clients_take(k.key))
-                        || (!k.repeat && ws.store.frame_clients_key(k.key, k.pressed)))
-                {
-                    // No UI node takes keys, or a focused game viewport
-                    // does: a running game takes them. An auto-repeat is not
-                    // a new press for it, and goes where the key's press
-                    // went; a key the game has no use for reaches the
-                    // viewport's ancestry. With nothing focused, a key no
-                    // game takes reaches the shortcuts, then scrolls the
-                    // window's viewport.
-                    if ws.store.focused().is_none() {
-                        let took = if k.repeat {
-                            ws.store.frame_clients_take(k.key)
-                        } else {
-                            ws.store.frame_clients_key(k.key, k.pressed)
-                        };
-                        if !took {
-                            let ev = KeyEvent {
-                                key: k.key,
-                                logical: k.logical,
-                                pressed: k.pressed,
-                                repeat: k.repeat,
-                                modifiers,
-                            };
-                            let taken = KeyRouter::route_key_taken(
-                                &mut ws.store,
-                                &mut ws.states,
-                                &ws.bindings,
-                                &mut ws.text_edits,
-                                root,
-                                ev,
-                                &mut ws.route_chain,
-                            );
-                            if !taken {
-                                ws.store
-                                    .scroll_by_key(root, &ev, viso_ui::primary_is_logo());
-                            }
-                        }
-                    }
-                } else {
-                    let ev = KeyEvent {
-                        key: k.key,
-                        logical: k.logical,
-                        pressed: k.pressed,
-                        repeat: k.repeat,
-                        modifiers,
-                    };
-                    let taken = KeyRouter::route_key_taken(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &ws.bindings,
-                        &mut ws.text_edits,
-                        root,
-                        ev,
-                        &mut ws.route_chain,
-                    );
-                    // A key nothing took scrolls the viewport the keyboard
-                    // is in, unless the focus edits text.
-                    let edits = ws.store.focused().is_some_and(|id| {
-                        ws.text_edits
-                            .get(id)
-                            .is_some_and(|buffer| !buffer.look.read_only)
-                    });
-                    if !taken && !edits {
-                        ws.store
-                            .scroll_by_key(root, &ev, viso_ui::primary_is_logo());
-                    }
-                }
-            }
-            viso_runtime::InputSample::Text(t) => {
-                // A committed (post-IME) segment routes to the focused node as an
-                // IME commit — the text a control appends to its buffer.
-                KeyRouter::route_ime(
-                    &mut ws.store,
-                    &mut ws.states,
-                    &ws.bindings,
-                    &mut ws.text_edits,
-                    root,
-                    ImeEvent::Commit { text: t.text },
-                    &mut ws.route_chain,
-                );
-            }
-            viso_runtime::InputSample::PasteRequest(r) => {
-                // A paste gesture: the focus says what it takes, read by the
-                // backend once this returns.
-                r.reply.set(ws.paste_route(root).1);
-            }
-            viso_runtime::InputSample::Paste(p) => {
-                // An answer goes where its request said; a gesture's to the
-                // paste target the focus is in, if any.
-                let to = match p.token {
-                    Some(token) => ws
-                        .pastes
-                        .iter()
-                        .position(|(t, _)| *t == token)
-                        .map(|at| ws.pastes.remove(at).1),
-                    None => Some(match ws.paste_route(root).0 {
-                        Some(node) => PasteTo::Node(node),
-                        None => PasteTo::Field,
-                    }),
-                };
-                match to {
-                    // An answer to no request still pending.
-                    None => {}
-                    Some(PasteTo::Read(read)) => read.answer(p.data.text),
-                    Some(PasteTo::Node(node)) => {
-                        KeyRouter::route_paste(
-                            &mut ws.store,
-                            &mut ws.states,
-                            &ws.bindings,
-                            &mut ws.text_edits,
-                            node,
-                            &p.data,
-                        );
-                    }
-                    // Pasted text routes to the focused control, which
-                    // replaces its selection with it as one edit. A
-                    // single-line buffer folds any line breaks in it.
-                    Some(PasteTo::Field) => {
-                        if let Some(text) = p.data.text {
-                            KeyRouter::route_ime(
-                                &mut ws.store,
-                                &mut ws.states,
-                                &ws.bindings,
-                                &mut ws.text_edits,
-                                root,
-                                ImeEvent::Paste { text },
-                                &mut ws.route_chain,
-                            );
-                        }
-                    }
-                }
-            }
-            viso_runtime::InputSample::Copy(c) => {
-                // The platform asks for the selection while its copy/cut handler
-                // is still on the stack. Apply any edits queued this event batch
-                // first so the reply reflects what the user sees, then answer
-                // from the focused text control's buffer. An empty selection,
-                // or a secure field's, leaves the reply unset and the
-                // clipboard untouched.
-                let geometry = ws.text.as_ref().map(|t| t as &dyn text_edit::EditGeometry);
-                text_edit::reconcile(&mut ws.store, &mut ws.text_edits, geometry);
-                let Some(node) = ws.focused_text_node() else {
-                    // Another focused control copies as its shortcut asks:
-                    // what it hands the clipboard answers the platform.
-                    let apple = viso_ui::primary_is_logo();
-                    let key = if c.cut {
-                        viso_runtime::Key::X
-                    } else {
-                        viso_runtime::Key::C
-                    };
-                    let ev = KeyEvent {
-                        key,
-                        logical: key.us_char(),
-                        pressed: true,
-                        repeat: false,
-                        modifiers: Modifiers {
-                            logo: apple,
-                            control: !apple,
-                            ..Modifiers::default()
-                        },
-                    };
-                    if ws.store.focused().is_some() {
-                        KeyRouter::route_key_taken(
-                            &mut ws.store,
-                            &mut ws.states,
-                            &ws.bindings,
-                            &mut ws.text_edits,
-                            root,
-                            ev,
-                            &mut ws.route_chain,
-                        );
-                    }
-                    if let Some(data) = ws.store.take_copied() {
-                        c.reply.set(data);
-                    }
-                    return;
-                };
-                let Some(buffer) = ws.text_edits.get_mut(node) else {
-                    return;
-                };
-                let (start, end) = buffer.sel.logical_range();
-                if start == end || buffer.look.secure || (c.cut && buffer.look.read_only) {
-                    return;
-                }
-                c.reply
-                    .set(viso_ui::ClipboardData::text(&buffer.text[start.0..end.0]));
-                if c.cut {
-                    buffer.queue(text_edit::EditIntent::Cut);
-                    ws.settle_text_edits();
-                }
-            }
-            viso_runtime::InputSample::Drop(d) => {
-                // A drag from outside comes over the target under it; the
-                // reply tells the OS what a drop there would do.
-                let phase = match d.phase {
-                    viso_runtime::DropPhase::Over => viso_ui::ArrivalPhase::Over,
-                    viso_runtime::DropPhase::Leave => viso_ui::ArrivalPhase::Leave,
-                    viso_runtime::DropPhase::Drop => viso_ui::ArrivalPhase::Drop,
-                };
-                let at = viso_ui::Vec2::new(d.x / scale, d.y / scale);
-                let operation = ws
-                    .store
-                    .drag_from_outside(root, phase, at, outside_data(&d.offer));
-                d.reply.set(operation.map(|op| match op {
-                    viso_ui::DropOperation::Move => viso_runtime::DropAction::Move,
-                    viso_ui::DropOperation::Copy => viso_runtime::DropAction::Copy,
-                    viso_ui::DropOperation::Link => viso_runtime::DropAction::Link,
-                }));
-            }
-            viso_runtime::InputSample::Motion { dx, dy, .. } => {
-                KeyRouter::route_motion(
-                    &mut ws.store,
-                    &mut ws.states,
-                    &ws.bindings,
-                    &mut ws.text_edits,
-                    viso_ui::Vec2::new(dx / scale, dy / scale),
-                );
-            }
-            viso_runtime::InputSample::DragEnded { action, .. } => {
-                // The drag the OS took ended: its source hears how.
-                ws.store.drag_out_ended(action.map(|a| match a {
-                    viso_runtime::DropAction::Move => viso_ui::DropOperation::Move,
-                    viso_runtime::DropAction::Copy => viso_ui::DropOperation::Copy,
-                    viso_runtime::DropAction::Link => viso_ui::DropOperation::Link,
-                }));
-            }
-            viso_runtime::InputSample::EditMenu(e) => {
-                // The menu's Select All selects the focused field's text and
-                // keeps the menu; a menu that closed on its own is no longer
-                // shown, so a later one is pushed afresh.
-                // Only the touch menu's Select All keeps the handles; a
-                // context menu's is a plain one.
-                let edit = match e.action {
-                    viso_platform::EditMenuAction::SelectAll if ws.edit_menu.is_some() => {
-                        text_edit::EditIntent::Touch(text_edit::TouchEdit::SelectAll)
-                    }
-                    viso_platform::EditMenuAction::SelectAll => text_edit::EditIntent::SelectAll,
-                    viso_platform::EditMenuAction::Closed => {
-                        ws.edit_menu = None;
-                        ws.context_menu = None;
-                        text_edit::EditIntent::Touch(text_edit::TouchEdit::MenuClosed)
-                    }
-                };
-                if let Some(node) = ws.focused_text_node() {
-                    ws.store.queue_edit(node, edit);
-                }
-            }
-            viso_runtime::InputSample::ImePreedit(p) => {
-                // An in-progress composition routes as a preedit; a control shows
-                // it inline and replaces it on each update until the commit.
-                KeyRouter::route_ime(
-                    &mut ws.store,
-                    &mut ws.states,
-                    &ws.bindings,
-                    &mut ws.text_edits,
-                    root,
-                    ImeEvent::Preedit {
-                        text: p.text,
-                        caret: p.caret,
-                        clauses: p.clauses,
-                    },
-                    &mut ws.route_chain,
-                );
-            }
-            viso_runtime::InputSample::ImeEdit(e) => {
-                // An input method's edit of the text around the caret routes
-                // as the preedit does.
-                KeyRouter::route_ime(
-                    &mut ws.store,
-                    &mut ws.states,
-                    &ws.bindings,
-                    &mut ws.text_edits,
-                    root,
-                    ImeEvent::Edit(e.edit),
-                    &mut ws.route_chain,
-                );
-            }
-            viso_runtime::InputSample::Autofill(a) => ws.fill(a.fills),
-            viso_runtime::InputSample::Scroll(s) => {
-                if ws.drawn_menu.shown() == Some(edit_menu::MenuLook::List) {
-                    ws.close_drawn_menu();
-                }
-                // A wheel/trackpad sample routes to the innermost scroll viewport
-                // under the pointer. The runtime reports the delta as content
-                // motion (positive = content moves down/right, revealing later
-                // content), which is exactly the direction the viewport's offset
-                // grows, so it maps straight onto the offset delta. Both the hit
-                // position and the delta are divided by the scale factor into
-                // logical points — the offset lives in the same logical space as
-                // layout. The router clamps per axis and marks only
-                // TRANSFORM — a scroll never relayouts or repaints — so no
-                // state flush is involved.
-                let ev = ScrollEvent {
-                    x: s.x / scale,
-                    y: s.y / scale,
-                    delta_x: s.delta_x / scale,
-                    delta_y: s.delta_y / scale,
-                    modifiers: lower_modifiers(s.modifiers),
-                    phase: s.phase,
-                };
-                // A wheel turned with Control held zooms what takes pinches
-                // under it, as a browser reports a trackpad's pinch.
-                let zoomed = ev.modifiers.control
-                    && viso_ui::route_wheel_zoom(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &ws.bindings,
-                        root,
-                        (ev.x, ev.y, ev.delta_y),
-                        &mut ws.route_chain,
-                    )
-                    .is_some();
-                // A node that takes the wheel hears it before the viewports.
-                let taken = !zoomed
-                    && viso_ui::route_wheel(
-                        &mut ws.store,
-                        &mut ws.states,
-                        &ws.bindings,
-                        root,
-                        ev,
-                        &mut ws.route_chain,
-                    );
-                if !zoomed && !taken {
-                    ScrollRouter::route(&mut ws.store, root, ev);
-                    // A focused slider under the wheel steps.
-                    if ws.store.wakes_due() {
-                        KeyRouter::route_wakes(
-                            &mut ws.store,
-                            &mut ws.states,
-                            &ws.bindings,
-                            &mut ws.text_edits,
-                        );
-                    }
-                }
-            }
-            viso_runtime::InputSample::Gesture(g) => {
-                let ev = viso_ui::TrackpadPinch {
-                    x: g.x / scale,
-                    y: g.y / scale,
-                    scale: g.scale,
-                    rotation: g.rotation,
-                    dx: g.dx / scale,
-                    dy: g.dy / scale,
-                    phase: match g.phase {
-                        viso_runtime::GesturePhase::Began => viso_ui::PinchPhase::Start,
-                        viso_runtime::GesturePhase::Changed => viso_ui::PinchPhase::Move,
-                        viso_runtime::GesturePhase::Ended => viso_ui::PinchPhase::End,
-                    },
-                };
-                viso_ui::route_trackpad_pinch(
-                    &mut ws.store,
-                    &mut ws.states,
-                    &ws.bindings,
-                    root,
-                    ev,
-                    &mut ws.route_chain,
-                );
-            }
-        }
-        if edits_text || ws.store.has_edit_requests() {
-            ws.settle_text_edits();
-        }
-        ws.tell_focus();
-        ws.store.set_dirty_cause(cause);
-        #[cfg(any(feature = "hot-reload", feature = "headless"))]
-        if let Some(journal) = &mut ws.journal {
-            if let Some((input, at)) = journaled {
-                journal.input(input, at, &ws.route_chain);
-            }
-            journal.settle(&mut ws.store, &ws.states);
+        self.route_input(sample, at);
+        if let Some(ws) = self.window_mut(window) {
+            ws.states.__end_event();
         }
     }
 
@@ -2473,6 +1841,653 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             .chain(self.places.deadline())
             .chain(self.sleeps.wake_at())
             .min()
+    }
+}
+
+impl<A: Application> AppDriver<A> {
+    /// Routes input `sample`, arriving at `at`, to its window's tree.
+    fn route_input(&mut self, sample: viso_runtime::InputSample, at: viso_runtime::Instant) {
+        // The sample arrives in physical pixels (the scheduler resolved the
+        // window scale), but layout and hit testing run in logical points, so
+        // pointer/scroll positions are divided by the scale factor before they
+        // reach the router — the same space as node bounds. Route it to the
+        // target window's tree along the hit node's ancestry; any state a handler
+        // writes lands in that window's pending set and is turned into targeted
+        // dirtying by the next frame's flush (the scheduler already flagged the
+        // frame input-dirty). A sample naming an unknown window (already closed)
+        // is dropped.
+        let _input = crate::profile::time(Span::Input);
+        #[cfg(any(feature = "hot-reload", feature = "headless"))]
+        if let Some(recorder) = &mut self.recorder {
+            recorder.input(&sample);
+        }
+        let target = sample.window();
+        let Some(ws) = self.window_mut(target) else {
+            return;
+        };
+        let Some(root) = ws.root else {
+            return;
+        };
+        ws.store.set_input_time(at);
+        let scale = ws.dpi.max(1.0);
+        #[cfg(any(feature = "hot-reload", feature = "headless"))]
+        let journaled = match ws.journal {
+            Some(_) => {
+                ws.route_chain.clear();
+                crate::inspect::input_name(&sample, scale)
+            }
+            None => None,
+        };
+        let cause = ws.store.set_dirty_cause(DirtyCause::Input);
+        // Samples that can edit the focused text control settle their edits
+        // once routed; a pointer sample settles only when a handler placed a
+        // caret, and scroll samples never record one.
+        let edits_text = matches!(
+            sample,
+            viso_runtime::InputSample::Key(_)
+                | viso_runtime::InputSample::Text(_)
+                | viso_runtime::InputSample::Paste(_)
+                | viso_runtime::InputSample::ImePreedit(_)
+                | viso_runtime::InputSample::EditMenu(_)
+        );
+        match sample {
+            viso_runtime::InputSample::Pointer(p) => {
+                if p.phase == viso_runtime::PointerPhase::Down {
+                    // A press while Alt is held makes it no menu-bar Alt.
+                    ws.alt_alone = false;
+                }
+                let ev = PointerEvent {
+                    x: p.x / scale,
+                    y: p.y / scale,
+                    phase: match p.phase {
+                        viso_runtime::PointerPhase::Down => PointerPhase::Down,
+                        viso_runtime::PointerPhase::Move => PointerPhase::Move,
+                        viso_runtime::PointerPhase::Up => PointerPhase::Up,
+                        // A cancelled contact must not activate anything: it
+                        // reaches the tree as a leave, which clears press and
+                        // hover without a click.
+                        viso_runtime::PointerPhase::Leave | viso_runtime::PointerPhase::Cancel => {
+                            PointerPhase::Leave
+                        }
+                    },
+                    buttons: PointerButtons(p.buttons),
+                    modifiers: Modifiers {
+                        shift: p.modifiers.shift,
+                        control: p.modifiers.control,
+                        alt: p.modifiers.alt,
+                        logo: p.modifiers.logo,
+                    },
+                };
+                // Every pointer routes on its own; a finger or pen is a direct
+                // contact (landing capture + pan arbitration). A cancelled
+                // contact arrives as a leave, which ends it and its capture.
+                let contact = viso_ui::PointerContact {
+                    id: viso_ui::PointerId(p.pointer.0),
+                    direct: p.kind != viso_runtime::PointerKind::Mouse,
+                };
+                environment::note_pointer(&mut ws.states, p.kind);
+                // A press outside a menu, a list or a popover dismisses it
+                // before it goes on to what it landed on.
+                if ev.phase == PointerPhase::Down {
+                    for layer in ws.store.dismissed_by_press(ev.x, ev.y) {
+                        KeyRouter::route_dismiss(
+                            &mut ws.store,
+                            &mut ws.states,
+                            &ws.bindings,
+                            &mut ws.text_edits,
+                            layer,
+                        );
+                    }
+                }
+                PointerRouter::route_contact(
+                    &mut ws.store,
+                    &mut ws.states,
+                    &ws.bindings,
+                    root,
+                    contact,
+                    ev,
+                    &mut ws.route_chain,
+                );
+                let what = match ev.phase {
+                    PointerPhase::Down if ev.buttons.contains(PointerButtons::PRIMARY) => {
+                        Some(LinkPointer::Down)
+                    }
+                    PointerPhase::Down => None,
+                    PointerPhase::Up => Some(LinkPointer::Up),
+                    PointerPhase::Leave => Some(LinkPointer::Left),
+                    _ => Some(LinkPointer::Moved),
+                };
+                if let Some(what) = what
+                    && let Some((host, target)) =
+                        ws.store.link_pointer(root, contact.id, what, ev.x, ev.y)
+                {
+                    KeyRouter::route_link(
+                        &mut ws.store,
+                        &mut ws.states,
+                        &ws.bindings,
+                        &mut ws.text_edits,
+                        host,
+                        &target,
+                    );
+                }
+            }
+            viso_runtime::InputSample::Key(k) => {
+                // Lower the runtime-tier key sample onto the UI-tier event, then
+                // route by focus (not hit test). Tab is a framework-level
+                // focus-traversal command: on a Tab press we advance the focus
+                // ring instead of routing the key to a handler (Shift-Tab goes
+                // backward). Every other key routes to the focused node's
+                // ancestry so a control can react to it.
+                let modifiers = lower_modifiers(k.modifiers);
+                environment::note_key(&mut ws.states);
+                // Escape ends a pointer lock, as a browser's does, then goes
+                // on to the focused node like any key.
+                if k.pressed
+                    && k.key == viso_runtime::Key::Escape
+                    && ws.store.pointer_lock().is_some()
+                {
+                    KeyRouter::route_pointer_lock_end(
+                        &mut ws.store,
+                        &mut ws.states,
+                        &ws.bindings,
+                        &mut ws.text_edits,
+                    );
+                }
+                // Off Apple systems Alt shows the access keys' cues while it is
+                // held, and let go alone asks for the menu bar.
+                let access = alt_access() && ws.store.has_access_keys();
+                let alt = matches!(
+                    k.key,
+                    viso_runtime::Key::AltLeft | viso_runtime::Key::AltRight
+                );
+                if access && alt {
+                    let cues = k.pressed;
+                    if k.pressed && !k.repeat {
+                        ws.alt_alone = !(modifiers.control || modifiers.logo || modifiers.shift);
+                    }
+                    KeyRouter::route_cues(
+                        &mut ws.store,
+                        &mut ws.states,
+                        &ws.bindings,
+                        &mut ws.text_edits,
+                        cues,
+                    );
+                    if !k.pressed && std::mem::take(&mut ws.alt_alone) {
+                        KeyRouter::route_menu_bar(
+                            &mut ws.store,
+                            &mut ws.states,
+                            &ws.bindings,
+                            &mut ws.text_edits,
+                        );
+                    }
+                } else if k.pressed {
+                    ws.alt_alone = false;
+                }
+                // Alt and a letter or digit, and F10, reach the access keys
+                // and the menu bar when the focused node's handlers leave them.
+                let access_key = access
+                    .then(|| access_key_of(k.shortcut_key(), modifiers))
+                    .flatten()
+                    .filter(|_| k.pressed && !k.repeat);
+                let menu_key = ws.drawn_menu.key(&mut ws.states, k.key, k.pressed);
+                if menu_key == edit_menu::MenuKey::Close {
+                    ws.close_drawn_menu();
+                }
+                if menu_key != edit_menu::MenuKey::Ignored {
+                    // The drawn context menu takes the keys it answers.
+                } else if matches!(
+                    k.key,
+                    viso_runtime::Key::Tab | viso_runtime::Key::Escape | viso_runtime::Key::Back
+                ) && k.pressed
+                {
+                    // A handler may take Tab, Escape or the system back
+                    // action first; else Tab moves the focus, Escape
+                    // dismisses the innermost transient layer (a tooltip, a
+                    // list the focus is not in), and back does so too or,
+                    // with none, turns the deepest navigation stack back.
+                    // An Escape nothing dismisses reaches a running game
+                    // that takes the keys.
+                    let ev = KeyEvent {
+                        key: k.key,
+                        logical: k.logical,
+                        pressed: k.pressed,
+                        repeat: k.repeat,
+                        modifiers,
+                    };
+                    let taken = KeyRouter::route_key_taken(
+                        &mut ws.store,
+                        &mut ws.states,
+                        &ws.bindings,
+                        &mut ws.text_edits,
+                        root,
+                        ev,
+                        &mut ws.route_chain,
+                    );
+                    if taken || ws.store.carry_key(&ev) {
+                        // The handler, or a gesture the keys carry on, did
+                        // what the key does.
+                    } else if matches!(k.key, viso_runtime::Key::Tab) {
+                        focus_next(&mut ws.store, root, !modifiers.shift);
+                    } else if let Some(layer) = ws.store.dismissed_by_escape() {
+                        KeyRouter::route_dismiss(
+                            &mut ws.store,
+                            &mut ws.states,
+                            &ws.bindings,
+                            &mut ws.text_edits,
+                            layer,
+                        );
+                    } else if matches!(k.key, viso_runtime::Key::Escape)
+                        && !k.repeat
+                        && ws.store.keys_reach_clients()
+                        && ws.store.frame_clients_key(k.key, k.pressed)
+                    {
+                        // The game took it.
+                    } else if matches!(k.key, viso_runtime::Key::Back)
+                        && !k.repeat
+                        && let Some(stack) = ws.store.back_target()
+                    {
+                        KeyRouter::route_back(
+                            &mut ws.store,
+                            &mut ws.states,
+                            &ws.bindings,
+                            &mut ws.text_edits,
+                            root,
+                            stack,
+                            ev,
+                            &mut ws.route_chain,
+                        );
+                    }
+                } else if let Some((host, target)) = ws.store.link_key(
+                    matches!(k.key, viso_runtime::Key::Enter) && !k.repeat,
+                    k.pressed,
+                ) {
+                    KeyRouter::route_link(
+                        &mut ws.store,
+                        &mut ws.states,
+                        &ws.bindings,
+                        &mut ws.text_edits,
+                        host,
+                        &target,
+                    );
+                } else if let Some(key) = access_key
+                    && ws.route_access_key(root, key, k.key, k.logical, modifiers)
+                {
+                    // The focused node's handlers, an access key or the menu
+                    // bar took it.
+                } else if ws.store.keys_reach_clients()
+                    && (ws.store.focused().is_none()
+                        || (k.repeat && ws.store.frame_clients_take(k.key))
+                        || (!k.repeat && ws.store.frame_clients_key(k.key, k.pressed)))
+                {
+                    // No UI node takes keys, or a focused game viewport
+                    // does: a running game takes them. An auto-repeat is not
+                    // a new press for it, and goes where the key's press
+                    // went; a key the game has no use for reaches the
+                    // viewport's ancestry. With nothing focused, a key no
+                    // game takes reaches the shortcuts, then scrolls the
+                    // window's viewport.
+                    if ws.store.focused().is_none() {
+                        let took = if k.repeat {
+                            ws.store.frame_clients_take(k.key)
+                        } else {
+                            ws.store.frame_clients_key(k.key, k.pressed)
+                        };
+                        if !took {
+                            let ev = KeyEvent {
+                                key: k.key,
+                                logical: k.logical,
+                                pressed: k.pressed,
+                                repeat: k.repeat,
+                                modifiers,
+                            };
+                            let taken = KeyRouter::route_key_taken(
+                                &mut ws.store,
+                                &mut ws.states,
+                                &ws.bindings,
+                                &mut ws.text_edits,
+                                root,
+                                ev,
+                                &mut ws.route_chain,
+                            );
+                            if !taken {
+                                ws.store
+                                    .scroll_by_key(root, &ev, viso_ui::primary_is_logo());
+                            }
+                        }
+                    }
+                } else {
+                    let ev = KeyEvent {
+                        key: k.key,
+                        logical: k.logical,
+                        pressed: k.pressed,
+                        repeat: k.repeat,
+                        modifiers,
+                    };
+                    let taken = KeyRouter::route_key_taken(
+                        &mut ws.store,
+                        &mut ws.states,
+                        &ws.bindings,
+                        &mut ws.text_edits,
+                        root,
+                        ev,
+                        &mut ws.route_chain,
+                    );
+                    // A key nothing took scrolls the viewport the keyboard
+                    // is in, unless the focus edits text.
+                    let edits = ws.store.focused().is_some_and(|id| {
+                        ws.text_edits
+                            .get(id)
+                            .is_some_and(|buffer| !buffer.look.read_only)
+                    });
+                    if !taken && !edits {
+                        ws.store
+                            .scroll_by_key(root, &ev, viso_ui::primary_is_logo());
+                    }
+                }
+            }
+            viso_runtime::InputSample::Text(t) => {
+                // A committed (post-IME) segment routes to the focused node as an
+                // IME commit — the text a control appends to its buffer.
+                KeyRouter::route_ime(
+                    &mut ws.store,
+                    &mut ws.states,
+                    &ws.bindings,
+                    &mut ws.text_edits,
+                    root,
+                    ImeEvent::Commit { text: t.text },
+                    &mut ws.route_chain,
+                );
+            }
+            viso_runtime::InputSample::PasteRequest(r) => {
+                // A paste gesture: the focus says what it takes, read by the
+                // backend once this returns.
+                r.reply.set(ws.paste_route(root).1);
+            }
+            viso_runtime::InputSample::Paste(p) => {
+                // An answer goes where its request said; a gesture's to the
+                // paste target the focus is in, if any.
+                let to = match p.token {
+                    Some(token) => ws
+                        .pastes
+                        .iter()
+                        .position(|(t, _)| *t == token)
+                        .map(|at| ws.pastes.remove(at).1),
+                    None => Some(match ws.paste_route(root).0 {
+                        Some(node) => PasteTo::Node(node),
+                        None => PasteTo::Field,
+                    }),
+                };
+                match to {
+                    // An answer to no request still pending.
+                    None => {}
+                    Some(PasteTo::Read(read)) => read.answer(p.data.text),
+                    Some(PasteTo::Node(node)) => {
+                        KeyRouter::route_paste(
+                            &mut ws.store,
+                            &mut ws.states,
+                            &ws.bindings,
+                            &mut ws.text_edits,
+                            node,
+                            &p.data,
+                        );
+                    }
+                    // Pasted text routes to the focused control, which
+                    // replaces its selection with it as one edit. A
+                    // single-line buffer folds any line breaks in it.
+                    Some(PasteTo::Field) => {
+                        if let Some(text) = p.data.text {
+                            KeyRouter::route_ime(
+                                &mut ws.store,
+                                &mut ws.states,
+                                &ws.bindings,
+                                &mut ws.text_edits,
+                                root,
+                                ImeEvent::Paste { text },
+                                &mut ws.route_chain,
+                            );
+                        }
+                    }
+                }
+            }
+            viso_runtime::InputSample::Copy(c) => {
+                // The platform asks for the selection while its copy/cut handler
+                // is still on the stack. Apply any edits queued this event batch
+                // first so the reply reflects what the user sees, then answer
+                // from the focused text control's buffer. An empty selection,
+                // or a secure field's, leaves the reply unset and the
+                // clipboard untouched.
+                let geometry = ws.text.as_ref().map(|t| t as &dyn text_edit::EditGeometry);
+                text_edit::reconcile(&mut ws.store, &mut ws.text_edits, geometry);
+                let Some(node) = ws.focused_text_node() else {
+                    // Another focused control copies as its shortcut asks:
+                    // what it hands the clipboard answers the platform.
+                    let apple = viso_ui::primary_is_logo();
+                    let key = if c.cut {
+                        viso_runtime::Key::X
+                    } else {
+                        viso_runtime::Key::C
+                    };
+                    let ev = KeyEvent {
+                        key,
+                        logical: key.us_char(),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers {
+                            logo: apple,
+                            control: !apple,
+                            ..Modifiers::default()
+                        },
+                    };
+                    if ws.store.focused().is_some() {
+                        KeyRouter::route_key_taken(
+                            &mut ws.store,
+                            &mut ws.states,
+                            &ws.bindings,
+                            &mut ws.text_edits,
+                            root,
+                            ev,
+                            &mut ws.route_chain,
+                        );
+                    }
+                    if let Some(data) = ws.store.take_copied() {
+                        c.reply.set(data);
+                    }
+                    return;
+                };
+                let Some(buffer) = ws.text_edits.get_mut(node) else {
+                    return;
+                };
+                let (start, end) = buffer.sel.logical_range();
+                if start == end || buffer.look.secure || (c.cut && buffer.look.read_only) {
+                    return;
+                }
+                c.reply
+                    .set(viso_ui::ClipboardData::text(&buffer.text[start.0..end.0]));
+                if c.cut {
+                    buffer.queue(text_edit::EditIntent::Cut);
+                    ws.settle_text_edits();
+                }
+            }
+            viso_runtime::InputSample::Drop(d) => {
+                // A drag from outside comes over the target under it; the
+                // reply tells the OS what a drop there would do.
+                let phase = match d.phase {
+                    viso_runtime::DropPhase::Over => viso_ui::ArrivalPhase::Over,
+                    viso_runtime::DropPhase::Leave => viso_ui::ArrivalPhase::Leave,
+                    viso_runtime::DropPhase::Drop => viso_ui::ArrivalPhase::Drop,
+                };
+                let at = viso_ui::Vec2::new(d.x / scale, d.y / scale);
+                let operation = ws
+                    .store
+                    .drag_from_outside(root, phase, at, outside_data(&d.offer));
+                d.reply.set(operation.map(|op| match op {
+                    viso_ui::DropOperation::Move => viso_runtime::DropAction::Move,
+                    viso_ui::DropOperation::Copy => viso_runtime::DropAction::Copy,
+                    viso_ui::DropOperation::Link => viso_runtime::DropAction::Link,
+                }));
+            }
+            viso_runtime::InputSample::Motion { dx, dy, .. } => {
+                KeyRouter::route_motion(
+                    &mut ws.store,
+                    &mut ws.states,
+                    &ws.bindings,
+                    &mut ws.text_edits,
+                    viso_ui::Vec2::new(dx / scale, dy / scale),
+                );
+            }
+            viso_runtime::InputSample::DragEnded { action, .. } => {
+                // The drag the OS took ended: its source hears how.
+                ws.store.drag_out_ended(action.map(|a| match a {
+                    viso_runtime::DropAction::Move => viso_ui::DropOperation::Move,
+                    viso_runtime::DropAction::Copy => viso_ui::DropOperation::Copy,
+                    viso_runtime::DropAction::Link => viso_ui::DropOperation::Link,
+                }));
+            }
+            viso_runtime::InputSample::EditMenu(e) => {
+                // The menu's Select All selects the focused field's text and
+                // keeps the menu; a menu that closed on its own is no longer
+                // shown, so a later one is pushed afresh.
+                // Only the touch menu's Select All keeps the handles; a
+                // context menu's is a plain one.
+                let edit = match e.action {
+                    viso_platform::EditMenuAction::SelectAll if ws.edit_menu.is_some() => {
+                        text_edit::EditIntent::Touch(text_edit::TouchEdit::SelectAll)
+                    }
+                    viso_platform::EditMenuAction::SelectAll => text_edit::EditIntent::SelectAll,
+                    viso_platform::EditMenuAction::Closed => {
+                        ws.edit_menu = None;
+                        ws.context_menu = None;
+                        text_edit::EditIntent::Touch(text_edit::TouchEdit::MenuClosed)
+                    }
+                };
+                if let Some(node) = ws.focused_text_node() {
+                    ws.store.queue_edit(node, edit);
+                }
+            }
+            viso_runtime::InputSample::ImePreedit(p) => {
+                // An in-progress composition routes as a preedit; a control shows
+                // it inline and replaces it on each update until the commit.
+                KeyRouter::route_ime(
+                    &mut ws.store,
+                    &mut ws.states,
+                    &ws.bindings,
+                    &mut ws.text_edits,
+                    root,
+                    ImeEvent::Preedit {
+                        text: p.text,
+                        caret: p.caret,
+                        clauses: p.clauses,
+                    },
+                    &mut ws.route_chain,
+                );
+            }
+            viso_runtime::InputSample::ImeEdit(e) => {
+                // An input method's edit of the text around the caret routes
+                // as the preedit does.
+                KeyRouter::route_ime(
+                    &mut ws.store,
+                    &mut ws.states,
+                    &ws.bindings,
+                    &mut ws.text_edits,
+                    root,
+                    ImeEvent::Edit(e.edit),
+                    &mut ws.route_chain,
+                );
+            }
+            viso_runtime::InputSample::Autofill(a) => ws.fill(a.fills),
+            viso_runtime::InputSample::Scroll(s) => {
+                if ws.drawn_menu.shown() == Some(edit_menu::MenuLook::List) {
+                    ws.close_drawn_menu();
+                }
+                // A wheel/trackpad sample routes to the innermost scroll viewport
+                // under the pointer. The runtime reports the delta as content
+                // motion (positive = content moves down/right, revealing later
+                // content), which is exactly the direction the viewport's offset
+                // grows, so it maps straight onto the offset delta. Both the hit
+                // position and the delta are divided by the scale factor into
+                // logical points — the offset lives in the same logical space as
+                // layout. The router clamps per axis and marks only
+                // TRANSFORM — a scroll never relayouts or repaints — so no
+                // state flush is involved.
+                let ev = ScrollEvent {
+                    x: s.x / scale,
+                    y: s.y / scale,
+                    delta_x: s.delta_x / scale,
+                    delta_y: s.delta_y / scale,
+                    modifiers: lower_modifiers(s.modifiers),
+                    phase: s.phase,
+                };
+                // A wheel turned with Control held zooms what takes pinches
+                // under it, as a browser reports a trackpad's pinch.
+                let zoomed = ev.modifiers.control
+                    && viso_ui::route_wheel_zoom(
+                        &mut ws.store,
+                        &mut ws.states,
+                        &ws.bindings,
+                        root,
+                        (ev.x, ev.y, ev.delta_y),
+                        &mut ws.route_chain,
+                    )
+                    .is_some();
+                // A node that takes the wheel hears it before the viewports.
+                let taken = !zoomed
+                    && viso_ui::route_wheel(
+                        &mut ws.store,
+                        &mut ws.states,
+                        &ws.bindings,
+                        root,
+                        ev,
+                        &mut ws.route_chain,
+                    );
+                if !zoomed && !taken {
+                    ScrollRouter::route(&mut ws.store, root, ev);
+                    // A focused slider under the wheel steps.
+                    if ws.store.wakes_due() {
+                        KeyRouter::route_wakes(
+                            &mut ws.store,
+                            &mut ws.states,
+                            &ws.bindings,
+                            &mut ws.text_edits,
+                        );
+                    }
+                }
+            }
+            viso_runtime::InputSample::Gesture(g) => {
+                let ev = viso_ui::TrackpadPinch {
+                    x: g.x / scale,
+                    y: g.y / scale,
+                    scale: g.scale,
+                    rotation: g.rotation,
+                    dx: g.dx / scale,
+                    dy: g.dy / scale,
+                    phase: match g.phase {
+                        viso_runtime::GesturePhase::Began => viso_ui::PinchPhase::Start,
+                        viso_runtime::GesturePhase::Changed => viso_ui::PinchPhase::Move,
+                        viso_runtime::GesturePhase::Ended => viso_ui::PinchPhase::End,
+                    },
+                };
+                viso_ui::route_trackpad_pinch(
+                    &mut ws.store,
+                    &mut ws.states,
+                    &ws.bindings,
+                    root,
+                    ev,
+                    &mut ws.route_chain,
+                );
+            }
+        }
+        if edits_text || ws.store.has_edit_requests() {
+            ws.settle_text_edits();
+        }
+        ws.tell_focus();
+        ws.store.set_dirty_cause(cause);
+        #[cfg(any(feature = "hot-reload", feature = "headless"))]
+        if let Some(journal) = &mut ws.journal {
+            if let Some((input, at)) = journaled {
+                journal.input(input, at, &ws.route_chain);
+            }
+            journal.settle(&mut ws.store, &ws.states);
+        }
     }
 }
 

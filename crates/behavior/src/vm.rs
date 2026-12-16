@@ -585,6 +585,11 @@ pub struct Vm {
     fuel: u64,
     allocated: u64,
     undo: Vec<(u32, Value)>,
+    /// Whether a commit keeps what it replaced in `kept`.
+    keep: bool,
+    /// What the commits since [`forget_kept`](Vm::forget_kept) replaced, in
+    /// write order.
+    kept: Vec<(u32, Value)>,
     marks: Vec<u64>,
     events: Vec<Event>,
     nodes: Vec<NodeRequest>,
@@ -658,6 +663,8 @@ impl Vm {
             fuel: 0,
             allocated: 0,
             undo: Vec::new(),
+            keep: false,
+            kept: Vec::new(),
             marks: Vec::new(),
             events: Vec::new(),
             nodes: Vec::new(),
@@ -1391,6 +1398,9 @@ impl Vm {
             if !instance.states[slot as usize].same(&prior) {
                 instance.dirty[slot as usize / 64] |= 1 << (slot % 64);
                 wrote = true;
+                if self.keep {
+                    self.kept.push((slot, prior));
+                }
             }
         }
         if wrote {
@@ -1416,6 +1426,29 @@ impl Vm {
             starts: mem::take(&mut self.starts),
             nodes: mem::take(&mut self.nodes),
         }
+    }
+
+    /// Has the calls from now on, while `keep` holds, keep what their commits
+    /// replace, so [`restore_kept`](Self::restore_kept) can undo calls that
+    /// committed: the handlers of one event, when a later one faults.
+    pub fn keep_undo(&mut self, keep: bool) {
+        self.keep = keep;
+    }
+
+    /// Forgets what the commits so far replaced.
+    pub fn forget_kept(&mut self) {
+        self.kept.clear();
+    }
+
+    /// Writes back into `instance` what the commits since
+    /// [`forget_kept`](Self::forget_kept) replaced, as committed writes do,
+    /// and forgets it; returns whether there was any.
+    pub fn restore_kept(&mut self, instance: &mut Instance) -> bool {
+        let restored = !self.kept.is_empty();
+        while let Some((slot, prior)) = self.kept.pop() {
+            instance.take_state(slot as usize, prior);
+        }
+        restored
     }
 
     /// Forgets the `Animation` `id` as the view ends it: it ran its course,

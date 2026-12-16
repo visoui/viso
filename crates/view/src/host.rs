@@ -86,6 +86,12 @@ pub trait StateCells {
     fn ask_window_title(&mut self, title: String) {
         let _ = title;
     }
+    /// The input event a dispatch through these cells runs for: the
+    /// handlers of one event commit as one transaction. `None` outside an
+    /// input event, where each dispatch is its own.
+    fn event(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl StateCells for StateStore {
@@ -161,6 +167,10 @@ impl StateCells for EventCx<'_> {
 
     fn ask_window_title(&mut self, title: String) {
         EventCx::set_window_title(self, title);
+    }
+
+    fn event(&self) -> Option<u64> {
+        self.__event()
     }
 }
 
@@ -323,6 +333,9 @@ pub struct ViewHost {
     /// last matched their cells: while both stand, a sync copies none.
     synced: Option<(u64, u64)>,
     pub(crate) fault: Option<Fault>,
+    /// The input event the last dispatches ran for, and whether one of its
+    /// handlers faulted: its handlers commit as one transaction.
+    event: Option<(u64, bool)>,
     pub(crate) events: Vec<Event>,
     /// Where the component's events go in place of `events`, once set.
     event_sink: Option<Box<dyn FnMut(Event)>>,
@@ -647,6 +660,7 @@ impl ViewHost {
             written: Vec::new(),
             synced: None,
             fault: None,
+            event: None,
             events: Vec::new(),
             event_sink: None,
             regions: RegionCells::default(),
@@ -1489,12 +1503,6 @@ impl ViewHost {
         self.handlers.len()
     }
 
-    /// Runs handler `handler` with `payload` in `scope`, as one transaction
-    /// over the component's states.
-    ///
-    /// Returns whether it committed. A fault is kept as
-    /// [`last_fault`](Self::last_fault); the transaction's writes and events are
-    /// then discarded.
     /// Has node `node`'s parts report through `routes` in `scope`, in place
     /// of what they reported through.
     pub(crate) fn set_sink(
@@ -1605,6 +1613,14 @@ impl ViewHost {
         }
     }
 
+    /// Runs handler `handler` with `payload` in `scope`, as one transaction
+    /// over the component's states; the handlers one input event runs share
+    /// it.
+    ///
+    /// Returns whether it committed. A fault is kept as
+    /// [`last_fault`](Self::last_fault); the transaction's writes and events are
+    /// then discarded, those of the event's handlers that ran before it
+    /// written back as they were, and the event's later handlers do not run.
     pub fn dispatch(
         &mut self,
         handler: u32,
@@ -1612,10 +1628,23 @@ impl ViewHost {
         scope: &Scope,
         cells: &mut dyn StateCells,
     ) -> bool {
+        let event = cells.event();
+        match (event, self.event) {
+            (Some(now), Some((last, faulted))) if now == last => {
+                if faulted {
+                    return false;
+                }
+            }
+            _ => {
+                self.vm.forget_kept();
+                self.event = event.map(|now| (now, false));
+            }
+        }
         let chunk = match self.chunk(handler, ChunkKind::Handler) {
             Ok(chunk) => chunk,
             Err(fault) => {
                 self.fault = Some(fault);
+                self.undo_event(scope, cells);
                 return false;
             }
         };
@@ -1626,7 +1655,9 @@ impl ViewHost {
         self.args.clear();
         self.args.push(payload);
         self.args.extend_from_slice(&scope.values);
+        self.vm.keep_undo(event.is_some());
         let result = self.vm.call(&mut self.instance, chunk, &self.args);
+        self.vm.keep_undo(false);
         self.args.clear();
         match result {
             Ok(outcome) => {
@@ -1638,8 +1669,22 @@ impl ViewHost {
             }
             Err(fault) => {
                 self.fault = Some(fault);
+                self.undo_event(scope, cells);
                 false
             }
+        }
+    }
+
+    /// A handler of the input event being dispatched faulted: writes back
+    /// what the event's earlier handlers replaced, and has its later ones
+    /// not run.
+    fn undo_event(&mut self, scope: &Scope, cells: &mut dyn StateCells) {
+        let Some((_, faulted)) = &mut self.event else {
+            return;
+        };
+        *faulted = true;
+        if self.vm.restore_kept(&mut self.instance) {
+            self.write_back(scope, cells);
         }
     }
 
