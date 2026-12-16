@@ -2148,6 +2148,11 @@ impl Vm {
                 Value::Int(items.len() as i64)
             }
             Op::Str { op, a, b, .. } => {
+                let len = self.stack[base + usize::from(a)]
+                    .as_str()
+                    .ok_or(FaultKind::Internal)?
+                    .len();
+                native_code::spend(self, native_code::scan_units(len))?;
                 let text = self.stack[base + usize::from(a)]
                     .as_str()
                     .ok_or(FaultKind::Internal)?;

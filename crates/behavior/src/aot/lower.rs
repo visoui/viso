@@ -598,7 +598,8 @@ fn register_types(code: &Code, chunk: &Chunk) -> Vec<Ty> {
 }
 
 /// Whether `op` may spend fuel beyond its own unit: a call, a native, an
-/// event or a node action, which run code of their own.
+/// event or a node action, which run code of their own, or a string op or
+/// list edit, whose work grows with its operand.
 fn spends(op: &Op) -> bool {
     matches!(
         op,
@@ -609,6 +610,9 @@ fn spends(op: &Op) -> bool {
             | Op::Start { .. }
             | Op::Node { .. }
             | Op::Translate { .. }
+            | Op::Str { .. }
+            | Op::Insert { .. }
+            | Op::Remove { .. }
     )
 }
 

@@ -282,6 +282,71 @@ component C {
 }
 
 #[test]
+fn the_budget_counts_the_work_of_a_long_list_or_string_op() {
+    let module = module(
+        r#"
+component C {
+    state count = 0;
+
+    fn drain(n: I64) -> I64 {
+        let mut items = [0];
+        for i in 0..n {
+            items.push(i);
+        }
+        let mut k = 0;
+        while !items.is_empty() {
+            items.remove(0);
+            k += 1;
+        }
+        k
+    }
+
+    fn scan(n: I64) -> I64 {
+        let mut text = "ab";
+        for i in 0..16 {
+            text = text + text;
+        }
+        let mut k = 0;
+        for i in 0..n {
+            if text.contains("z") {
+                k += 1;
+            }
+        }
+        k
+    }
+
+    view { Text {} }
+}
+"#,
+    );
+    let c = module.component("C").unwrap();
+    let layout = module.layout(c).clone();
+    let budget = Budget {
+        instructions: 1_000_000,
+        ..Budget::default()
+    };
+    let mut vm = Vm::new(module, budget);
+    let mut instance = vm.instantiate(c, []).unwrap();
+    let mut run = |name: &str, n: i64| {
+        let chunk = layout.member(name).unwrap();
+        vm.call(&mut instance, chunk, &[Value::Int(n)])
+    };
+    assert_eq!(run("drain", 200).map(|r| r.value), Ok(Value::Int(201)));
+    // Each removal from the front moves the rest of the list: twenty
+    // thousand of them move two hundred million elements.
+    assert_eq!(
+        run("drain", 20_000).unwrap_err().kind,
+        FaultKind::InstructionBudget
+    );
+    assert_eq!(run("scan", 10).map(|r| r.value), Ok(Value::Int(0)));
+    // Each search reads all 128 KiB of the text.
+    assert_eq!(
+        run("scan", 1_000).unwrap_err().kind,
+        FaultKind::InstructionBudget
+    );
+}
+
+#[test]
 fn loops_matches_and_closures_run() {
     let (mut vm, mut c) = instance(
         r#"

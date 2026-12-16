@@ -647,6 +647,7 @@ pub fn string(vm: &mut Vm, op: StrOp, a: &Value, b: &Value) -> Step<Value> {
         true => b.as_str().ok_or(FaultKind::Internal)?,
         false => "",
     };
+    spend(vm, scan_units(text.len()))?;
     Ok(match op.apply(text, other) {
         StrValue::Int(n) => Value::Int(n),
         StrValue::Bool(yes) => Value::bool(yes),
@@ -672,6 +673,30 @@ fn items_mut<'v>(vm: &mut Vm, list: &'v mut Value) -> Step<&'v mut Vec<Value>> {
 
 /// The bytes one more list element takes.
 const SLOT_BYTES: u64 = mem::size_of::<Value>() as u64;
+
+/// The list elements an edit moves for one unit of fuel past its own.
+const MOVES_PER_UNIT: usize = 16;
+
+/// The bytes a string op reads for one unit of fuel past its own.
+const BYTES_PER_UNIT: usize = 64;
+
+/// The fuel past its own unit of an op reading `bytes` of a string.
+#[inline]
+pub(crate) fn scan_units(bytes: usize) -> u64 {
+    (bytes / BYTES_PER_UNIT) as u64
+}
+
+/// Spends `units` of fuel for the work an op does past its own unit, so a
+/// budget bounds the time a loop of long-list or long-string ops takes.
+#[inline]
+pub(crate) fn spend(vm: &mut Vm, units: u64) -> Step<()> {
+    if vm.fuel < units {
+        vm.fuel = 0;
+        return Err(FaultKind::InstructionBudget);
+    }
+    vm.fuel -= units;
+    Ok(())
+}
 
 /// The position `index` holds, if it lies within `0..=len` (`0..len` without
 /// `end`); else the out-of-bounds fault.
@@ -700,6 +725,7 @@ pub fn push(vm: &mut Vm, list: &mut Value, item: Value) -> Step<()> {
 pub fn insert(vm: &mut Vm, list: &mut Value, index: &Value, item: Value) -> Step<()> {
     let len = list_len(list)?;
     let at = position(vm, index, len, true)?;
+    spend(vm, ((len - at) / MOVES_PER_UNIT) as u64)?;
     vm.charge(SLOT_BYTES)?;
     items_mut(vm, list)?.insert(at, item);
     Ok(())
@@ -709,6 +735,7 @@ pub fn insert(vm: &mut Vm, list: &mut Value, index: &Value, item: Value) -> Step
 pub fn remove(vm: &mut Vm, list: &mut Value, index: &Value) -> Step<Value> {
     let len = list_len(list)?;
     let at = position(vm, index, len, false)?;
+    spend(vm, ((len - 1 - at) / MOVES_PER_UNIT) as u64)?;
     Ok(items_mut(vm, list)?.remove(at))
 }
 

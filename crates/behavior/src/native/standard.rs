@@ -75,15 +75,25 @@ pub static TEXT: NativeLibrary = NativeLibrary {
     path: "viso::text",
     version: 1,
     functions: &[
-        crate::native!(fn "upper" |_cx, text: String| -> String { Ok(text.to_uppercase()) }).pure(),
-        crate::native!(fn "lower" |_cx, text: String| -> String { Ok(text.to_lowercase()) }).pure(),
+        crate::native!(fn "upper" |cx, text: String| -> String {
+            cx.spend(scan_units(&text))?;
+            Ok(text.to_uppercase())
+        })
+        .pure(),
+        crate::native!(fn "lower" |cx, text: String| -> String {
+            cx.spend(scan_units(&text))?;
+            Ok(text.to_lowercase())
+        })
+        .pure(),
         crate::native!(fn "trim" |_cx, text: String| -> String { Ok(text.trim().to_owned()) })
             .pure(),
-        crate::native!(fn "len" |_cx, text: String| -> i64 {
+        crate::native!(fn "len" |cx, text: String| -> i64 {
+            cx.spend(scan_units(&text))?;
             Ok(text.chars().count() as i64)
         })
         .pure(),
-        crate::native!(fn "contains" |_cx, text: String, part: String| -> bool {
+        crate::native!(fn "contains" |cx, text: String, part: String| -> bool {
+            cx.spend(scan_units(&text))?;
             Ok(text.contains(&part))
         })
         .pure(),
@@ -100,6 +110,12 @@ pub static TEXT: NativeLibrary = NativeLibrary {
     widgets: &[],
     session: None,
 };
+
+/// The fuel a text native reading all of `text` spends past its call's
+/// own: a unit per 64 bytes, as the VM's string ops spend.
+fn scan_units(text: &str) -> u64 {
+    (text.len() / 64) as u64
+}
 
 /// Colors past what a hex literal names: Display P3's wider gamut and light
 /// past SDR white. Each is an ordinary `Color`; a display that cannot show

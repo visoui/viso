@@ -1926,32 +1926,32 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 continue;
             }
             35 => {
-                let paid = rt::pay(vm, 20); if !paid { t!(vm, 19, 35, rt::tick(vm)); }
+                let paid = rt::pay(vm, 13); if !paid { t!(vm, 19, 35, rt::tick(vm)); }
                 r30 = 6;
                 if !paid { t!(vm, 19, 36, rt::tick(vm)); }
-                r31 = u!(vm, paid, 18, 19, 37, rt::int(&u!(vm, paid, 18, 19, 37, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r4), &Value::Int(r30)))));
+                r31 = u!(vm, paid, 11, 19, 37, rt::int(&u!(vm, paid, 11, 19, 37, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r4), &Value::Int(r30)))));
                 if !paid { t!(vm, 19, 37, rt::tick(vm)); }
-                { let v = u!(vm, paid, 17, 19, 38, rt::list(vm, vec![Value::Int(r31).clone()])); rt::put(&mut r32, v); }
+                { let v = u!(vm, paid, 10, 19, 38, rt::list(vm, vec![Value::Int(r31).clone()])); rt::put(&mut r32, v); }
                 if !paid { t!(vm, 19, 38, rt::tick(vm)); }
                 r33 = 4;
                 if !paid { t!(vm, 19, 39, rt::tick(vm)); }
-                r34 = u!(vm, paid, 15, 19, 40, rt::int(&u!(vm, paid, 15, 19, 40, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r4), &Value::Int(r33)))));
+                r34 = u!(vm, paid, 8, 19, 40, rt::int(&u!(vm, paid, 8, 19, 40, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r4), &Value::Int(r33)))));
                 if !paid { t!(vm, 19, 40, rt::tick(vm)); }
-                { let item = Value::Int(r34).clone(); u!(vm, paid, 14, 19, 41, rt::push(vm, &mut r32, item)); }
+                { let item = Value::Int(r34).clone(); u!(vm, paid, 7, 19, 41, rt::push(vm, &mut r32, item)); }
                 if !paid { t!(vm, 19, 41, rt::tick(vm)); }
                 r35 = 0;
                 if !paid { t!(vm, 19, 42, rt::tick(vm)); }
                 if !paid { t!(vm, 19, 43, rt::tick(vm)); }
                 r36 = 0;
                 if !paid { t!(vm, 19, 44, rt::tick(vm)); }
-                r37 = u!(vm, paid, 10, 19, 45, rt::int(&u!(vm, paid, 10, 19, 45, rt::load_state(vm, inst, 2))));
+                r37 = u!(vm, paid, 3, 19, 45, rt::int(&u!(vm, paid, 3, 19, 45, rt::load_state(vm, inst, 2))));
                 if !paid { t!(vm, 19, 45, rt::tick(vm)); }
                 r38 = 9;
                 if !paid { t!(vm, 19, 46, rt::tick(vm)); }
-                r39 = u!(vm, paid, 8, 19, 47, rt::int(&u!(vm, paid, 8, 19, 47, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r37), &Value::Int(r38)))));
+                r39 = u!(vm, paid, 1, 19, 47, rt::int(&u!(vm, paid, 1, 19, 47, rt::arith(ArithOp::new(Arith::Rem, Num::I64), &Value::Int(r37), &Value::Int(r38)))));
                 if !paid { t!(vm, 19, 47, rt::tick(vm)); }
-                { let index = Value::Int(r36).clone(); let item = Value::Int(r39).clone(); u!(vm, paid, 7, 19, 48, rt::insert(vm, &mut r32, &index, item)); }
-                if !paid { t!(vm, 19, 48, rt::tick(vm)); }
+                { let index = Value::Int(r36).clone(); let item = Value::Int(r39).clone(); u!(vm, paid, 0, 19, 48, rt::insert(vm, &mut r32, &index, item)); }
+                let paid = rt::pay(vm, 7); if !paid { t!(vm, 19, 48, rt::tick(vm)); }
                 r40 = 0;
                 if !paid { t!(vm, 19, 49, rt::tick(vm)); }
                 if !paid { t!(vm, 19, 50, rt::tick(vm)); }
@@ -2027,11 +2027,11 @@ fn c19(vm: &mut Vm, inst: &mut Instance, depth: usize, mut r0: Value) -> Result<
                 continue;
             }
             73 => {
-                let paid = rt::pay(vm, 4); if !paid { t!(vm, 19, 73, rt::tick(vm)); }
+                let paid = rt::pay(vm, 2); if !paid { t!(vm, 19, 73, rt::tick(vm)); }
                 r56 = 1;
                 if !paid { t!(vm, 19, 74, rt::tick(vm)); }
-                { let index = Value::Int(r56).clone(); r57 = u!(vm, paid, 2, 19, 75, rt::int(&u!(vm, paid, 2, 19, 75, rt::remove(vm, &mut r32, &index)))); }
-                if !paid { t!(vm, 19, 75, rt::tick(vm)); }
+                { let index = Value::Int(r56).clone(); r57 = u!(vm, paid, 0, 19, 75, rt::int(&u!(vm, paid, 0, 19, 75, rt::remove(vm, &mut r32, &index)))); }
+                let paid = rt::pay(vm, 2); if !paid { t!(vm, 19, 75, rt::tick(vm)); }
                 if !paid { t!(vm, 19, 76, rt::tick(vm)); }
                 pc = 77;
                 continue;
