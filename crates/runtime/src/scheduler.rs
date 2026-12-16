@@ -1597,6 +1597,9 @@ mod tests {
         let _ = sched.handle(beat());
         assert_eq!(sched.state.driver.frames, 2, "the frame asked for runs");
         assert_eq!(sched.handle(beat()), ControlFlow::Wait);
-        assert_eq!(sched.state.driver.frames, 2, "nothing more asked, nothing runs");
+        assert_eq!(
+            sched.state.driver.frames, 2,
+            "nothing more asked, nothing runs"
+        );
     }
 }

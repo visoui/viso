@@ -8196,7 +8196,12 @@ mod tests {
         let line = [Point::new(0.0, 0.0), Point::new(4.0e6, 0.0)];
         // A millionth of a point on four million points: past any dash a
         // display shows, and below an f32 step of the distance run.
-        for lengths in [[1.0e-6, 1.0e-6], [-1.0, 2.0], [f32::NAN, 1.0], [f32::INFINITY, 1.0]] {
+        for lengths in [
+            [1.0e-6, 1.0e-6],
+            [-1.0, 2.0],
+            [f32::NAN, 1.0],
+            [f32::INFINITY, 1.0],
+        ] {
             let runs = dash_runs(&line, false, &DashPattern::new(&lengths, 0.0), false);
             assert_eq!(runs, [line.to_vec()], "{lengths:?}");
         }
@@ -8209,7 +8214,14 @@ mod tests {
     fn a_curve_of_points_not_finite_or_huge_flattens_in_bounded_steps() {
         let mut out = Vec::new();
         let nan = Point::new(f32::NAN, 0.0);
-        flatten_cubic(Point::new(0.0, 0.0), nan, nan, Point::new(1.0, 1.0), 0.25, &mut out);
+        flatten_cubic(
+            Point::new(0.0, 0.0),
+            nan,
+            nan,
+            Point::new(1.0, 1.0),
+            0.25,
+            &mut out,
+        );
         assert_eq!(out.len(), 1, "a curve through no number is its chord");
         out.clear();
         let far = 3.0e7;
