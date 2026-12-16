@@ -1744,7 +1744,7 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     script.after_frame(
                         ws,
                         &|| crate::headless::census(ws, mounts),
-                        Some(&|| crate::inspect::window_detail(ws, assets)),
+                        Some(&|| crate::inspect::window_detail(ws, assets, mounts)),
                         cx,
                     );
                 }

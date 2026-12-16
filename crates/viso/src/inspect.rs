@@ -1,6 +1,7 @@
 //! The runtime's answers to an inspector past the census: the detail of
-//! chosen nodes of a window, what a window's last frame drew and holds, and
-//! the journal of what happens in a window while an inspector follows it.
+//! chosen nodes of a window, what a window's last frame drew and holds, its
+//! states and what reads them, and the journal of what happens in a window
+//! while an inspector follows it.
 //!
 //! The details read the window as its last frame left it, at the boundary
 //! before the next one flushes, and allocate fresh: a tool asks, the frame
@@ -11,14 +12,17 @@ use std::collections::VecDeque;
 
 use viso_render::damage::Region;
 use viso_text::GlyphImageKind;
+use viso_ui::state::StateKey;
 use viso_ui::{
-    AssetState, DirtyCause, DirtyMark, NodeId, NodeStore, PaintRanges, StateStore, paint_ranges,
+    AssetState, DirtyCause, DirtyMark, NodeId, NodeStore, PaintRanges, StateId, StateStore,
+    paint_ranges,
 };
+use viso_view::ViewHost;
 #[cfg(feature = "headless")]
 use viso_view::inspect::WindowDetail;
 use viso_view::inspect::{
     BatchDetail, Cause, EventKind, EventLog, FrameDamage, FrameDetail, InspectEvent, NodeDetails,
-    ResourceDetail, node_detail,
+    ResourceDetail, StateReaders, WindowStates, node_detail,
 };
 
 use crate::assets::Assets;
@@ -76,9 +80,44 @@ pub(crate) fn nodes(ws: &WindowState, nodes: &[(u32, u32)]) -> NodeDetails {
     NodeDetails { nodes }
 }
 
-/// Every node of `ws`, the app's first window, and its last frame.
+/// A view mount as its states are read: its behavior, and the cells it
+/// reads by key.
+pub(crate) type MountStates<'a> = (Option<&'a ViewHost>, &'a [(StateKey, StateId)]);
+
+/// The states of `ws`, the app's window `window`: those of each of `views`,
+/// in the order the census lists the mounts, then the Rust cells `rust`,
+/// each with where it is allocated.
+pub(crate) fn states(
+    ws: &WindowState,
+    window: u32,
+    views: &[MountStates<'_>],
+    rust: &[(StateId, String)],
+) -> WindowStates {
+    let readers = StateReaders {
+        store: &ws.store,
+        states: &ws.states,
+        bindings: &ws.bindings,
+        computeds: &ws.computeds,
+        effects: &ws.effects,
+    };
+    let mut states = Vec::new();
+    for (mount, &(host, cells)) in views.iter().enumerate() {
+        readers.view(mount as u32, host, cells, &mut states);
+    }
+    for (id, site) in rust {
+        readers.rust(*id, site.clone(), &mut states);
+    }
+    WindowStates { window, states }
+}
+
+/// Every node of `ws`, the app's first window, its last frame and the
+/// states of the views `mounts` it mounts.
 #[cfg(feature = "headless")]
-pub(crate) fn window_detail(ws: &WindowState, assets: &Assets) -> WindowDetail {
+pub(crate) fn window_detail(
+    ws: &WindowState,
+    assets: &Assets,
+    mounts: &[viso_view::MountRecord],
+) -> WindowDetail {
     let all: Vec<(u32, u32)> = ws
         .root
         .map(|root| ws.store.inspect_tree(root).nodes)
@@ -86,9 +125,19 @@ pub(crate) fn window_detail(ws: &WindowState, assets: &Assets) -> WindowDetail {
         .iter()
         .map(|node| (node.id.index(), node.id.generation()))
         .collect();
+    let hosts: Vec<Option<std::cell::Ref<'_, ViewHost>>> = mounts
+        .iter()
+        .map(|mount| mount.host.as_ref().map(|host| host.borrow()))
+        .collect();
+    let views: Vec<MountStates<'_>> = mounts
+        .iter()
+        .zip(&hosts)
+        .map(|(mount, host)| (host.as_deref(), mount.cells.as_slice()))
+        .collect();
     WindowDetail {
         nodes: nodes(ws, &all),
         frame: frame(ws, 0, assets),
+        states: states(ws, 0, &views, &[]),
     }
 }
 

@@ -603,6 +603,20 @@ pub struct ComputedStore {
 }
 
 impl ComputedStore {
+    /// How many live derivations read `state` at their last evaluation.
+    /// Cold: for an inspector asking about one state.
+    pub fn readers_of(&self, state: StateId) -> u32 {
+        let Some(deps) = self.dep_index.get(state.index() as usize) else {
+            return 0;
+        };
+        let reads = |c: &&ComputedId| {
+            self.slots.get(c.index as usize).is_some_and(|slot| {
+                slot.occupied && slot.generation == c.generation && slot.deps.contains(&state)
+            })
+        };
+        deps.iter().filter(reads).count() as u32
+    }
+
     /// A fresh, empty store.
     pub fn new() -> Self {
         Self::default()
@@ -1029,6 +1043,17 @@ fn last_chain(writes: &[(u32, u8)], cell: u32) -> Option<u8> {
 const EFFECT_CHAIN: u8 = crate::flush::SETTLE_ROUNDS as u8;
 
 impl EffectStore {
+    /// How many live effects read `state` at their last run. Cold: for an
+    /// inspector asking about one state.
+    pub fn readers_of(&self, state: StateId) -> u32 {
+        let Some(deps) = self.dep_index.get(state.index() as usize) else {
+            return 0;
+        };
+        let reads =
+            |e: &&EffectId| self.is_live(**e) && self.slots[e.index as usize].deps.contains(&state);
+        deps.iter().filter(reads).count() as u32
+    }
+
     /// A fresh, empty store.
     pub fn new() -> Self {
         Self::default()

@@ -165,6 +165,24 @@ impl NodeStore {
         }
     }
 
+    /// How many registered structure hooks whose owner lives watch
+    /// `state`. Cold: for an inspector asking about one state.
+    pub fn hooks_watching(&self, state: StateId) -> u32 {
+        let hooks = self.structure_hooks();
+        let key = cell_key(state);
+        let from = hooks.deps.partition_point(|&(cell, _)| cell < key);
+        hooks.deps[from..]
+            .iter()
+            .take_while(|&&(cell, _)| cell == key)
+            .filter(|&&(_, id)| {
+                hooks
+                    .hooks
+                    .binary_search_by_key(&id, |hook| hook.id)
+                    .is_ok_and(|at| self.arena().is_live(hooks.hooks[at].owner))
+            })
+            .count() as u32
+    }
+
     /// The number of registered structure hooks whose owner lives.
     pub fn structure_hook_count(&self) -> usize {
         let arena = self.arena();

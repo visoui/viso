@@ -21,8 +21,8 @@ use std::path::Path;
 use viso_dev_protocol::headless::HeadlessSurface;
 use viso_dev_protocol::inspect::{
     Census, EventLog, FileSources, FrameDamage, FrameDetail, Inspected, Inspection, InspectorCaps,
-    NodeDetail, Rect, Selector, SourceTable, StateSource, WindowDetail, dirty_names, resolve,
-    state_names,
+    NodeDetail, Rect, Selector, SourceTable, StateDetail, StateSource, WindowDetail, WindowStates,
+    dirty_names, resolve, state_names,
 };
 use viso_dsl::Diagnostic;
 use viso_ende::JsonWriter;
@@ -32,7 +32,7 @@ use super::check;
 use super::scenario::{self, Case, Ended, Unplanned};
 use crate::args::{
     DriveArgs, FrameArgs, InspectArgs, InspectCommand, InspectedApp, LintArgs, NodeArgs, QueryArgs,
-    TreeArgs,
+    StateArgs, TreeArgs,
 };
 use crate::context::Context;
 use crate::error::{
@@ -49,7 +49,8 @@ const HEADLESS: InspectorCaps = InspectorCaps::TREE
     .with(InspectorCaps::NODES)
     .with(InspectorCaps::FRAME)
     .with(InspectorCaps::GPU_TIME)
-    .with(InspectorCaps::EVENTS);
+    .with(InspectorCaps::EVENTS)
+    .with(InspectorCaps::STATES);
 
 pub fn run(ctx: &Context<'_>, args: &InspectArgs, out: &mut Output) -> u8 {
     let code = match &args.command {
@@ -57,6 +58,7 @@ pub fn run(ctx: &Context<'_>, args: &InspectArgs, out: &mut Output) -> u8 {
         Some(InspectCommand::Tree(args)) => tree(ctx, args, out),
         Some(InspectCommand::Node(args)) => node(ctx, args, out),
         Some(InspectCommand::Frame(args)) => frame(ctx, args, out),
+        Some(InspectCommand::State(args)) => state(ctx, args, out),
         Some(InspectCommand::Events(args)) => events::events(ctx, args, out),
         Some(InspectCommand::Query(args)) => query(ctx, args, out),
         Some(InspectCommand::Lint(args)) => lint_app(ctx, args, out),
@@ -169,6 +171,21 @@ impl App {
                 detail: Some(detail),
                 ..
             } if window == 0 => Ok(detail.frame.clone()),
+            Asked::Headless { .. } => Err(invalid(out, "the run wrote no detail of that window")),
+        }
+    }
+
+    /// The states of window `window` and what reads each.
+    fn states(&self, window: u32, out: &mut Output) -> Result<WindowStates, u8> {
+        self.needs(InspectorCaps::STATES, "its states", out)?;
+        match &self.asked {
+            Asked::Session(endpoint) => {
+                inspect::states(endpoint, window).map_err(|error| failed(error, out))
+            }
+            Asked::Headless {
+                detail: Some(detail),
+                ..
+            } if window == 0 => Ok(detail.states.clone()),
             Asked::Headless { .. } => Err(invalid(out, "the run wrote no detail of that window")),
         }
     }
@@ -1166,6 +1183,232 @@ fn frame(ctx: &Context<'_>, args: &FrameArgs, out: &mut Output) -> Result<(), u8
         || describe_frame(&frame),
     );
     Ok(())
+}
+
+fn state(ctx: &Context<'_>, args: &StateArgs, out: &mut Output) -> Result<(), u8> {
+    let app = connect(ctx, &args.app, Wants::DETAIL, out)?;
+    let windows = app.census.windows.len() as u32;
+    if args.window >= windows.max(1) {
+        return Err(out.failure(
+            CLI_USAGE,
+            &format!("the app has no window {}", args.window),
+            &[match windows {
+                0 | 1 => "it has one window, 0".to_owned(),
+                n => format!("its windows are 0 to {}", n - 1),
+            }],
+        ));
+    }
+    let states = app.states(args.window, out)?;
+    let named: Vec<Named<'_>> = states
+        .states
+        .iter()
+        .map(|state| Named::of(&app, args.window, state))
+        .filter(|named| args.name.as_deref().is_none_or(|name| named.name == name))
+        .collect();
+    out.result(
+        |w| {
+            w.begin_object();
+            w.name("window");
+            w.uint(u64::from(states.window));
+            w.name("states");
+            w.begin_array();
+            for named in &named {
+                write_state(w, named);
+            }
+            w.end_array();
+            write_inspector(w, app.inspector);
+            w.end_object();
+        },
+        || describe_states(states.window, &named, args.name.as_deref()),
+    );
+    Ok(())
+}
+
+/// A state as the tool names it: by its view's source when it has one.
+struct Named<'a> {
+    state: &'a StateDetail,
+    name: String,
+    /// The file of the view declaring it, as the tool shows it; `None` for a
+    /// Rust cell.
+    view: Option<&'a str>,
+    /// Its declaration in the source table.
+    source: Option<(&'a FileSources, &'a StateSource)>,
+}
+
+impl<'a> Named<'a> {
+    fn of(app: &'a App, window: u32, state: &'a StateDetail) -> Named<'a> {
+        let mounted = state.mount.and_then(|mount| {
+            let census = app.census.windows.get(window as usize)?;
+            Some(census.mounts.get(mount as usize)?.file.as_str())
+        });
+        let file = mounted.and_then(|file| app.sources.file(file));
+        let view = file.map(|file| file.path.as_str()).or(mounted);
+        let source = state.key.and_then(|key| match file {
+            Some(file) => Some((file, file.state(key)?)),
+            None => app
+                .sources
+                .files
+                .iter()
+                .find_map(|file| Some((file, file.state(key)?))),
+        });
+        let name = match (&state.name, source) {
+            (name, _) if !name.is_empty() => name.clone(),
+            (_, Some((_, source))) => source.name.clone(),
+            _ => state.cell.map_or_else(String::new, |(index, generation)| {
+                format!("cell {index}:{generation}")
+            }),
+        };
+        Named {
+            state,
+            name,
+            view,
+            source,
+        }
+    }
+}
+
+fn write_state(w: &mut JsonWriter, named: &Named<'_>) {
+    let state = named.state;
+    w.begin_object();
+    w.name("name");
+    w.string(&named.name);
+    w.name("type");
+    match named
+        .source
+        .and_then(|(_, source)| source.type_name.as_deref())
+    {
+        Some(ty) => w.string(ty),
+        None => w.null(),
+    }
+    w.name("value");
+    w.string(&state.value);
+    w.name("view");
+    match named.view {
+        Some(view) => w.string(view),
+        None => w.null(),
+    }
+    w.name("declared");
+    match named.source {
+        Some((file, source)) => {
+            w.begin_object();
+            w.name("file");
+            w.string(&file.path);
+            w.name("line");
+            w.uint(u64::from(source.start.0));
+            w.name("column_utf16");
+            w.uint(u64::from(source.start.1));
+            w.end_object();
+        }
+        None => w.null(),
+    }
+    w.name("cell");
+    match state.cell {
+        Some((index, generation)) => {
+            w.begin_object();
+            w.name("index");
+            w.uint(u64::from(index));
+            w.name("generation");
+            w.uint(u64::from(generation));
+            w.end_object();
+        }
+        None => w.null(),
+    }
+    w.name("edges");
+    w.begin_array();
+    for edge in &state.edges {
+        w.begin_object();
+        w.name("node");
+        w.begin_object();
+        w.name("index");
+        w.uint(u64::from(edge.node.0));
+        w.name("generation");
+        w.uint(u64::from(edge.node.1));
+        w.end_object();
+        w.name("classes");
+        w.begin_array();
+        for class in dirty_names(edge.class) {
+            w.string(class);
+        }
+        w.end_array();
+        w.name("dynamic");
+        w.bool(edge.dynamic);
+        w.end_object();
+    }
+    w.end_array();
+    for (name, count) in [
+        ("computeds", state.computeds),
+        ("effects", state.effects),
+        ("hooks", state.hooks),
+    ] {
+        w.name(name);
+        w.uint(u64::from(count));
+    }
+    w.end_object();
+}
+
+/// A window's states, each a line and the nodes, computeds, effects and
+/// hooks that read it under it.
+fn describe_states(window: u32, named: &[Named<'_>], name: Option<&str>) -> String {
+    let mut lines = match (named.len(), name) {
+        (0, Some(name)) => format!("window {window}: no state named `{name}`\n"),
+        (1, _) => format!("window {window}: 1 state\n"),
+        (n, _) => format!("window {window}: {n} states\n"),
+    };
+    // Each view mount's states under its file, the Rust cells under `rust`.
+    let mut group = None;
+    for named in named {
+        let state = named.state;
+        if group != Some(state.mount) {
+            group = Some(state.mount);
+            lines.push_str(&match (state.mount, named.view) {
+                (None, _) => "rust\n".to_owned(),
+                (Some(_), Some(file)) => format!("{file}\n"),
+                (Some(mount), None) => format!("mount {mount}\n"),
+            });
+        }
+        let ty = named
+            .source
+            .and_then(|(_, source)| source.type_name.as_deref())
+            .map(|ty| format!(": {ty}"))
+            .unwrap_or_default();
+        let at = named
+            .source
+            .map(|(file, source)| format!("  {}:{}:{}", file.path, source.start.0, source.start.1))
+            .unwrap_or_default();
+        lines.push_str(&format!("  {}{ty} = {}{at}\n", named.name, state.value));
+        let mut reads: Vec<String> = state
+            .edges
+            .iter()
+            .map(|edge| {
+                let classes: Vec<&str> = dirty_names(edge.class).collect();
+                let dynamic = if edge.dynamic { ", dynamic" } else { "" };
+                format!(
+                    "{}:{} ({}{dynamic})",
+                    edge.node.0,
+                    edge.node.1,
+                    classes.join(", ")
+                )
+            })
+            .collect();
+        for (count, one, many) in [
+            (state.computeds, "computed", "computeds"),
+            (state.effects, "effect", "effects"),
+            (state.hooks, "hook", "hooks"),
+        ] {
+            match count {
+                0 => {}
+                1 => reads.push(format!("1 {one}")),
+                n => reads.push(format!("{n} {many}")),
+            }
+        }
+        let read = if reads.is_empty() {
+            "nothing".to_owned()
+        } else {
+            reads.join(", ")
+        };
+        lines.push_str(&format!("      read by {read}\n"));
+    }
+    lines
 }
 
 fn describe_frame(frame: &FrameDetail) -> String {

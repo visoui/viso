@@ -28,6 +28,10 @@ fn ask_by_hand(ask: &InspectAsk) -> Vec<u8> {
             enc.write_varint(u64::from(*window));
             enc.write_varint(*after);
         }
+        InspectAsk::States { window } => {
+            enc.write_u8(4);
+            enc.write_varint(u64::from(*window));
+        }
     }
     enc.into_bytes()
 }
@@ -78,6 +82,7 @@ fn an_inspect_ask_keeps_its_bytes() {
             window: 1,
             after: u64::MAX,
         },
+        InspectAsk::States { window: 3 },
     ];
     for ask in asks {
         let bytes = ask.encode_to_vec();
@@ -97,7 +102,7 @@ fn an_inspect_ask_past_its_cap_or_tags_does_not_read() {
         Err(DecodeError::TooMany { offset: 2, .. } | DecodeError::UnexpectedEof { .. })
     ));
     assert_eq!(
-        InspectAsk::decode_from_slice(&[4]),
+        InspectAsk::decode_from_slice(&[5]),
         Err(DecodeError::Malformed { offset: 0 })
     );
     let mut enc = Encoder::new();

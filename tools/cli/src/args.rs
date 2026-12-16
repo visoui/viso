@@ -866,6 +866,10 @@ pub enum InspectCommand {
     /// Show what a window's last frame drew and holds: its counters, draw
     /// batches, GPU resources and caches.
     Frame(FrameArgs),
+    /// Show a window's states: each state its views declare and each Rust
+    /// cell, with its value and what reads it — the nodes it marks, the
+    /// computeds, effects and structure hooks.
+    State(StateArgs),
     /// Follow what happens in a window: each input event and the nodes it
     /// reached, focus moving, and each node marked dirty with why.
     Events(EventsArgs),
@@ -952,6 +956,20 @@ pub struct NodeArgs {
 /// Which window's frame `viso inspect frame` shows.
 #[derive(Debug, Args)]
 pub struct FrameArgs {
+    /// The window, by its index in the tree: the first when omitted.
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    pub window: u32,
+    #[command(flatten)]
+    pub app: InspectedApp,
+}
+
+/// Which window's states `viso inspect state` shows.
+#[derive(Debug, Args)]
+pub struct StateArgs {
+    /// Only the states of this name: a view's state by its name, a Rust
+    /// cell by where it is allocated (`src/main.rs:20`).
+    #[arg(value_name = "NAME")]
+    pub name: Option<String>,
     /// The window, by its index in the tree: the first when omitted.
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub window: u32,
@@ -1624,6 +1642,7 @@ impl Command {
                 Some(InspectCommand::Tree(_)) => "inspect tree",
                 Some(InspectCommand::Node(_)) => "inspect node",
                 Some(InspectCommand::Frame(_)) => "inspect frame",
+                Some(InspectCommand::State(_)) => "inspect state",
                 Some(InspectCommand::Events(_)) => "inspect events",
                 Some(InspectCommand::Query(_)) => "inspect query",
                 Some(InspectCommand::Lint(_)) => "inspect lint",

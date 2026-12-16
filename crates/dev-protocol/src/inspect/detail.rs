@@ -41,6 +41,11 @@ pub enum InspectAsk {
         #[ende(varint)]
         after: u64,
     },
+    /// The [`WindowStates`](super::WindowStates) of window `window`.
+    States {
+        #[ende(varint)]
+        window: u32,
+    },
 }
 
 /// The most nodes one [`InspectAsk::Nodes`] names.
@@ -63,13 +68,16 @@ impl InspectorCaps {
     pub const GPU_TIME: InspectorCaps = InspectorCaps(1 << 3);
     /// The stream of input routes, focus moves and dirty reasons.
     pub const EVENTS: InspectorCaps = InspectorCaps(1 << 4);
+    /// [`WindowStates`](super::WindowStates): the states and what reads them.
+    pub const STATES: InspectorCaps = InspectorCaps(1 << 5);
     /// Every capability, with its name.
-    pub const ALL: [(InspectorCaps, &'static str); 5] = [
+    pub const ALL: [(InspectorCaps, &'static str); 6] = [
         (InspectorCaps::TREE, "tree"),
         (InspectorCaps::NODES, "nodes"),
         (InspectorCaps::FRAME, "frame"),
         (InspectorCaps::GPU_TIME, "gpu_time"),
         (InspectorCaps::EVENTS, "events"),
+        (InspectorCaps::STATES, "states"),
     ];
 
     pub const fn with(self, other: InspectorCaps) -> InspectorCaps {
@@ -251,11 +259,12 @@ pub struct ResourceDetail {
 }
 
 /// Everything of one window past its census, as a headless run writes it:
-/// the detail of each of its nodes, and its last frame.
+/// the detail of each of its nodes, its last frame and its states.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WindowDetail {
     pub nodes: NodeDetails,
     pub frame: FrameDetail,
+    pub states: super::WindowStates,
 }
 
 impl WindowDetail {
@@ -278,6 +287,7 @@ impl Encode for WindowDetail {
     fn encode(&self, enc: &mut Encoder) {
         self.nodes.encode(enc);
         self.frame.encode(enc);
+        self.states.encode(enc);
     }
 }
 
@@ -286,6 +296,7 @@ impl Decode for WindowDetail {
         Ok(WindowDetail {
             nodes: NodeDetails::decode(dec)?,
             frame: FrameDetail::decode(dec)?,
+            states: super::WindowStates::decode(dec)?,
         })
     }
 }

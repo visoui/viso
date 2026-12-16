@@ -133,7 +133,8 @@ const INSPECTOR: InspectorCaps = {
     let caps = InspectorCaps::TREE
         .with(InspectorCaps::NODES)
         .with(InspectorCaps::FRAME)
-        .with(InspectorCaps::EVENTS);
+        .with(InspectorCaps::EVENTS)
+        .with(InspectorCaps::STATES);
     if <viso_gpu::Backend as viso_gpu::GpuBackend>::TIMES_FRAMES {
         caps.with(InspectorCaps::GPU_TIME)
     } else {
@@ -1420,6 +1421,14 @@ impl HotReloadSession {
                     .map(|ws| crate::inspect::frame(ws, *at, assets))
                     .unwrap_or_default()
                     .to_bytes(),
+                InspectAsk::States { window: at } => match window(*at) {
+                    Some(ws) => self.window_states(ws, *at).to_bytes(),
+                    None => viso_view::inspect::WindowStates {
+                        window: *at,
+                        ..Default::default()
+                    }
+                    .to_bytes(),
+                },
                 InspectAsk::Events { .. } => unreachable!("answered above"),
             };
             if let Some(link) = &mut self.link {
@@ -1460,6 +1469,44 @@ impl HotReloadSession {
         Census {
             windows: windows.iter().map(|ws| self.window_census(ws)).collect(),
         }
+    }
+
+    /// The states of `ws`, the app's window `window`: its views', in the
+    /// order its census lists them, and its Rust cells, each named by where
+    /// it is allocated.
+    fn window_states(&mut self, ws: &WindowState, window: u32) -> viso_view::inspect::WindowStates {
+        state_origin::take_sites(&mut self.sites);
+        let live: Vec<&LiveView> = self
+            .views
+            .iter()
+            .filter(|live| live.window == ws.window)
+            .collect();
+        let hosts: Vec<Option<std::cell::Ref<'_, ViewHost>>> = live
+            .iter()
+            .map(|live| live.host.as_ref().map(|host| host.borrow()))
+            .collect();
+        let views: Vec<crate::inspect::MountStates<'_>> = live
+            .iter()
+            .zip(&hosts)
+            .map(|(live, host)| (host.as_deref(), live.cells.as_slice()))
+            .collect();
+        let rust: Vec<(StateId, String)> = self
+            .cells
+            .iter()
+            .filter(|(id, _)| *id == ws.window)
+            .flat_map(|(_, cells)| cells)
+            .map(|&(id, _)| {
+                let site = self
+                    .sites
+                    .iter()
+                    .rev()
+                    .find(|&&(cell, _)| cell == id)
+                    .map(|(_, site)| format!("{}:{}", site.file(), site.line()))
+                    .unwrap_or_default();
+                (id, site)
+            })
+            .collect();
+        crate::inspect::states(ws, window, &views, &rust)
     }
 
     /// The census of `ws`, its nodes named by the views it mounts.

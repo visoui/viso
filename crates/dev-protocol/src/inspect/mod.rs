@@ -20,6 +20,7 @@ mod detail;
 mod events;
 mod selector;
 mod source;
+mod states;
 mod tree;
 
 pub use census::{Census, CensusMount, CensusNode, NodeOrigin, NodeSemantics, WindowCensus};
@@ -31,6 +32,7 @@ pub use detail::{
 pub use events::{Cause, EventKind, EventLog, InspectEvent};
 pub use selector::{Attribute, Selector, SelectorError};
 pub use source::{FileSources, NodeSource, SourceTable, StateSource};
+pub use states::{MAX_STATES, StateDetail, StateEdge, WindowStates};
 pub use tree::{Inspected, Inspection, resolve};
 // The types a census is made of.
 pub use viso_math::Rect;

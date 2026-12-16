@@ -65,6 +65,7 @@ fn every_command_keeps_the_event_contract() {
         &["inspect", "tree"],
         &["inspect", "node", "Button >"],
         &["inspect", "frame", "--window", "1"],
+        &["inspect", "state", "--window", "1"],
         &["inspect", "events", "--seconds", "1"],
         &["inspect", "query", "Button"],
         &["inspect", "lint"],

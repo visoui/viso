@@ -897,6 +897,16 @@ impl ViewHost {
         Some(result.map(|outcome| outcome.value))
     }
 
+    /// The name of state slot `slot`, as its view declares it.
+    pub fn state_name(&self, slot: usize) -> Option<&str> {
+        let index = self.instance.component()?;
+        self.module()
+            .layout(index)
+            .states
+            .get(slot)
+            .map(|name| &**name)
+    }
+
     /// The state slot UI cell `id` mirrors or tracks, and its name: what a
     /// report about the cell names it by.
     pub fn cell_state(&self, id: StateId) -> Option<(usize, &str)> {

@@ -57,6 +57,7 @@ impl BindingTable :: pub fn clear_static(&mut self)
 impl BindingTable :: pub fn collect(&mut self, store: &mut NodeStore, states: &mut StateStore) -> u32
 impl BindingTable :: pub fn counters(&self) -> &ReactiveCounters
 impl BindingTable :: pub fn dynamic_for_state(&self, state: StateId) -> &[Binding]
+impl BindingTable :: pub fn edges_from( &self, store: &NodeStore, state: StateId, out: &mut Vec<(NodeId, DirtyClass, bool)>, )
 impl BindingTable :: pub fn edges_into( &self, store: &NodeStore, node: NodeId, out: &mut Vec<(u32, DirtyClass, bool)>, )
 impl BindingTable :: pub fn end_instance( &mut self, template: &mut Template, store: &mut NodeStore, states: &mut StateStore, )
 impl BindingTable :: pub fn footprint(&self) -> BindingFootprint
@@ -145,6 +146,7 @@ impl ComputedStore :: pub fn eval(&mut self, id: ComputedId, states: &StateStore
 impl ComputedStore :: pub fn free(&mut self, id: ComputedId) -> bool
 impl ComputedStore :: pub fn is_live(&self, id: ComputedId) -> bool
 impl ComputedStore :: pub fn new() -> Self
+impl ComputedStore :: pub fn readers_of(&self, state: StateId) -> u32
 impl ComputedStore :: pub fn sweep(&mut self, states: &StateStore)
 impl ComputedStore :: pub fn value(&self, id: ComputedId) -> Option<StateValue>
 impl ComputedStore :: pub fn wake_computed( &mut self, changed: &[StateId], states: &mut StateStore, nodes: &mut NodeStore, ) -> u32
@@ -236,6 +238,7 @@ impl EffectStore :: pub fn cancel_orphans(&mut self, store: &mut crate::NodeStor
 impl EffectStore :: pub fn has_queued(&self) -> bool
 impl EffectStore :: pub fn is_live(&self, id: EffectId) -> bool
 impl EffectStore :: pub fn new() -> Self
+impl EffectStore :: pub fn readers_of(&self, state: StateId) -> u32
 impl EffectStore :: pub fn run(&mut self, id: EffectId, states: &mut StateStore) -> bool
 impl EffectStore :: pub fn run_queued(&mut self, states: &mut StateStore) -> u32
 impl EffectStore :: pub fn take_cycles(&mut self, effects: &mut Vec<CycleEffect>, cells: &mut Vec<StateId>)
@@ -549,6 +552,7 @@ impl NodeStore :: pub fn has_watches(&self) -> bool
 impl NodeStore :: pub fn hero(&self, id: NodeId) -> Option<&str>
 impl NodeStore :: pub fn hidden(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn hittable(&self, id: NodeId) -> bool
+impl NodeStore :: pub fn hooks_watching(&self, state: StateId) -> u32
 impl NodeStore :: pub fn hovered(&self) -> Option<NodeId>
 impl NodeStore :: pub fn in_state(&self, node: NodeId, state: Interaction) -> bool
 impl NodeStore :: pub fn inert(&self, id: NodeId) -> bool

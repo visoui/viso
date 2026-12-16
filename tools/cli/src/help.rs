@@ -588,6 +588,19 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "inspect state",
+        &[
+            (
+                "viso inspect state",
+                "the running app's states: values and what reads each",
+            ),
+            (
+                "viso inspect state items --json",
+                "the states named `items`, as JSON events",
+            ),
+        ],
+    ),
+    (
         "inspect query",
         &[
             (
@@ -1067,6 +1080,15 @@ const NOTES: &[(&str, &str)] = &[
          submission order; resources are the GPU memory, caches and assets the window\n\
          holds, with their budget where one bounds them, and its nodes' hot, warm and\n\
          cold bytes with what each node takes.",
+    ),
+    (
+        "inspect state",
+        "Lists each state the window's views declare, view by view, then each cell the\n\
+         app's Rust code allocated under `viso run`, named by the line allocating it. A\n\
+         value is spelled as source would: a text's text, a list's items and a record's\n\
+         fields in declaration order, the first 32 of each. Each state shows the nodes its\n\
+         change marks with the classes, and how many computeds, effects and structure\n\
+         hooks (control flow, a router view) read it. No match is not an error.",
     ),
     (
         "inspect query",

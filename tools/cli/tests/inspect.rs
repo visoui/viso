@@ -281,7 +281,7 @@ fn a_session_answers_with_its_census_and_the_source_of_its_views() {
     assert!(json.contains(r#""parent":null"#), "{json}");
     assert!(
         json.contains(
-            r#""inspector":["tree"],"unavailable":["nodes","frame","gpu_time","events"]"#
+            r#""inspector":["tree"],"unavailable":["nodes","frame","gpu_time","events","states"]"#
         ),
         "{json}"
     );
@@ -298,10 +298,12 @@ fn a_session_answers_with_its_census_and_the_source_of_its_views() {
     assert!(stdout(&out).ends_with("2 nodes\n"), "{}", stdout(&out));
     served.join().unwrap();
 
-    // An inspector that tells no frame, or no events, is not asked them.
+    // An inspector that tells no frame, no events or no states is not asked
+    // them.
     for args in [
         &["inspect", "frame"][..],
         &["inspect", "events"],
+        &["inspect", "state"],
         &["inspect"],
     ] {
         let (endpoint, served) = session(reply.clone());
@@ -556,7 +558,7 @@ fn a_headless_run_shows_its_tree_its_nodes_and_its_frame() {
     let json = stdout(&out);
     assert!(
         json.contains(
-            r#""inspector":["tree","nodes","frame","gpu_time","events"],"unavailable":[]"#
+            r#""inspector":["tree","nodes","frame","gpu_time","events","states"],"unavailable":[]"#
         ),
         "{json}"
     );
@@ -645,6 +647,48 @@ fn a_headless_run_shows_its_tree_its_nodes_and_its_frame() {
     let out = viso(&["inspect", "frame", "--window", "3", "--target", "headless"]);
     assert_eq!(code(&out), 2, "{}", stderr(&out));
     assert!(stderr(&out).contains("no window 3"), "{}", stderr(&out));
+
+    // The view's state: its value after two taps, its declaration and the
+    // text it marks.
+    let out = viso(&[
+        "inspect",
+        "state",
+        "--target",
+        "headless",
+        "--scenario",
+        "taps",
+    ]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.contains("\nsrc/app.vs\n  taps: I64 = 2  src/app.vs:2:5\n      read by "),
+        "{text}"
+    );
+    assert!(!text.contains("read by nothing"), "{text}");
+    let out = viso(&[
+        "inspect",
+        "state",
+        "taps",
+        "--target",
+        "headless",
+        "--scenario",
+        "taps",
+        "--json",
+    ]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let json = stdout(&out);
+    assert!(
+        json.contains(r#""name":"taps","type":"I64","value":"2","view":"src/app.vs","declared":{"file":"src/app.vs","line":2,"column_utf16":5},"cell":{"index":"#),
+        "{json}"
+    );
+    assert!(json.contains(r#""classes":["#), "{json}");
+    let out = viso(&["inspect", "state", "nope", "--target", "headless"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("no state named `nope`"),
+        "{}",
+        stdout(&out)
+    );
 
     // The scenario's journal: each click reaches the button, and each tap
     // marks the count's text for the state it bound.

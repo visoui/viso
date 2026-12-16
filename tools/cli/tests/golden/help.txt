@@ -1492,6 +1492,7 @@ Commands:
   tree    Show every node the app shows, window by window, with its box, semantics and the source that declares it
   node    Show everything the app holds for the nodes a selector selects: resolved layout, style and content, transform chain, dirty classes, interaction states, event route, bound states and paint primitives
   frame   Show what a window's last frame drew and holds: its counters, draw batches, GPU resources and caches
+  state   Show a window's states: each state its views declare and each Rust cell, with its value and what reads it — the nodes it marks, the computeds, effects and structure hooks
   events  Follow what happens in a window: each input event and the nodes it reached, focus moving, and each node marked dirty with why
   query   Find the nodes a selector selects, with their box, semantics and the source that declares them
   lint    Find what a user would stumble on in the app's windows: controls with no name, text cut short, text of low contrast, controls overlapping
@@ -1621,6 +1622,45 @@ Notes:
   submission order; resources are the GPU memory, caches and assets the window
   holds, with their budget where one bounds them, and its nodes' hot, warm and
   cold bytes with what each node takes.
+
+$ viso inspect state --help
+Show a window's states: each state its views declare and each Rust cell, with its value and what reads it — the nodes it marks, the computeds, effects and structure hooks
+
+Usage: viso inspect state [OPTIONS] [NAME]
+
+Examples:
+  viso inspect state               # the running app's states: values and what reads each
+  viso inspect state items --json  # the states named `items`, as JSON events
+
+Arguments:
+  [NAME]  Only the states of this name: a view's state by its name, a Rust cell by where it is allocated (`src/main.rs:20`)
+
+Options:
+      --window <N>       The window, by its index in the tree: the first when omitted [default: 0]
+      --target <TARGET>  The app to inspect: the `viso run` session on this machine when omitted, the session of a target, or `headless`, a headless run of the app built for it [possible values: headless, ios, android, web-gpu, web-dom, web-hybrid]
+      --device <ID>      The simulator or emulator profile of the session (`ios` and `android` only): the only session of the target when omitted
+      --scenario <NAME>  The UI scenario a headless run plays before it is inspected, by its name under `tests/ui/` (`--target headless` only)
+  -h, --help             Print help
+
+Global options:
+      --project <PATH>     Use the project at PATH, a directory or its `Viso.toml`, not the one found upward
+      --json               Write JSON events to stdout, one per line, instead of text
+  -q, --quiet              Print only errors, requested paths and the summary
+  -v, --verbose            Also print the resolved configuration, the tools run and stage times
+      --color <WHEN>       When to color human output; `auto` is a terminal without `NO_COLOR` [default: auto] [possible values: auto, always, never]
+      --offline            Use no network: Cargo and downloads work from what is on disk
+      --locked             Require `Cargo.lock` to be up to date
+      --jobs <N>           Run at most N jobs at once
+      --profile <NAME>     The build profile [possible values: dev, release, shipping]
+      --target-dir <PATH>  Put build output under PATH instead of `target/`
+
+Notes:
+  Lists each state the window's views declare, view by view, then each cell the
+  app's Rust code allocated under `viso run`, named by the line allocating it. A
+  value is spelled as source would: a text's text, a list's items and a record's
+  fields in declaration order, the first 32 of each. Each state shows the nodes its
+  change marks with the classes, and how many computeds, effects and structure
+  hooks (control flow, a router view) read it. No match is not an error.
 
 $ viso inspect events --help
 Follow what happens in a window: each input event and the nodes it reached, focus moving, and each node marked dirty with why

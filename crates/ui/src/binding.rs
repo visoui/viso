@@ -564,6 +564,32 @@ impl BindingTable {
         }
     }
 
+    /// Every edge out of `state`, static ones first: the node it marks, its
+    /// classes, and whether it is dynamic. Cold path: for an inspector asking
+    /// about one state.
+    pub fn edges_from(
+        &self,
+        store: &NodeStore,
+        state: StateId,
+        out: &mut Vec<(NodeId, DirtyClass, bool)>,
+    ) {
+        out.clear();
+        self.targets(state, |target, class| {
+            let node = match target {
+                Ok(slot) => store.arena().live_id(slot),
+                Err(node) => Some(node).filter(|&node| store.arena().is_live(node)),
+            };
+            if let Some(node) = node {
+                out.push((node, class, false));
+            }
+        });
+        for edge in self.dynamic_for_state(state) {
+            if store.arena().is_live(edge.node) {
+                out.push((edge.node, edge.class, true));
+            }
+        }
+    }
+
     /// Every edge into `node`, static ones first: the dense index of the state
     /// it comes from, its classes, and whether it is dynamic. Cold path: it
     /// scans the whole table, for an inspector asking about one node.

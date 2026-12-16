@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use viso_dev_protocol::inspect::{
     Census, EventKind, EventLog, FrameDetail, InspectAsk, Inspected, InspectorCaps,
-    MAX_ASKED_NODES, NodeDetail, NodeDetails, SourceTable, resolve,
+    MAX_ASKED_NODES, NodeDetail, NodeDetails, SourceTable, WindowStates, resolve,
 };
 use viso_project::{Layout, LockGuard, LockKind, Target};
 
@@ -133,6 +133,13 @@ pub fn frame(endpoint: &str, window: u32) -> Result<FrameDetail, AskError> {
     FrameDetail::from_bytes(&answer.answer).map_err(|error| {
         AskError::Invalid(format!("the app's frame detail does not decode: {error}"))
     })
+}
+
+/// The states of window `window` and what reads each.
+pub fn states(endpoint: &str, window: u32) -> Result<WindowStates, AskError> {
+    let answer = ask(endpoint, InspectAsk::States { window })?;
+    WindowStates::from_bytes(&answer.answer)
+        .map_err(|error| AskError::Invalid(format!("the app's states do not decode: {error}")))
 }
 
 /// What window `window`'s journal holds after event `after`.
