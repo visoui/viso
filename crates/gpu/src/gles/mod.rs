@@ -37,7 +37,10 @@
 //!
 //! A program compiles on a context sharing this one's objects, so the
 //! compiler can run on any thread ([`Gles3Compiler`]); its vertex array is
-//! made when it is installed, vertex arrays not being shared.
+//! made when it is installed, vertex arrays not being shared. A built-in
+//! pipeline's program links on that context too, on a thread of its own, in
+//! the order the pipelines were made; a draw waits only for the programs it
+//! draws with, and links one itself the thread has not begun.
 //!
 //! A partial redraw costs the damage: the surface reports
 //! `EGL_BUFFER_AGE_EXT`, declares the region a frame draws — its pass's
@@ -48,7 +51,7 @@ mod external;
 mod sys;
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use viso_handle::{ExternalHolds, ExternalImage, Nv12, RawWindowHandle, Scanout, ScanoutFormat};
 
@@ -58,6 +61,7 @@ use crate::backend::{
     RenderPass, RenderTarget,
 };
 use crate::instance::{AttrFormat, InstanceLayout, LayoutError};
+use crate::pipeline_workers::{PipelineBuild, PipelineWorkers};
 use crate::program::{ProgramAbi, ProgramCode, ProgramCompiler, ProgramDesc};
 use crate::resource::{
     AddressMode, BindGroupDesc, Binding, BlendMode, BufferDesc, BuiltinShader, Caps,
@@ -137,14 +141,92 @@ enum Kind {
 }
 
 struct GlPipeline {
-    program: GLuint,
+    program: GlProgram,
     vao: GLuint,
     blend: BlendMode,
     depth: Option<DepthState>,
     cull: CullMode,
-    /// `viso_target`'s location.
-    target: GLint,
     kind: Kind,
+}
+
+/// A pipeline's program: linked, or a built-in's being linked off the
+/// render thread.
+enum GlProgram {
+    Linked(Linked),
+    Building(Arc<GlBuild>),
+}
+
+impl GlProgram {
+    /// The linked program, waiting for its build, or linking it on the
+    /// current context when no builder has begun it.
+    fn linked(&self, gl: &Gl) -> Linked {
+        match self {
+            GlProgram::Linked(linked) => *linked,
+            GlProgram::Building(build) => build.linked(gl),
+        }
+    }
+}
+
+/// A linked program and its `viso_target` location.
+#[derive(Clone, Copy)]
+struct Linked {
+    program: GLuint,
+    target: GLint,
+}
+
+/// A built-in's program, linked once: by the pipeline builder on the
+/// compiler's context, or by the first draw with it on the backend's,
+/// whichever comes first; the other waits for it.
+struct GlBuild {
+    compile: Arc<Mutex<Option<CompileContext>>>,
+    source: &'static str,
+    label: &'static str,
+    blocks: &'static [&'static str],
+    textures: &'static [&'static str],
+    linked: OnceLock<Result<Linked, String>>,
+}
+
+impl GlBuild {
+    fn link(&self, gl: &Gl) -> Result<Linked, String> {
+        let program = build_program(gl, self.source, self.label, self.blocks, self.textures)?;
+        let target = uniform_location(gl, program, "viso_target");
+        Ok(Linked { program, target })
+    }
+
+    fn linked(&self, gl: &Gl) -> Linked {
+        match self.linked.get_or_init(|| self.link(gl)) {
+            Ok(linked) => *linked,
+            Err(e) => panic!("a built-in shader does not build: {e}"),
+        }
+    }
+
+    /// The program to delete with its pipeline: none when no build began,
+    /// and none ever will.
+    fn abandon(&self) -> Option<GLuint> {
+        let linked = self.linked.get_or_init(|| Err("abandoned".into()));
+        linked.as_ref().ok().map(|linked| linked.program)
+    }
+}
+
+impl PipelineBuild for GlBuild {
+    fn build(&self) {
+        let Ok(context) = self.compile.lock() else {
+            return;
+        };
+        let Some(context) = context.as_ref() else {
+            return;
+        };
+        context.with(|gl| {
+            self.linked.get_or_init(|| {
+                let linked = self.link(gl);
+                // Finished before it is published: another context sees an
+                // object as changed only once the commands changing it are.
+                // SAFETY: the compiler's context is current on this thread.
+                unsafe { (gl.glFinish)() };
+                linked
+            });
+        });
+    }
 }
 
 /// What a window surface was made from, kept to resize and release it.
@@ -221,6 +303,9 @@ pub struct Gles3Backend {
     wayland: Option<WaylandEgl>,
     display: Option<Display>,
     compile: Arc<Mutex<Option<CompileContext>>>,
+    /// The thread linking built-in programs on the compiler's context,
+    /// started with the first.
+    builds: Option<PipelineWorkers<GlBuild>>,
     buffers: SlotMap<GlBuffer>,
     textures: SlotMap<GlTexture>,
     samplers: SlotMap<GLuint>,
@@ -268,6 +353,7 @@ impl Gles3Backend {
             wayland: None,
             display: None,
             compile: Arc::new(Mutex::new(None)),
+            builds: None,
             buffers: SlotMap::new(),
             textures: SlotMap::new(),
             samplers: SlotMap::new(),
@@ -907,7 +993,8 @@ impl Gles3Backend {
         unsafe {
             (gl.glScissor)(sx as GLint, gy as GLint, sw as GLsizei, sh as GLsizei);
             if *bound != Some(c.pipeline) {
-                (gl.glUseProgram)(p.program);
+                let Linked { program, target } = p.program.linked(gl);
+                (gl.glUseProgram)(program);
                 (gl.glBindVertexArray)(p.vao);
                 match p.blend {
                     BlendMode::Replace => (gl.glDisable)(GL_BLEND),
@@ -934,8 +1021,8 @@ impl Gles3Backend {
                         (gl.glBlendFunc)(GL_ONE, GL_SRC1_COLOR_EXT);
                     }
                 }
-                if p.target >= 0 {
-                    (gl.glUniform4f)(p.target, flip, fh as f32, f32::from(turns), fw as f32);
+                if target >= 0 {
+                    (gl.glUniform4f)(target, flip, fh as f32, f32::from(turns), fw as f32);
                 }
                 match p.depth {
                     Some(d) => {
@@ -1831,13 +1918,20 @@ impl GpuBackend for Gles3Backend {
             "viso_t0", "viso_t1", "viso_t2", "viso_t3", "viso_t4", "viso_t5", "viso_t6", "viso_t7",
             "viso_t8", "viso_t9",
         ];
-        let (blocks, textures): (&[&str], &[&str]) = if desc.builtin == BuiltinShader::Scene {
-            (&SCENE_BLOCKS, &SCENE_TEXTURES)
-        } else {
-            (&["ViewBlock"], &["tex", "dst_tex"])
-        };
-        let program = build_program(gl, source, desc.label, blocks, textures)
-            .unwrap_or_else(|e| panic!("a built-in shader does not build: {e}"));
+        let (blocks, textures): (&'static [&'static str], &'static [&'static str]) =
+            if desc.builtin == BuiltinShader::Scene {
+                (&SCENE_BLOCKS, &SCENE_TEXTURES)
+            } else {
+                (&["ViewBlock"], &["tex", "dst_tex"])
+            };
+        let build = Arc::new(GlBuild {
+            compile: Arc::clone(&self.compile),
+            source,
+            label: desc.label,
+            blocks,
+            textures,
+            linked: OnceLock::new(),
+        });
         let divisor = u32::from(!per_vertex(desc.builtin));
         let attrs: Vec<Attr> = desc
             .instance_schema
@@ -1893,16 +1987,17 @@ impl GpuBackend for Gles3Backend {
             }
             (gl.glBindVertexArray)(0);
         }
-        let target = uniform_location(gl, program, "viso_target");
+        (self.builds)
+            .get_or_insert_with(|| PipelineWorkers::with_threads("viso-gles-pipelines", 1))
+            .start(&build);
         Ok(self
             .pipelines
             .insert(GlPipeline {
-                program,
+                program: GlProgram::Building(build),
                 vao,
                 blend: desc.blend,
                 depth: desc.depth,
                 cull: desc.cull,
-                target,
                 kind: Kind::Builtin {
                     attrs,
                     stride: layout.stride,
@@ -1932,12 +2027,14 @@ impl GpuBackend for Gles3Backend {
         let (blend, abi) = (program.blend, program.abi);
         self.pipelines
             .insert(GlPipeline {
-                program: program.take(),
+                program: GlProgram::Linked(Linked {
+                    program: program.take(),
+                    target,
+                }),
                 vao,
                 blend,
                 depth: None,
                 cull: CullMode::None,
-                target,
                 kind: Kind::Program { abi, base_instance },
             })
             .into()
@@ -1986,9 +2083,15 @@ impl GpuBackend for Gles3Backend {
 
     fn destroy_pipeline(&mut self, id: PipelineId) {
         if let Some(p) = self.pipelines.remove(id.into()) {
+            let program = match &p.program {
+                GlProgram::Linked(linked) => Some(linked.program),
+                GlProgram::Building(build) => build.abandon(),
+            };
             // SAFETY: as for buffers.
             unsafe {
-                (self.libs.gl.glDeleteProgram)(p.program);
+                if let Some(program) = program {
+                    (self.libs.gl.glDeleteProgram)(program);
+                }
                 (self.libs.gl.glDeleteVertexArrays)(1, &p.vao);
             }
         }

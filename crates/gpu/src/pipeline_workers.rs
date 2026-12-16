@@ -24,9 +24,15 @@ impl<B: PipelineBuild> PipelineWorkers<B> {
     const MAX: usize = 4;
 
     pub(crate) fn new(name: &str) -> Self {
+        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(Self::MAX));
+        Self::with_threads(name, workers)
+    }
+
+    /// `workers` threads: one for builds that take a lock of their own, so
+    /// no more of them would run at once.
+    pub(crate) fn with_threads(name: &str, workers: usize) -> Self {
         let (builds, queue) = mpsc::channel::<Arc<B>>();
         let queue = Arc::new(Mutex::new(queue));
-        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(Self::MAX));
         for _ in 0..workers {
             let queue = Arc::clone(&queue);
             // A worker that does not start leaves its builds to their uses.

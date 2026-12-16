@@ -35,8 +35,10 @@ pub mod metal;
     feature = "vulkan",
     all(
         any(target_os = "linux", target_os = "android"),
-        feature = "native-vulkan"
-    )
+        any(feature = "native-vulkan", feature = "gles")
+    ),
+    viso_gpu = "gles",
+    viso_gpu = "auto"
 ))]
 mod pipeline_workers;
 pub mod retire;
