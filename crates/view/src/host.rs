@@ -1293,10 +1293,11 @@ impl ViewHost {
     /// Appends to `out` the cells whose change can change the value of pure
     /// entry `entry` in `scope`: the cell of each state it reads, following its
     /// calls, or every cell of the view and of `scope` when it calls a closure
-    /// value, whose reads are not known.
-    pub(crate) fn entry_cells(&self, entry: u32, scope: &Scope, out: &mut Vec<StateId>) {
+    /// value, whose reads are not known. Returns whether it took that dynamic
+    /// fallback, which the caller counts.
+    pub(crate) fn entry_cells(&self, entry: u32, scope: &Scope, out: &mut Vec<StateId>) -> bool {
         let Ok(chunk) = self.chunk(entry, ChunkKind::RegionEntry) else {
-            return;
+            return false;
         };
         let reads = self.vm.reads(chunk);
         let linked = |slot: usize| match self.mirror.get(slot) {
@@ -1309,7 +1310,7 @@ impl ViewHost {
             out.extend((0..self.mirror.len()).filter_map(linked));
             out.extend(self.inputs.iter().map(|i| i.cell));
             out.extend(scope.locals.iter().flat_map(|locals| locals.cells.iter()));
-            return;
+            return true;
         }
         for slot in reads.states {
             out.extend(scope.cell(slot).or_else(|| linked(slot as usize)));
@@ -1322,6 +1323,7 @@ impl ViewHost {
                     .map(|i| i.cell),
             );
         }
+        false
     }
 
     /// Evaluates the pure entry `entry` of the handler table (a region's

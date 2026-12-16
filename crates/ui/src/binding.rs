@@ -24,9 +24,11 @@
 //!   instance, and the edges of an instance that is not a regular instance of
 //!   its template. An instance's absolute edges die with it; the others are
 //!   swept out once their node or cell is gone.
-//! - **Dynamic edges**, registered at runtime (by a dynamic script or a
-//!   `Computed` re-eval), stored apart so the dynamic fallback never defines
-//!   the cost of the static path.
+//! - **Dynamic edges**, registered at runtime by an explicit dynamic
+//!   construct (computeds record their reads elsewhere), stored apart so the
+//!   dynamic fallback never defines the cost of the static path: each cell's
+//!   own list, held for the cell of that generation, unbound one by one or
+//!   swept out once its node or cell is gone.
 //!
 //! An instance lives while one of its nodes does. Freeing its last node queues
 //! it; [`BindingTable::collect`] then drops it, releasing its node and cell
@@ -105,6 +107,14 @@ impl ReactiveCounters {
         self.static_binding_eval
             .set(self.static_binding_eval.get() + n);
     }
+    /// Record a node whose dependencies are not known statically, and so
+    /// subscribes to every cell of its view: a dynamic fallback.
+    pub fn record_dynamic_fallback(&self) {
+        self.dynamic_subscribe.set(self.dynamic_subscribe.get() + 1);
+        self.dynamic_fallback_nodes
+            .set(self.dynamic_fallback_nodes.get() + 1);
+    }
+
     /// Record `n` dynamic edges as evaluated, the dynamic-path counterpart of
     /// [`Self::record_static_eval`].
     #[inline]
@@ -331,10 +341,10 @@ pub struct BindingTable {
     abs_live: usize,
     /// Each cell's absolute edges, by state slot.
     lists: Vec<List>,
-    /// Runtime-registered edges (dynamic scripts, `Computed`), grouped by
-    /// state slot through `dynamic_runs`.
-    dynamic: Vec<Binding>,
-    dynamic_runs: Vec<Run>,
+    /// Runtime-registered edges, by state slot.
+    dynamic: Vec<DynamicRun>,
+    /// How many edges `dynamic` holds.
+    dynamic_live: usize,
     templates: Vec<TemplateData>,
     template_free: Vec<u32>,
     /// Each instance's base, by instance.
@@ -453,34 +463,59 @@ impl BindingTable {
 
     /// Register a dynamic (runtime) reactive edge. Shares [`Binding`] shape with
     /// the static edges but lives in the separate dynamic region so it never
-    /// perturbs the compiled layout. Used by dynamic scripts and by `Computed`
-    /// dependency registration.
+    /// perturbs the compiled layout. A second edge from `state` to `node`
+    /// folds `class` into the first. Costs the edges `state` already has.
     pub fn bind_dynamic(&mut self, state: StateId, node: NodeId, class: DirtyClass) {
         let idx = state.index() as usize;
-        if idx >= self.dynamic_runs.len() {
-            self.dynamic_runs.resize(idx + 1, Run::default());
+        if idx >= self.dynamic.len() {
+            self.dynamic.resize_with(idx + 1, DynamicRun::default);
+        }
+        let run = &mut self.dynamic[idx];
+        // A slot taken by a new cell drops the edges of the one before it.
+        if run.state != Some(state) {
+            self.dynamic_live -= run.edges.len();
+            run.edges.clear();
+            run.state = Some(state);
         }
         // A subscription is registered on every dynamic bind; a *new* node edge
         // (not a fold into an existing one) is a fresh fallback node.
         self.counters
             .dynamic_subscribe
             .set(self.counters.dynamic_subscribe.get() + 1);
-        let before = self.dynamic.len();
-        insert_dynamic(&mut self.dynamic, &mut self.dynamic_runs, idx, node, class);
-        if self.dynamic.len() > before {
-            self.counters
-                .dynamic_fallback_nodes
-                .set(self.counters.dynamic_fallback_nodes.get() + 1);
+        match run.edges.iter_mut().find(|edge| edge.node == node) {
+            Some(edge) => edge.class |= class,
+            None => {
+                run.edges.push(Binding { node, class });
+                self.dynamic_live += 1;
+                self.counters
+                    .dynamic_fallback_nodes
+                    .set(self.counters.dynamic_fallback_nodes.get() + 1);
+            }
         }
+    }
+
+    /// Drop the dynamic edge from `state` to `node`. Returns whether there
+    /// was one.
+    pub fn unbind_dynamic(&mut self, state: StateId, node: NodeId) -> bool {
+        let Some(run) = self.dynamic.get_mut(state.index() as usize) else {
+            return false;
+        };
+        if run.state != Some(state) {
+            return false;
+        }
+        let Some(at) = run.edges.iter().position(|edge| edge.node == node) else {
+            return false;
+        };
+        run.edges.swap_remove(at);
+        self.dynamic_live -= 1;
+        true
     }
 
     /// The dynamic bindings for a state.
     #[inline]
     pub fn dynamic_for_state(&self, state: StateId) -> &[Binding] {
-        match self.dynamic_runs.get(state.index() as usize) {
-            Some(run) if run.len > 0 => {
-                &self.dynamic[run.start as usize..(run.start + run.len) as usize]
-            }
+        match self.dynamic.get(state.index() as usize) {
+            Some(run) if run.state == Some(state) => &run.edges,
             _ => &[],
         }
     }
@@ -567,12 +602,12 @@ impl BindingTable {
                 out.push((edge.state.index(), edge.class, false));
             }
         }
-        for (state, run) in self.dynamic_runs.iter().enumerate() {
-            let start = run.start as usize;
-            for edge in &self.dynamic[start..start + run.len as usize] {
-                if edge.node == node {
-                    out.push((state as u32, edge.class, true));
-                }
+        for run in &self.dynamic {
+            let Some(state) = run.state else {
+                continue;
+            };
+            for edge in run.edges.iter().filter(|edge| edge.node == node) {
+                out.push((state.index(), edge.class, true));
             }
         }
     }
@@ -597,7 +632,7 @@ impl BindingTable {
                 .sum(),
             instances: self.instances_live,
             absolute_edges: self.abs_live,
-            dynamic_edges: self.dynamic.len(),
+            dynamic_edges: self.dynamic_live,
         }
     }
 
@@ -888,6 +923,16 @@ impl BindingTable {
                 self.free_abs(at);
             }
         }
+        for run in &mut self.dynamic {
+            let before = run.edges.len();
+            if run.state.is_some_and(|state| states.is_live(state)) {
+                run.edges.retain(|edge| store.arena().is_live(edge.node));
+            } else {
+                run.edges.clear();
+                run.state = None;
+            }
+            self.dynamic_live -= before - run.edges.len();
+        }
     }
 
     /// Drop instance `instance`, whose nodes are all freed.
@@ -1169,43 +1214,12 @@ fn canonical(
     }
 }
 
-/// Insert `(node, class)` into the dynamic run owned by dense state index
-/// `idx`, folding into an existing edge to the same node, else appending at
-/// the end of the run and shifting every later run right by one.
-fn insert_dynamic(
-    edges: &mut Vec<Binding>,
-    runs: &mut [Run],
-    idx: usize,
-    node: NodeId,
-    class: DirtyClass,
-) {
-    // An empty run has no meaningful start yet — its first edge appends at
-    // the end of the highest existing run below it.
-    if runs[idx].len == 0 {
-        let anchor = runs[..idx]
-            .iter()
-            .filter(|r| r.len > 0)
-            .map(|r| r.start + r.len)
-            .max()
-            .unwrap_or(0);
-        runs[idx].start = anchor;
-    }
-    let run = runs[idx];
-    let start = run.start as usize;
-    let end = start + run.len as usize;
-    for edge in &mut edges[start..end] {
-        if edge.node == node {
-            edge.class |= class;
-            return;
-        }
-    }
-    edges.insert(end, Binding { node, class });
-    runs[idx].len += 1;
-    for later in &mut runs[idx + 1..] {
-        if later.len > 0 && later.start as usize >= end {
-            later.start += 1;
-        }
-    }
+/// The dynamic edges of one cell slot: those of the cell `state` names,
+/// the cell of that generation.
+#[derive(Default)]
+struct DynamicRun {
+    state: Option<StateId>,
+    edges: Vec<Binding>,
 }
 
 #[cfg(test)]
@@ -1355,6 +1369,38 @@ mod tests {
         let c = table.counters();
         assert_eq!(c.dynamic_subscribe(), 3, "one per bind_dynamic call");
         assert_eq!(c.dynamic_fallback_nodes(), 2, "two distinct dynamic nodes");
+    }
+
+    #[test]
+    fn a_dynamic_edge_holds_for_its_cell_alone_and_unbinds() {
+        let mut states = StateStore::new();
+        let mut arena = NodeArena::new();
+        let mut table = BindingTable::new();
+        let (s, t) = (state(&mut states), state(&mut states));
+        let (a, b) = (node(&mut arena), node(&mut arena));
+        table.bind_dynamic(t, a, DirtyClass::PAINT);
+        table.bind_dynamic(s, a, DirtyClass::PAINT);
+        table.bind_dynamic(s, b, DirtyClass::LAYOUT);
+        assert_eq!(table.dynamic_for_state(s).len(), 2);
+        assert_eq!(table.dynamic_for_state(t).len(), 1, "each cell its own");
+
+        assert!(table.unbind_dynamic(s, a));
+        assert!(!table.unbind_dynamic(s, a), "already gone");
+        assert_eq!(table.dynamic_for_state(s)[0].node, b);
+        assert_eq!(table.footprint().dynamic_edges, 2);
+
+        // A cell taking a freed slot has none of the old cell's edges.
+        states.free(t);
+        let reused = state(&mut states);
+        assert_eq!(reused.index(), t.index(), "the slot is reused");
+        assert!(table.dynamic_for_state(reused).is_empty());
+        table.bind_dynamic(reused, b, DirtyClass::PAINT);
+        assert_eq!(table.dynamic_for_state(reused).len(), 1);
+        assert!(
+            table.dynamic_for_state(t).is_empty(),
+            "the stale id finds none"
+        );
+        assert_eq!(table.footprint().dynamic_edges, 2);
     }
 
     #[test]
@@ -1760,5 +1806,23 @@ mod instance_tests {
         }
         let marks: Vec<NodeId> = w.bindings.for_state(shared).map(|b| b.node).collect();
         assert_eq!(marks, [kept]);
+    }
+
+    #[test]
+    fn the_dynamic_edges_of_freed_nodes_are_swept_out() {
+        let mut w = World::new();
+        let shared = w.shared;
+        for _ in 0..4 * SWEEP_AFTER {
+            let node = BuildCx::with_parent(&mut w.store, &mut w.states, &mut w.bindings, w.root)
+                .leaf(LeafStyle::default())
+                .id();
+            w.bindings.bind_dynamic(shared, node, DirtyClass::PAINT);
+            w.free(node);
+        }
+        assert!(
+            w.bindings.footprint().dynamic_edges <= SWEEP_AFTER as usize,
+            "{} edges left",
+            w.bindings.footprint().dynamic_edges
+        );
     }
 }

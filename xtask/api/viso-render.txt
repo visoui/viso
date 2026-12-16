@@ -308,6 +308,7 @@ impl GradientLutAtlas :: pub fn epoch(&self) -> u32
 impl GradientLutAtlas :: pub fn format(&self) -> TextureFormat
 impl GradientLutAtlas :: pub fn new(rows: u32, texture: TextureId, format: TextureFormat) -> Self
 impl GradientLutAtlas :: pub fn pixels(&self) -> &[u8]
+impl GradientLutAtlas :: pub fn release(&mut self, live: impl IntoIterator<Item = f32>) -> u32
 impl GradientLutAtlas :: pub fn rows(&self) -> u32
 impl GradientLutAtlas :: pub fn take_dirty(&mut self) -> Option<(u32, u32, u32, u32, Vec<u8>)>
 impl GradientLutAtlas :: pub fn texture(&self) -> TextureId

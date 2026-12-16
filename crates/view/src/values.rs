@@ -238,13 +238,16 @@ pub fn __mount_values(
 
 /// Appends the cells the entries `control` delivers read in `scope` to `out`.
 /// A control whose styles follow interaction states reads the store's
-/// interaction cell besides, which the caller adds.
+/// interaction cell besides, which the caller adds. Returns whether an entry
+/// calls a closure value and so reads every cell of the view: a dynamic
+/// fallback.
 pub(crate) fn control_cells(
     control: &Control,
     scope: &Scope,
     host: &ViewHost,
     out: &mut Vec<StateId>,
-) {
+) -> bool {
+    let mut fallback = false;
     let look = control.look;
     let arms = control.arms.iter().flat_map(|arm| {
         let when = arm.when.iter().filter_map(|w| match *w {
@@ -355,8 +358,9 @@ pub(crate) fn control_cells(
             .iter()
             .flat_map(|r| r.properties.iter().map(|&(_, e)| e)),
     ) {
-        host.entry_cells(entry, scope, out);
+        fallback |= host.entry_cells(entry, scope, out);
     }
+    fallback
 }
 
 /// How many values a node shows: its value, the two entries beside it (a
@@ -724,15 +728,18 @@ impl Shown {
             parts: None,
             kind,
         };
-        shown.rescope(scope, host);
+        if shown.rescope(scope, host) {
+            cx.bindings.counters().record_dynamic_fallback();
+        }
         shown
     }
 
     /// Moves it into `scope`, as a region mount whose bindings changed does.
     /// It keeps the values it shows, so the next delivery skips equal ones.
-    pub(crate) fn rescope(&mut self, scope: Scope, host: &ViewHost) {
+    /// Returns whether an entry reads every cell, a dynamic fallback.
+    pub(crate) fn rescope(&mut self, scope: Scope, host: &ViewHost) -> bool {
         let mut deps = Vec::new();
-        control_cells(&self.control, &scope, host, &mut deps);
+        let fallback = control_cells(&self.control, &scope, host, &mut deps);
         deps.extend(self.interaction);
         deps.sort_unstable_by_key(|id| (id.index(), id.generation()));
         deps.dedup();
@@ -743,6 +750,7 @@ impl Shown {
         }
         self.scope = scope;
         self.deps = deps.into();
+        fallback
     }
 
     /// The cells its entries read, ascending, the interaction cell among

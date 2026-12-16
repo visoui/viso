@@ -66,6 +66,7 @@ impl BindingTable :: pub fn new() -> Self
 impl BindingTable :: pub fn rebuild_static(&mut self, edges: impl IntoIterator<Item = (StateId, Binding)>)
 impl BindingTable :: pub fn retain_static(&mut self, mut keep: impl FnMut(NodeId) -> bool)
 impl BindingTable :: pub fn template_bindings(&self, template: &Template) -> Option<Vec<TemplateBinding>>
+impl BindingTable :: pub fn unbind_dynamic(&mut self, state: StateId, node: NodeId) -> bool
 impl BorderLook :: pub fn is_plain(&self) -> bool
 impl BoxStyle :: pub const NONE: BoxStyle = BoxStyle
 impl BoxStyle :: pub const fn solid(fill: Rgba) -> Self
@@ -1027,6 +1028,7 @@ impl NodeStore :: pub fn videos(&self) -> &crate::video::VideoTable
 impl NodeStore :: pub fn videos_mut(&mut self) -> &mut crate::video::VideoTable
 impl NodeStore :: pub fn viewer_pan(&self, id: NodeId) -> Option<Vec2>
 impl NodeStore :: pub fn viewer_scale(&self, id: NodeId) -> Option<f32>
+impl NodeStore :: pub fn wake_effects(&mut self, node: NodeId)
 impl NodeStore :: pub fn wakes_due(&self) -> bool
 impl NodeStore :: pub fn warped_text(&self) -> impl Iterator<Item = (NodeId, f32)> + '_
 impl NodeStore :: pub fn watch(&mut self, id: NodeId, kinds: NoticeKinds, handler: NoticeHandler)
@@ -1109,6 +1111,7 @@ impl ReactiveCounters :: pub fn dynamic_binding_eval(&self) -> u64
 impl ReactiveCounters :: pub fn dynamic_fallback_nodes(&self) -> u64
 impl ReactiveCounters :: pub fn dynamic_subscribe(&self) -> u64
 impl ReactiveCounters :: pub fn record_dynamic_eval(&self, n: u64)
+impl ReactiveCounters :: pub fn record_dynamic_fallback(&self)
 impl ReactiveCounters :: pub fn record_static_eval(&self, n: u64)
 impl ReactiveCounters :: pub fn reset(&self)
 impl ReactiveCounters :: pub fn static_binding_eval(&self) -> u64
