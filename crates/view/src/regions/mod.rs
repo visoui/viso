@@ -490,6 +490,49 @@ impl Mount {
     }
 }
 
+/// Which of the new items keep their place: `old` holds each one's index
+/// among the old items, `None` for a new one, and the kept are those of one
+/// longest increasing run of them, which stay in order while every other
+/// item moves around them.
+fn kept_in_place(old: &[Option<usize>]) -> Vec<bool> {
+    let mut kept = vec![false; old.len()];
+    // In order already, as most patches leave them: every old one stays.
+    let mut last = None;
+    if old
+        .iter()
+        .flatten()
+        .all(|&at| last.replace(at).is_none_or(|l| l < at))
+    {
+        for (keep, at) in kept.iter_mut().zip(old) {
+            *keep = at.is_some();
+        }
+        return kept;
+    }
+    // Patience sorting: `tails[k]` ends the least-ending run of `k + 1`.
+    let mut tails: Vec<usize> = Vec::new();
+    let mut before = vec![usize::MAX; old.len()];
+    for (i, at) in old.iter().enumerate() {
+        let Some(at) = *at else {
+            continue;
+        };
+        let k = tails.partition_point(|&t| old[t].is_some_and(|o| o < at));
+        if k > 0 {
+            before[i] = tails[k - 1];
+        }
+        if k == tails.len() {
+            tails.push(i);
+        } else {
+            tails[k] = i;
+        }
+    }
+    let mut at = tails.last().copied();
+    while let Some(i) = at {
+        kept[i] = true;
+        at = (before[i] != usize::MAX).then_some(before[i]);
+    }
+    kept
+}
+
 fn first_of(slots: &[Slot]) -> Option<NodeId> {
     slots.iter().find_map(|slot| match slot {
         Slot::Node(id) => Some(*id),
@@ -770,7 +813,20 @@ impl Patch<'_, '_> {
                     && let Some(values) = self.iterate(entry, scope)
                     && let Some(keys) = self.keys(key, &values, scope)
                 {
-                    self.reconcile(region, items, values, keys, scope, parent);
+                    let kept = self.reconcile(region, items, values, keys, scope, parent);
+                    // The items no longest run of kept ones holds move into
+                    // place, last first, each before the item after it;
+                    // the rest stay where they are, so a row moved across
+                    // a long list moves alone.
+                    let mut at = anchor;
+                    for (item, &kept) in items.iter().zip(&kept).rev() {
+                        if !kept {
+                            self.place_slots(&item.frag.roots, parent, at);
+                        }
+                        if let Some(first) = first_of(&item.frag.roots) {
+                            at = Some(first);
+                        }
+                    }
                 }
                 let mut anchor = anchor;
                 for item in items.iter_mut().rev() {
@@ -983,7 +1039,10 @@ impl Patch<'_, '_> {
     }
 
     /// Reorders `items` into the order of `keys`, keeping the nodes of every
-    /// key still present, mounting the new keys and freeing the removed ones.
+    /// key still present, mounting the new keys and freeing the removed ones;
+    /// which items keep their place in the tree, on one longest run of kept
+    /// items still in their old order. A new item and every other kept one
+    /// is to move.
     fn reconcile(
         &mut self,
         region: u32,
@@ -992,12 +1051,13 @@ impl Patch<'_, '_> {
         keys: Vec<Key>,
         scope: &Scope,
         parent: NodeId,
-    ) {
+    ) -> Vec<bool> {
         let mut index: HashMap<&Key, usize> = HashMap::with_capacity(items.len());
         for (at, item) in items.iter().enumerate() {
             index.insert(&item.key, at);
         }
         let reused: Vec<Option<usize>> = keys.iter().map(|key| index.remove(key)).collect();
+        let kept = kept_in_place(&reused);
         // What `index` still holds no new item took: those go.
         let mut gone: Vec<usize> = index.into_values().collect();
         gone.sort_unstable();
@@ -1020,6 +1080,39 @@ impl Patch<'_, '_> {
             };
             items.push(item);
         }
+        kept
+    }
+
+    /// Links the nodes of `slots`, those of the regions among them
+    /// included, under `parent` right before `anchor`, in order; the first
+    /// of them, or `anchor` for none.
+    fn place_slots(
+        &mut self,
+        slots: &[Slot],
+        parent: NodeId,
+        mut anchor: Option<NodeId>,
+    ) -> Option<NodeId> {
+        for slot in slots.iter().rev() {
+            match slot {
+                Slot::Node(id) => {
+                    self.place(*id, parent, anchor);
+                    anchor = Some(*id);
+                }
+                Slot::Region(mount) => match &mount.content {
+                    Content::Arms {
+                        live: Some(frag), ..
+                    } => anchor = self.place_slots(&frag.roots, parent, anchor),
+                    Content::List(items) => {
+                        for item in items.iter().rev() {
+                            anchor = self.place_slots(&item.frag.roots, parent, anchor);
+                        }
+                    }
+                    // The rows sit on the list's canvas.
+                    Content::Arms { live: None, .. } | Content::Rows(_) => {}
+                },
+            }
+        }
+        anchor
     }
 
     /// The items a `for` iterates, or `None` after recording why not.
@@ -1780,6 +1873,27 @@ fn build_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_items_off_a_longest_kept_run_move() {
+        let kept = |old: &[Option<usize>]| -> Vec<usize> {
+            kept_in_place(old)
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| !**k)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        // The last of five moved to the front: it moves alone.
+        assert_eq!(kept(&[Some(4), Some(0), Some(1), Some(2), Some(3)]), [0]);
+        // The first moved to the end: it moves alone.
+        assert_eq!(kept(&[Some(1), Some(2), Some(3), Some(4), Some(0)]), [4]);
+        // In order, with a new item between: only the new one is placed.
+        assert_eq!(kept(&[Some(0), None, Some(1), Some(2)]), [1]);
+        // Reversed: all but one move.
+        assert_eq!(kept(&[Some(2), Some(1), Some(0)]).len(), 2);
+        assert!(kept(&[]).is_empty());
+    }
 
     #[test]
     fn a_key_names_only_stable_values() {
