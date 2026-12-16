@@ -180,6 +180,10 @@ pub trait StateWriter: crate::StateRead {
     /// live).
     fn set(&mut self, id: StateId, value: StateValue) -> bool;
 
+    /// A typed write: lands only in a cell of the value's kind.
+    #[doc(hidden)]
+    fn write_cell(&mut self, id: StateId, value: crate::typed_state::CellValue) -> bool;
+
     /// The built controls, which a control's handle reads its parts from.
     fn controls(&self) -> &crate::ControlTable;
 }
@@ -196,6 +200,11 @@ impl StateWriter for StateStore {
         StateStore::set(self, id, value)
     }
 
+    #[inline]
+    fn write_cell(&mut self, id: StateId, value: crate::typed_state::CellValue) -> bool {
+        StateStore::write_cell(self, id, value)
+    }
+
     fn controls(&self) -> &crate::ControlTable {
         &self.controls
     }
@@ -205,6 +214,11 @@ impl StateWriter for UpdateCx<'_> {
     #[inline]
     fn set(&mut self, id: StateId, value: StateValue) -> bool {
         UpdateCx::set(self, id, value)
+    }
+
+    #[inline]
+    fn write_cell(&mut self, id: StateId, value: crate::typed_state::CellValue) -> bool {
+        self.states.write_cell(id, value)
     }
 
     fn controls(&self) -> &crate::ControlTable {
@@ -218,6 +232,11 @@ impl StateWriter for EventCx<'_> {
         EventCx::set(self, id, value)
     }
 
+    #[inline]
+    fn write_cell(&mut self, id: StateId, value: crate::typed_state::CellValue) -> bool {
+        self.states.write_cell(id, value)
+    }
+
     fn controls(&self) -> &crate::ControlTable {
         &self.states.controls
     }
@@ -227,6 +246,11 @@ impl StateWriter for crate::reactive::EffectCx<'_> {
     #[inline]
     fn set(&mut self, id: StateId, value: StateValue) -> bool {
         crate::reactive::EffectCx::set(self, id, value)
+    }
+
+    #[inline]
+    fn write_cell(&mut self, id: StateId, value: crate::typed_state::CellValue) -> bool {
+        crate::reactive::EffectCx::write_cell(self, id, value)
     }
 
     fn controls(&self) -> &crate::ControlTable {
@@ -279,6 +303,13 @@ impl<'a> UpdateCx<'a> {
     #[inline]
     pub fn get(&self, id: StateId) -> Option<StateValue> {
         self.states.get(id)
+    }
+
+    /// The text of text cell `id`; `None` for a stale id or a cell holding
+    /// no text.
+    #[inline]
+    pub(crate) fn text(&self, id: StateId) -> Option<std::rc::Rc<str>> {
+        self.states.text(id)
     }
 
     /// Write a state value. The change is recorded in this frame's pending set
@@ -1145,6 +1176,13 @@ impl<'a> EventCx<'a> {
     #[inline]
     pub fn get(&self, id: StateId) -> Option<StateValue> {
         self.states.get(id)
+    }
+
+    /// The text of text cell `id`; `None` for a stale id or a cell holding
+    /// no text.
+    #[inline]
+    pub(crate) fn text(&self, id: StateId) -> Option<std::rc::Rc<str>> {
+        self.states.text(id)
     }
 
     /// The adaptive environment, as of the last settle.

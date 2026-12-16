@@ -347,6 +347,7 @@ impl Label :: pub fn outline(mut self, width: f32, color: Rgba) -> Self
 impl Label :: pub fn selectable(mut self) -> Self
 impl Label :: pub fn size(mut self, size: Sizing) -> Self
 impl Label :: pub fn span(mut self, range: std::ops::Range<usize>, style: SpanStyle) -> Self
+impl Label :: pub fn text_from(mut self, text: State<String>) -> Self
 impl Label :: pub fn weight(mut self, weight: FontWeight) -> Self
 impl Label :: pub fn wrap(mut self) -> Self
 impl LazyGrid :: pub fn full_line(self, is_full: impl Fn(usize) -> bool + 'static) -> Self

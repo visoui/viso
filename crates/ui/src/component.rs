@@ -8431,6 +8431,20 @@ struct GridNames {
     areas: Option<crate::grid::GridAreas>,
 }
 
+/// A build reads what its cells hold now; one without a state store reads
+/// nothing.
+impl crate::StateRead for BuildCx<'_> {
+    #[inline]
+    fn read(&mut self, id: StateId) -> Option<StateValue> {
+        self.states.as_deref().and_then(|states| states.get(id))
+    }
+
+    #[inline]
+    fn read_text(&mut self, id: StateId) -> Option<Rc<str>> {
+        self.states.as_deref().and_then(|states| states.text(id))
+    }
+}
+
 impl<'a> BuildCx<'a> {
     /// Start a node-only build against `store`. The store should be empty or
     /// freshly [`NodeStore::clear`]ed. The cx has no reactive stores; calling
@@ -9712,10 +9726,45 @@ impl<'a> BuildCx<'a> {
 
     /// Allocate a typed state cell holding `initial`: a [`State<T>`](crate::State)
     /// whose reads and writes take and give a `T`. Otherwise as [`BuildCx::state`],
-    /// warm-restart carry included.
+    /// warm-restart carry included for every kind but `String`, whose cell
+    /// starts from `initial`.
     #[cfg_attr(feature = "hot-reload", track_caller)]
     pub fn state_of<T: crate::StateKind>(&mut self, initial: T) -> crate::State<T> {
-        crate::State::from_id(self.state(initial.into_value()))
+        crate::State::from_id(match initial.__into_cell() {
+            crate::typed_state::CellValue::Scalar(value) => self.state(value),
+            crate::typed_state::CellValue::Text(text) => self
+                .states
+                .as_mut()
+                .expect("state_of() requires a with_reactive BuildCx")
+                .alloc_text_local(text),
+        })
+    }
+
+    /// A cell holding what `derive` makes of the cells it reads through its
+    /// [`ComputeCx`](crate::ComputeCx): made now, and again in the flush of
+    /// any frame that changes one of them, before what reads the cell reads
+    /// it, so a frame shows the value its writes lead to. A result equal to
+    /// the cell's value changes nothing downstream. Read it as any
+    /// [`State`](crate::State); a computed may read another. It lives as the
+    /// cells [`BuildCx::state`] makes do, and `derive` goes with its cell.
+    /// `derive` must be pure: it reads, and writes nothing.
+    pub fn computed<T: crate::StateKind>(
+        &mut self,
+        mut derive: impl FnMut(&mut crate::ComputeCx<'_>) -> T + 'static,
+    ) -> crate::State<T> {
+        let states = self
+            .states
+            .as_deref_mut()
+            .expect("computed() requires a BuildCx with a state store");
+        let id = match crate::reactive::evaluate(states, &mut derive).__into_cell() {
+            crate::typed_state::CellValue::Scalar(value) => states.alloc_local(value),
+            crate::typed_state::CellValue::Text(text) => states.alloc_text_local(text),
+        };
+        states.derived.push(crate::reactive::Derivation {
+            cell: id,
+            eval: Box::new(move |cx| derive(cx).__into_cell()),
+        });
+        crate::State::from_id(id)
     }
 
     /// A cell a `component!` or `view!` expansion allocates: one of the

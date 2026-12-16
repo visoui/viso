@@ -22,8 +22,8 @@ use viso_ui::ColorToken;
 
 use viso_ui::{
     BoxStyle, BuildCx, Component, EventCx, FieldLook, FontFamily, FontSize, FontSlant, FontWeight,
-    Handle, LeafStyle, Length, LengthTerms, Rgba, Role, Semantics, Sizing, SpanStyle, TextAlign,
-    TextOutline, TextOverflow, TextRequest, TextSpan, TextStyle, field_input,
+    Handle, LeafStyle, Length, LengthTerms, Rgba, Role, Semantics, Sizing, SpanStyle, State,
+    TextAlign, TextOutline, TextOverflow, TextRequest, TextSpan, TextStyle, field_input,
 };
 
 /// The default label font size in logical pixels.
@@ -87,7 +87,8 @@ impl Default for LabelStyle {
 /// ```
 ///
 /// Invalidation: `Label` declares a text request that the shaping tier turns
-/// into node content; changing the text is expressed by rebuilding the label.
+/// into node content; a label [shown from a text cell](Label::text_from)
+/// shapes again when the cell changes, and any other is rebuilt to change.
 /// Semantics are [`Role::Label`] with
 /// the visible text as the accessible name.
 pub struct Label {
@@ -103,6 +104,8 @@ pub struct Label {
     on_link: Option<LinkHandler>,
     /// Whether its text can be selected and copied.
     selectable: bool,
+    /// The text cell whose text it shows in place of `text`.
+    source: Option<State<String>>,
 }
 
 /// What a label runs with where an activated link leads.
@@ -119,6 +122,7 @@ pub fn label(text: impl Into<String>) -> Label {
         spans: Vec::new(),
         on_link: None,
         selectable: false,
+        source: None,
     }
 }
 
@@ -218,6 +222,16 @@ impl Label {
     /// focus leaves. Needs a [`BuildCx::with_reactive`] cx.
     pub fn selectable(mut self) -> Self {
         self.selectable = true;
+        self
+    }
+
+    /// Show the text `text` holds in place of its own, following it as it
+    /// changes: a change shapes and lays out the label again and renames it,
+    /// rebuilding nothing. Its spans, which stretch over its own text, go.
+    /// Needs a [`BuildCx::with_reactive`] cx; without one it shows its own
+    /// text.
+    pub fn text_from(mut self, text: State<String>) -> Self {
+        self.source = Some(text);
         self
     }
 
@@ -338,8 +352,14 @@ impl Label {
             size: self.style.size,
             style: BoxStyle::NONE,
         };
-        let request = self.request();
-        let multiline = self.style.soft_wrap || self.text.contains('\n');
+        let mut request = self.request();
+        let source = self.source.filter(|_| cx.is_reactive());
+        if let Some(source) = source {
+            request.text = source.get(cx).unwrap_or_default();
+            request.spans.clear();
+        }
+        let template = source.map(|_| request.clone());
+        let multiline = self.style.soft_wrap || request.text.contains('\n');
         let handle = if self.selectable {
             let handle = cx.text_input(
                 leaf,
@@ -362,8 +382,28 @@ impl Label {
         };
         cx.semantics(
             handle,
-            Semantics::role(Role::Label).with_label(self.text.clone()),
+            Semantics::role(Role::Label).with_label(match &template {
+                Some(request) => request.text.clone(),
+                None => self.text.clone(),
+            }),
         );
+        if let (Some(source), Some(template)) = (source, template) {
+            let node = handle.id();
+            cx.structure(|s| {
+                s.store
+                    .add_structure_hook(node, [source.id()], move |s, _| {
+                        if let Some(text) = source.get(s) {
+                            s.store.set_text(
+                                node,
+                                TextRequest {
+                                    text,
+                                    ..template.clone()
+                                },
+                            );
+                        }
+                    });
+            });
+        }
         let on_link = self.on_link.clone();
         if self.selectable || on_link.is_some() {
             let selectable = self.selectable;

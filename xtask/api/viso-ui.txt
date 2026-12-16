@@ -135,13 +135,16 @@ impl ComboParts :: pub fn text(&self) -> String
 impl Commit :: pub fn run(self, cx: &mut UpdateCx<'_>)
 impl ComputedId :: pub fn generation(self) -> u32
 impl ComputedId :: pub fn index(self) -> u32
+impl ComputedStore :: pub fn adopt(&mut self, states: &mut StateStore) -> u32
 impl ComputedStore :: pub fn alloc( &mut self, node: NodeId, class: DirtyClass, eval: impl FnMut(&mut ComputeCx<'_>) -> StateValue + 'static, ) -> ComputedId
+impl ComputedStore :: pub fn cells_live(&self) -> usize
 impl ComputedStore :: pub fn eval(&mut self, id: ComputedId, states: &StateStore) -> bool
 impl ComputedStore :: pub fn free(&mut self, id: ComputedId) -> bool
 impl ComputedStore :: pub fn is_live(&self, id: ComputedId) -> bool
 impl ComputedStore :: pub fn new() -> Self
+impl ComputedStore :: pub fn sweep(&mut self, states: &StateStore)
 impl ComputedStore :: pub fn value(&self, id: ComputedId) -> Option<StateValue>
-impl ComputedStore :: pub fn wake_computed( &mut self, changed: &[StateId], states: &StateStore, nodes: &mut NodeStore, ) -> u32
+impl ComputedStore :: pub fn wake_computed( &mut self, changed: &[StateId], states: &mut StateStore, nodes: &mut NodeStore, ) -> u32
 impl Content :: pub fn baseline(&self) -> Option<f32>
 impl Content :: pub fn min_width(&self) -> f32
 impl Content :: pub fn natural(&self) -> Vec2
@@ -1243,6 +1246,7 @@ impl StateId :: pub fn generation(self) -> u32
 impl StateId :: pub fn index(self) -> u32
 impl StateStore :: pub fn alloc(&mut self, initial: StateValue) -> StateId
 impl StateStore :: pub fn alloc_local(&mut self, initial: StateValue) -> StateId
+impl StateStore :: pub fn alloc_text_local(&mut self, text: Rc<str>) -> StateId
 impl StateStore :: pub fn anchor_cell(&mut self, anchor: AnchorId, field: EnvField) -> Option<StateId>
 impl StateStore :: pub fn anchor_env(&mut self, node: NodeId, wake: Option<StateId>) -> AnchorId
 impl StateStore :: pub fn ask_color_scheme(&mut self, scheme: Option<ColorScheme>)
@@ -1252,8 +1256,10 @@ impl StateStore :: pub fn env(&self) -> &AdaptiveEnv
 impl StateStore :: pub fn env_cell(&mut self, field: EnvField) -> Option<StateId>
 impl StateStore :: pub fn epoch(&self) -> u64
 impl StateStore :: pub fn free(&mut self, id: StateId) -> bool
+impl StateStore :: pub fn freed_count(&self) -> u64
 impl StateStore :: pub fn get(&self, id: StateId) -> Option<StateValue>
 impl StateStore :: pub fn handle<H: crate::ControlHandle>(&mut self) -> H
+impl StateStore :: pub fn has_derived(&self) -> bool
 impl StateStore :: pub fn has_pending(&self) -> bool
 impl StateStore :: pub fn id_for_key(&self, key: StateKey) -> Option<StateId>
 impl StateStore :: pub fn is_live(&self, id: StateId) -> bool
@@ -1268,6 +1274,7 @@ impl StateStore :: pub fn pad_avoiding(&mut self, nodes: &mut NodeStore) -> bool
 impl StateStore :: pub fn release_anchor(&mut self, anchor: AnchorId) -> bool
 impl StateStore :: pub fn set(&mut self, id: StateId, value: StateValue) -> bool
 impl StateStore :: pub fn set_size_class_policy(&mut self, policy: SizeClassPolicy)
+impl StateStore :: pub fn set_text(&mut self, id: StateId, text: Rc<str>) -> bool
 impl StateStore :: pub fn set_theme(&mut self, theme: ThemeValue)
 impl StateStore :: pub fn settle_env(&mut self, nodes: &NodeStore) -> bool
 impl StateStore :: pub fn shared(&self) -> &SharedStates
@@ -1276,10 +1283,12 @@ impl StateStore :: pub fn slot_count(&self) -> usize
 impl StateStore :: pub fn take_color_scheme_ask(&mut self) -> Option<Option<ColorScheme>>
 impl StateStore :: pub fn take_pending(&mut self, out: &mut Vec<StateId>)
 impl StateStore :: pub fn take_window_title_ask(&mut self) -> Option<String>
+impl StateStore :: pub fn text(&self, id: StateId) -> Option<Rc<str>>
 impl StateStore :: pub fn touch(&mut self, id: StateId) -> bool
 impl StateStore :: pub fn unmark_adaptive_scope(&mut self, node: NodeId) -> bool
 impl StateStore :: pub fn unmark_avoiding(&mut self, node: NodeId) -> bool
 impl StateStore :: pub fn update_env(&mut self, change: impl FnOnce(&mut Environment)) -> bool
+impl StateStore :: pub fn write_cell(&mut self, id: StateId, value: CellValue) -> bool
 impl StepHalf :: pub const fn token(self) -> u32
 impl StepHalf :: pub fn of_token(token: u32) -> Option<StepHalf>
 impl StepInput :: pub fn apply( self, value: f64, step: f64, min: Option<f64>, max: Option<f64>, wrap: bool, ) -> Option<f64>
@@ -1441,6 +1450,7 @@ impl<'a> BuildCx<'a> :: pub fn check_mark(&mut self, handle: Handle, mark: Check
 impl<'a> BuildCx<'a> :: pub fn chrome(&self) -> ChromeContext
 impl<'a> BuildCx<'a> :: pub fn clip(&mut self, handle: Handle, clip: bool) -> Handle
 impl<'a> BuildCx<'a> :: pub fn component(&mut self, component: &(impl Component + ?Sized)) -> Handle
+impl<'a> BuildCx<'a> :: pub fn computed<T: crate::StateKind>( &mut self, mut derive: impl FnMut(&mut crate::ComputeCx<'_>) -> T + 'static, ) -> crate::State<T>
 impl<'a> BuildCx<'a> :: pub fn count_clicks(&mut self, handle: Handle) -> Handle
 impl<'a> BuildCx<'a> :: pub fn cursor(&mut self, handle: Handle, cursor: crate::cursor::CursorIcon) -> Handle
 impl<'a> BuildCx<'a> :: pub fn drag_axis(&mut self, handle: Handle, axis: Option<crate::layout::Axis>) -> Handle
@@ -1525,6 +1535,7 @@ impl<'a> BuildCx<'a> :: pub fn with_parent( store: &'a mut NodeStore, states: &'
 impl<'a> BuildCx<'a> :: pub fn with_reactive( store: &'a mut NodeStore, states: &'a mut StateStore, bindings: &'a mut BindingTable, lists: &'a mut crate::virtual_list::VirtualLists, text_edits: &'a mut crate::text_edit::TextEdits, projectors: &'a mut SemanticProjector, ) -> Self
 impl<'a> BuildCx<'a> :: pub fn with_states(mut self, states: &'a mut StateStore) -> Self
 impl<'a> ComputeCx<'a> :: pub fn env(&self) -> &crate::adaptive::AdaptiveEnv
+impl<'a> ComputeCx<'a> :: pub fn env_of(&mut self, field: crate::adaptive::EnvField) -> &crate::adaptive::AdaptiveEnv
 impl<'a> ComputeCx<'a> :: pub fn get(&mut self, id: StateId) -> Option<StateValue>
 impl<'a> ComputeCx<'a> :: pub fn peek(&self, id: StateId) -> Option<StateValue>
 impl<'a> ComputeCx<'a> :: pub fn state_epoch(&self) -> u64
@@ -3737,11 +3748,10 @@ pub trait PartWrites :: fn set_active_descendant(&mut self, id: NodeId, active: 
 pub trait PartWrites :: fn set_hidden(&mut self, id: NodeId, hidden: bool)
 pub trait PartWrites :: fn set_semantics(&mut self, id: NodeId, semantics: Semantics)
 pub trait PartWrites :: fn set_text(&mut self, id: NodeId, request: TextRequest)
-pub trait StateKind: Copy + 'static
-pub trait StateKind: Copy + 'static :: fn from_value(value: StateValue) -> Option<Self>
-pub trait StateKind: Copy + 'static :: fn into_value(self) -> StateValue
+pub trait StateKind: Clone + 'static
 pub trait StateRead
 pub trait StateRead :: fn read(&mut self, id: StateId) -> Option<StateValue>
+pub trait StateRead :: fn read_text(&mut self, id: StateId) -> Option<Rc<str>>
 pub trait StateWriter: crate::StateRead
 pub trait StateWriter: crate::StateRead :: fn controls(&self) -> &crate::ControlTable
 pub trait StateWriter: crate::StateRead :: fn set(&mut self, id: StateId, value: StateValue) -> bool

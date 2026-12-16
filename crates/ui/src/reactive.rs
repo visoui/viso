@@ -97,13 +97,19 @@ impl EffectId {
 #[derive(Debug, Default)]
 pub struct DepCursor {
     deps: Vec<StateId>,
+    /// The window-wide environment fields read whose revision cells were
+    /// not made yet, by tag.
+    env: u32,
 }
 
 impl DepCursor {
     /// A fresh, empty cursor.
     #[inline]
     fn new() -> Self {
-        Self { deps: Vec::new() }
+        Self {
+            deps: Vec::new(),
+            env: 0,
+        }
     }
 
     /// Clear the recorded dependencies, keeping the backing capacity so a reused
@@ -111,6 +117,20 @@ impl DepCursor {
     #[inline]
     fn reset(&mut self) {
         self.deps.clear();
+        self.env = 0;
+    }
+
+    /// Record the revision cells of the environment fields read before they
+    /// were made, making them.
+    fn record_env(&mut self, states: &mut StateStore) {
+        for field in crate::adaptive::EnvField::ALL {
+            if self.env & 1 << field.tag() != 0
+                && let Some(cell) = states.env_cell(field)
+            {
+                self.record(cell);
+            }
+        }
+        self.env = 0;
     }
 
     /// Record a dependency, deduplicating.
@@ -160,9 +180,30 @@ impl<'a> ComputeCx<'a> {
         self.states.get(id)
     }
 
+    /// The text of text cell `id`, recorded as `get` records.
+    #[inline]
+    pub(crate) fn text(&mut self, id: StateId) -> Option<std::rc::Rc<str>> {
+        self.cursor.record(id);
+        self.states.text(id)
+    }
+
     /// The adaptive environment; reading it records no dependency.
     #[inline]
     pub fn env(&self) -> &crate::adaptive::AdaptiveEnv {
+        self.states.env()
+    }
+
+    /// The adaptive environment, read for window-wide field `field`: a
+    /// change of the field re-evaluates the reader. A field anchored at a
+    /// node (constraints, size class) is not window-wide and records
+    /// nothing.
+    pub fn env_of(&mut self, field: crate::adaptive::EnvField) -> &crate::adaptive::AdaptiveEnv {
+        if !field.anchored() {
+            match self.states.env().cell_of(field) {
+                Some(cell) => self.cursor.record(cell),
+                None => self.cursor.env |= 1 << field.tag(),
+            }
+        }
         self.states.env()
     }
 
@@ -172,6 +213,13 @@ impl<'a> ComputeCx<'a> {
     pub fn state_epoch(&self) -> u64 {
         self.states.epoch()
     }
+}
+
+/// What `f` makes of `states` now, its reads recorded nowhere: the first
+/// value of a derivation a build makes, before the flush adopts it.
+pub(crate) fn evaluate<T>(states: &StateStore, f: &mut impl FnMut(&mut ComputeCx<'_>) -> T) -> T {
+    let mut cursor = DepCursor::new();
+    f(&mut ComputeCx::new(states, &mut cursor))
 }
 
 /// The context an [`Effect`] body runs in: it reads state like a
@@ -222,6 +270,20 @@ impl EffectCx<'_> {
         self.states.set(id, value)
     }
 
+    /// A typed write, as [`StateStore::write_cell`] makes it.
+    #[inline]
+    pub(crate) fn write_cell(&mut self, id: StateId, value: crate::typed_state::CellValue) -> bool {
+        self.written.push(id.index());
+        self.states.write_cell(id, value)
+    }
+
+    /// The text of text cell `id`, recorded as `get` records.
+    #[inline]
+    pub(crate) fn text(&mut self, id: StateId) -> Option<std::rc::Rc<str>> {
+        self.cursor.record(id);
+        self.states.text(id)
+    }
+
     /// [`StateStore::touch`](crate::StateStore::touch): what reads `id`
     /// reads it again, as after a write.
     #[doc(hidden)]
@@ -270,6 +332,28 @@ pub type Cleanup = Box<dyn FnOnce()>;
 /// and returns the derived value. `FnMut` so a body may own mutable scratch,
 /// but its reads are pure with respect to the store.
 type EvalFn = Box<dyn FnMut(&mut ComputeCx<'_>) -> StateValue>;
+
+/// The body of a derivation that writes a cell, its value erased.
+type DeriveFn = Box<dyn FnMut(&mut ComputeCx<'_>) -> crate::typed_state::CellValue>;
+
+/// A derivation a build made, waiting for the flush to adopt it: the cell it
+/// writes and its body.
+pub(crate) struct Derivation {
+    pub(crate) cell: StateId,
+    pub(crate) eval: DeriveFn,
+}
+
+/// Where a derivation's value goes.
+enum Body {
+    /// Into `node`'s `class` dirtying, the value cached in the slot.
+    Node {
+        node: NodeId,
+        class: DirtyClass,
+        eval: EvalFn,
+    },
+    /// Into `cell`, which caches it.
+    Cell { cell: StateId, eval: DeriveFn },
+}
 
 /// The boxed body of an [`Effect`]: runs for effect and returns an optional
 /// [`Cleanup`] the next restart (or cancellation) runs first.
@@ -362,16 +446,13 @@ impl PendingProjections {
 /// contract the read-only context makes hard to break. The store caches the last
 /// result and the recorded dependency set.
 struct ComputedSlot {
-    /// The cached last result. `None` before the first evaluation.
+    /// The cached last result of a node derivation. `None` before the first
+    /// evaluation.
     value: Option<StateValue>,
-    /// The node whose dirty classes this derivation drives when it changes.
-    node: NodeId,
-    /// The dirty classes to mark on `node` when the value changes.
-    class: DirtyClass,
+    /// The pure derivation body and where its value goes.
+    body: Body,
     /// The dependency set recorded at the last evaluation.
     deps: Vec<StateId>,
-    /// The pure derivation body.
-    eval: EvalFn,
     generation: u32,
     occupied: bool,
 }
@@ -439,6 +520,10 @@ pub struct ComputedStore {
     /// Reused dependency cursor for the derivation bodies' reads, so an eval
     /// allocates nothing.
     cursor: DepCursor,
+    /// How many live derivations write a cell.
+    cells_live: usize,
+    /// The state store's freed-cell count at the last sweep.
+    swept: u64,
 }
 
 impl ComputedStore {
@@ -456,16 +541,21 @@ impl ComputedStore {
         class: DirtyClass,
         eval: impl FnMut(&mut ComputeCx<'_>) -> StateValue + 'static,
     ) -> ComputedId {
-        let eval: EvalFn = Box::new(eval);
+        self.alloc_body(Body::Node {
+            node,
+            class,
+            eval: Box::new(eval),
+        })
+    }
+
+    fn alloc_body(&mut self, body: Body) -> ComputedId {
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             debug_assert!(!slot.occupied);
             slot.occupied = true;
             slot.value = None;
-            slot.node = node;
-            slot.class = class;
+            slot.body = body;
             slot.deps.clear();
-            slot.eval = eval;
             ComputedId {
                 index,
                 generation: slot.generation,
@@ -474,16 +564,97 @@ impl ComputedStore {
             let index = self.slots.len() as u32;
             self.slots.push(ComputedSlot {
                 value: None,
-                node,
-                class,
+                body,
                 deps: Vec::new(),
-                eval,
                 generation: 0,
                 occupied: true,
             });
             ComputedId {
                 index,
                 generation: 0,
+            }
+        }
+    }
+
+    /// Take on the derivations builds made since the last call, each
+    /// evaluated once now: what it read becomes what wakes it, and its cell
+    /// takes the value, should a write since its build have moved it.
+    /// Returns how many it took.
+    pub fn adopt(&mut self, states: &mut StateStore) -> u32 {
+        if states.derived.is_empty() {
+            return 0;
+        }
+        let derived = core::mem::take(&mut states.derived);
+        let taken = derived.len() as u32;
+        for Derivation { cell, eval } in derived {
+            if !states.is_live(cell) {
+                continue;
+            }
+            let id = self.alloc_body(Body::Cell { cell, eval });
+            self.cells_live += 1;
+            self.derive(id, states);
+        }
+        taken
+    }
+
+    /// Re-evaluate derivation `id` into its cell. Returns whether the cell
+    /// took a new value. A derivation whose cell is gone is freed.
+    fn derive(&mut self, id: ComputedId, states: &mut StateStore) -> bool {
+        let cell = match self.slots.get(id.index as usize) {
+            Some(ComputedSlot {
+                occupied: true,
+                generation,
+                body: Body::Cell { cell, .. },
+                ..
+            }) if *generation == id.generation => *cell,
+            _ => return false,
+        };
+        if !states.is_live(cell) {
+            self.free(id);
+            return false;
+        }
+        let Body::Cell { eval, .. } = &mut self.slots[id.index as usize].body else {
+            return false;
+        };
+        let cursor = &mut self.cursor;
+        cursor.reset();
+        let next = {
+            let mut cx = ComputeCx::new(&*states, cursor);
+            eval(&mut cx)
+        };
+        let mut cursor = core::mem::take(&mut self.cursor);
+        cursor.record_env(states);
+        self.refresh_deps(id, cursor.deps());
+        self.cursor = cursor;
+        let epoch = states.epoch();
+        states.write_cell(cell, next);
+        states.epoch() != epoch
+    }
+
+    /// How many live derivations write a cell.
+    pub fn cells_live(&self) -> usize {
+        self.cells_live
+    }
+
+    /// Free the derivations whose cell is gone, once enough cells were
+    /// freed since the last sweep that some may be: a derivation nothing
+    /// wakes would otherwise hold its body for good.
+    pub fn sweep(&mut self, states: &StateStore) {
+        let freed = states.freed_count();
+        if self.cells_live == 0 || freed.saturating_sub(self.swept) < self.cells_live as u64 {
+            return;
+        }
+        self.swept = freed;
+        for index in 0..self.slots.len() {
+            let slot = &self.slots[index];
+            if let (true, Body::Cell { cell, .. }) = (slot.occupied, &slot.body)
+                && !states.is_live(*cell)
+            {
+                let id = ComputedId {
+                    index: index as u32,
+                    generation: slot.generation,
+                };
+                self.free(id);
             }
         }
     }
@@ -497,6 +668,9 @@ impl ComputedStore {
                 // write to a former dependency cannot name a stale derivation.
                 self.deindex(id);
                 let slot = &mut self.slots[id.index as usize];
+                if matches!(slot.body, Body::Cell { .. }) {
+                    self.cells_live -= 1;
+                }
                 slot.occupied = false;
                 slot.generation = slot.generation.wrapping_add(1);
                 slot.deps.clear();
@@ -550,11 +724,14 @@ impl ComputedStore {
             return false;
         }
 
+        let Body::Node { eval, .. } = &mut slot.body else {
+            return false;
+        };
         let cursor = &mut self.cursor;
         cursor.reset();
         let next = {
             let mut cx = ComputeCx::new(states, cursor);
-            (slot.eval)(&mut cx)
+            eval(&mut cx)
         };
         let cursor = core::mem::take(&mut self.cursor);
         self.refresh_deps(id, cursor.deps());
@@ -583,7 +760,7 @@ impl ComputedStore {
     pub fn wake_computed(
         &mut self,
         changed: &[StateId],
-        states: &StateStore,
+        states: &mut StateStore,
         nodes: &mut NodeStore,
     ) -> u32 {
         // Gather the affected derivations into the reused scratch, deduplicating
@@ -614,14 +791,24 @@ impl ComputedStore {
         let mut targets = core::mem::take(&mut self.wake_scratch);
         let mut dirtied = 0;
         for &c in &targets {
+            if matches!(
+                self.slots.get(c.index as usize).map(|slot| &slot.body),
+                Some(Body::Cell { .. })
+            ) {
+                // Its cell's change wakes what reads it in the next round.
+                if self.derive(c, states) {
+                    dirtied += 1;
+                }
+                continue;
+            }
             // A stale id here means the derivation was freed since indexing;
             // `eval` rejects it, so nothing dirties on a dead derivation.
             if self.eval(c, states)
                 && let Some(slot) = self.slots.get(c.index as usize)
                 && slot.occupied
                 && slot.generation == c.generation
+                && let Body::Node { node, class, .. } = slot.body
             {
-                let (node, class) = (slot.node, slot.class);
                 let cause = nodes.set_dirty_cause(crate::dirty::DirtyCause::Computed);
                 nodes.mark_dirty(node, class);
                 nodes.set_dirty_cause(cause);
@@ -1791,7 +1978,7 @@ mod tests {
         let mut changed = Vec::new();
         states.take_pending(&mut changed);
         assert_eq!(
-            computed.wake_computed(&changed, &states, &mut store),
+            computed.wake_computed(&changed, &mut states, &mut store),
             0,
             "unchanged derivation dirties nothing"
         );
@@ -1804,7 +1991,7 @@ mod tests {
         states.set(n, StateValue::Int(42));
         changed.clear();
         states.take_pending(&mut changed);
-        assert_eq!(computed.wake_computed(&changed, &states, &mut store), 1);
+        assert_eq!(computed.wake_computed(&changed, &mut states, &mut store), 1);
         assert!(
             store.dirty(sink).contains(DirtyClass::PAINT),
             "changed derivation dirties its node's class"
@@ -1839,7 +2026,7 @@ mod tests {
         states.set(gate, StateValue::Bool(false));
         let mut changed = Vec::new();
         states.take_pending(&mut changed);
-        assert_eq!(computed.wake_computed(&changed, &states, &mut store), 1);
+        assert_eq!(computed.wake_computed(&changed, &mut states, &mut store), 1);
         store.clear_dirty();
 
         // Writing `inner` now wakes nothing — it is no longer a dependency.
@@ -1847,7 +2034,7 @@ mod tests {
         changed.clear();
         states.take_pending(&mut changed);
         assert_eq!(
-            computed.wake_computed(&changed, &states, &mut store),
+            computed.wake_computed(&changed, &mut states, &mut store),
             0,
             "dropped dep stops waking"
         );
@@ -1872,7 +2059,7 @@ mod tests {
         let mut changed = Vec::new();
         states.take_pending(&mut changed);
         assert_eq!(
-            computed.wake_computed(&changed, &states, &mut store),
+            computed.wake_computed(&changed, &mut states, &mut store),
             0,
             "a freed derivation is out of the reverse index"
         );

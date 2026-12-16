@@ -110,7 +110,9 @@ impl std::fmt::Display for ReactiveCycle {
 /// Each round runs, over the cells written since the last:
 ///
 /// 1. the derivations, first, so a memo-gated re-evaluation dirties its node
-///    only when its value changed, before Measure/Layout;
+///    or writes its cell only when its value changed, before Measure/Layout
+///    (those builds made since the last round are adopted first, and a cell
+///    one writes wakes what reads it in the next round);
 /// 2. the direct bindings, turning each changed cell into targeted node
 ///    dirtying through the compiled static and dynamic-script edges;
 /// 3. the structure hooks, after the bindings so a node a hook frees has taken
@@ -137,7 +139,14 @@ pub fn settle_states(
     let mut rounds = 0;
     store.sync_interactions(states);
     store.settle_frame_clients(states);
-    while states.has_pending() || store.has_pending_effects() || store.has_pending_projections() {
+    while states.has_pending()
+        || store.has_pending_effects()
+        || store.has_pending_projections()
+        || states.has_derived()
+    {
+        // The derivations built since the last round take on what they read,
+        // their cells what a write since moved them to.
+        computeds.adopt(states);
         changed.clear();
         states.take_pending(changed);
         if rounds == SETTLE_ROUNDS {
@@ -171,6 +180,7 @@ pub fn settle_states(
     // and the projections of the nodes it freed go.
     bindings.collect(store, states);
     projectors.sweep(store);
+    computeds.sweep(states);
     states.controls.settle();
     changed.clear();
     Ok(rounds)
@@ -760,6 +770,111 @@ mod tests {
         );
         assert_eq!(height(&stores), Some(70.0));
         assert_eq!(tree.frame(&mut stores), Ok(0));
+    }
+
+    /// A build of `f` over the stores' state store.
+    fn build<R>(stores: &mut Stores, f: impl FnOnce(&mut BuildCx<'_>) -> R) -> R {
+        let mut cx = BuildCx::new(&mut stores.store).with_states(&mut stores.states);
+        f(&mut cx)
+    }
+
+    #[test]
+    fn a_computed_follows_what_it_reads_in_the_frame_that_changes_it() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let mut stores = Stores::default();
+        let evals = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&evals);
+        let (count, left, right, top) = build(&mut stores, |cx| {
+            let count = cx.state_of(1);
+            let left = cx.computed(move |cx| count.get(cx).unwrap_or(0) + 1);
+            let right = cx.computed(move |cx| count.get(cx).unwrap_or(0) * 10);
+            let top = cx.computed(move |cx| {
+                counted.set(counted.get() + 1);
+                left.get(cx).unwrap_or(0) + right.get(cx).unwrap_or(0)
+            });
+            (count, left, right, top)
+        });
+        assert_eq!(top.get(&mut stores.states), Some(12), "made as it is built");
+        stores.settle().expect("settles");
+        let adopted = evals.get();
+        count.set(&mut stores.states, 2);
+        stores.settle().expect("settles");
+        assert_eq!(
+            (
+                left.get(&mut stores.states),
+                right.get(&mut stores.states),
+                top.get(&mut stores.states)
+            ),
+            (Some(3), Some(20), Some(23))
+        );
+        assert_eq!(evals.get() - adopted, 1, "the diamond's top evaluates once");
+    }
+
+    #[test]
+    fn a_computed_whose_result_stands_wakes_nothing_downstream() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let mut stores = Stores::default();
+        let evals = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&evals);
+        let (count, odd, shown) = build(&mut stores, |cx| {
+            let count = cx.state_of(2);
+            let odd = cx.computed(move |cx| count.get(cx).unwrap_or(0) % 2 == 1);
+            let shown = cx.computed(move |cx| {
+                counted.set(counted.get() + 1);
+                if odd.get(cx) == Some(true) {
+                    String::from("odd")
+                } else {
+                    String::from("even")
+                }
+            });
+            (count, odd, shown)
+        });
+        stores.settle().expect("settles");
+        let before = evals.get();
+        count.set(&mut stores.states, 4);
+        stores.settle().expect("settles");
+        assert_eq!(
+            evals.get(),
+            before,
+            "odd stood, so what reads it did not run"
+        );
+        count.set(&mut stores.states, 5);
+        stores.settle().expect("settles");
+        assert_eq!(odd.get(&mut stores.states), Some(true));
+        assert_eq!(shown.get(&mut stores.states).as_deref(), Some("odd"));
+    }
+
+    #[test]
+    fn a_computed_reading_the_environment_follows_it() {
+        let mut stores = Stores::default();
+        let calm = build(&mut stores, |cx| {
+            cx.computed(|cx| {
+                !cx.env_of(EnvField::ReducedMotion)
+                    .environment()
+                    .reduced_motion
+            })
+        });
+        stores.settle().expect("settles");
+        assert_eq!(calm.get(&mut stores.states), Some(true));
+        stores.states.update_env(|env| env.reduced_motion = true);
+        stores.settle().expect("settles");
+        assert_eq!(calm.get(&mut stores.states), Some(false));
+    }
+
+    #[test]
+    fn a_computed_goes_with_its_cell() {
+        let mut stores = Stores::default();
+        let (count, doubled) = build(&mut stores, |cx| {
+            let count = cx.state_of(1);
+            (count, cx.computed(move |cx| count.get(cx).unwrap_or(0) * 2))
+        });
+        stores.settle().expect("settles");
+        stores.states.free(doubled.id());
+        count.set(&mut stores.states, 2);
+        stores.settle().expect("settles");
+        assert_eq!(stores.computeds.cells_live(), 0);
     }
 
     #[test]

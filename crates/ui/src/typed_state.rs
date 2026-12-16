@@ -17,78 +17,70 @@
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 use viso_render::Rgba;
 
 use crate::state::{StateId, StateStore, StateValue};
 
-/// A value kind a [`State`] cell holds: one of the [`StateValue`] variants.
-pub trait StateKind: Copy + 'static {
-    /// This value as the store keeps it.
-    fn into_value(self) -> StateValue;
-
-    /// The value `value` holds, if it is this kind.
-    fn from_value(value: StateValue) -> Option<Self>;
+/// What a typed write puts in a cell: a scalar, or the text of a text cell.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum CellValue {
+    Scalar(StateValue),
+    Text(Rc<str>),
 }
 
-impl StateKind for i32 {
-    #[inline]
-    fn into_value(self) -> StateValue {
-        StateValue::Int(self)
-    }
+/// A value kind a [`State`] cell holds: `i32`, `f32`, `bool`, [`Rgba`] or
+/// `String`.
+pub trait StateKind: Clone + 'static {
+    /// This value as a typed write puts it in its cell.
+    #[doc(hidden)]
+    fn __into_cell(self) -> CellValue;
 
-    #[inline]
-    fn from_value(value: StateValue) -> Option<Self> {
-        match value {
-            StateValue::Int(n) => Some(n),
-            _ => None,
-        }
-    }
+    /// The value cell `id` holds, if it is this kind, read through `cx`.
+    #[doc(hidden)]
+    fn __read(cx: &mut (impl StateRead + ?Sized), id: StateId) -> Option<Self>;
 }
 
-impl StateKind for f32 {
-    #[inline]
-    fn into_value(self) -> StateValue {
-        StateValue::Float(self)
-    }
+macro_rules! scalar_kind {
+    ($ty:ty, $into:expr, $from:pat => $out:expr) => {
+        impl StateKind for $ty {
+            #[inline]
+            fn __into_cell(self) -> CellValue {
+                CellValue::Scalar($into(self))
+            }
 
-    #[inline]
-    fn from_value(value: StateValue) -> Option<Self> {
-        match value {
-            StateValue::Float(x) => Some(x),
-            _ => None,
+            #[inline]
+            fn __read(cx: &mut (impl StateRead + ?Sized), id: StateId) -> Option<Self> {
+                match cx.read(id)? {
+                    $from => Some($out),
+                    _ => None,
+                }
+            }
         }
-    }
+    };
 }
 
-impl StateKind for bool {
+scalar_kind!(i32, StateValue::Int, StateValue::Int(n) => n);
+scalar_kind!(f32, StateValue::Float, StateValue::Float(x) => x);
+scalar_kind!(bool, StateValue::Bool, StateValue::Bool(b) => b);
+scalar_kind!(
+    Rgba,
+    |c: Rgba| StateValue::Color(c.r, c.g, c.b, c.a),
+    StateValue::Color(r, g, b, a) => Rgba { r, g, b, a }
+);
+
+/// Text, held by a text cell.
+impl StateKind for String {
     #[inline]
-    fn into_value(self) -> StateValue {
-        StateValue::Bool(self)
+    fn __into_cell(self) -> CellValue {
+        CellValue::Text(Rc::from(self))
     }
 
     #[inline]
-    fn from_value(value: StateValue) -> Option<Self> {
-        match value {
-            StateValue::Bool(b) => Some(b),
-            _ => None,
-        }
-    }
-}
-
-/// A straight-alpha color.
-impl StateKind for Rgba {
-    #[inline]
-    fn into_value(self) -> StateValue {
-        StateValue::Color(self.r, self.g, self.b, self.a)
-    }
-
-    #[inline]
-    fn from_value(value: StateValue) -> Option<Self> {
-        match value {
-            StateValue::Color(r, g, b, a) => Some(Rgba { r, g, b, a }),
-            _ => None,
-        }
+    fn __read(cx: &mut (impl StateRead + ?Sized), id: StateId) -> Option<Self> {
+        cx.read_text(id).map(|text| String::from(&*text))
     }
 }
 
@@ -98,12 +90,21 @@ impl StateKind for Rgba {
 pub trait StateRead {
     /// The current value of cell `id`; `None` for a stale id.
     fn read(&mut self, id: StateId) -> Option<StateValue>;
+
+    /// The text text cell `id` holds, read as [`read`](Self::read) reads;
+    /// `None` for a stale id or a cell holding no text.
+    fn read_text(&mut self, id: StateId) -> Option<Rc<str>>;
 }
 
 impl StateRead for StateStore {
     #[inline]
     fn read(&mut self, id: StateId) -> Option<StateValue> {
         self.get(id)
+    }
+
+    #[inline]
+    fn read_text(&mut self, id: StateId) -> Option<Rc<str>> {
+        self.text(id)
     }
 }
 
@@ -112,12 +113,22 @@ impl StateRead for crate::EventCx<'_> {
     fn read(&mut self, id: StateId) -> Option<StateValue> {
         self.get(id)
     }
+
+    #[inline]
+    fn read_text(&mut self, id: StateId) -> Option<Rc<str>> {
+        self.text(id)
+    }
 }
 
 impl StateRead for crate::context::UpdateCx<'_> {
     #[inline]
     fn read(&mut self, id: StateId) -> Option<StateValue> {
         self.get(id)
+    }
+
+    #[inline]
+    fn read_text(&mut self, id: StateId) -> Option<Rc<str>> {
+        self.text(id)
     }
 }
 
@@ -126,6 +137,11 @@ impl StateRead for crate::EffectCx<'_> {
     fn read(&mut self, id: StateId) -> Option<StateValue> {
         self.get(id)
     }
+
+    #[inline]
+    fn read_text(&mut self, id: StateId) -> Option<Rc<str>> {
+        self.text(id)
+    }
 }
 
 impl StateRead for crate::ComputeCx<'_> {
@@ -133,12 +149,22 @@ impl StateRead for crate::ComputeCx<'_> {
     fn read(&mut self, id: StateId) -> Option<StateValue> {
         self.get(id)
     }
+
+    #[inline]
+    fn read_text(&mut self, id: StateId) -> Option<Rc<str>> {
+        self.text(id)
+    }
 }
 
 impl StateRead for crate::structure::StructureCx<'_> {
     #[inline]
     fn read(&mut self, id: StateId) -> Option<StateValue> {
         self.states.get(id)
+    }
+
+    #[inline]
+    fn read_text(&mut self, id: StateId) -> Option<Rc<str>> {
+        self.states.text(id)
     }
 }
 
@@ -155,7 +181,7 @@ pub struct State<T> {
 
 impl<T: StateKind> State<T> {
     /// The cell `id` names, read as a `T`. A cell holding another kind reads
-    /// `None` and is still written as a `T`.
+    /// `None` and takes no write.
     #[inline]
     pub fn from_id(id: StateId) -> Self {
         Self {
@@ -173,13 +199,14 @@ impl<T: StateKind> State<T> {
     /// The cell's value; `None` once the cell is freed.
     #[inline]
     pub fn get(self, cx: &mut (impl StateRead + ?Sized)) -> Option<T> {
-        cx.read(self.id).and_then(T::from_value)
+        T::__read(cx, self.id)
     }
 
-    /// Writes `value`; returns whether the cell was live.
+    /// Writes `value`; returns whether it landed, which it does not once the
+    /// cell is freed or when the cell holds another kind.
     #[inline]
     pub fn set(self, cx: &mut (impl crate::StateWriter + ?Sized), value: T) -> bool {
-        cx.set(self.id, value.into_value())
+        cx.write_cell(self.id, value.__into_cell())
     }
 
     /// Writes `f` of the current value; returns whether it wrote, which it
@@ -266,6 +293,41 @@ mod tests {
         states.free(n.id());
         assert_eq!(n.get(&mut states), None);
         assert!(!n.update(&mut states, |n| n + 1));
+    }
+
+    #[test]
+    fn a_text_cell_holds_text_and_an_equal_text_changes_nothing() {
+        let mut store = NodeStore::new();
+        let mut states = StateStore::new();
+        let name = BuildCx::new(&mut store)
+            .with_states(&mut states)
+            .state_of(String::from("Ada"));
+        let mut pending = Vec::new();
+        states.take_pending(&mut pending);
+        assert_eq!(name.get(&mut states).as_deref(), Some("Ada"));
+        assert!(name.set(&mut states, String::from("Ada")));
+        assert!(!states.has_pending(), "the same text changes nothing");
+        assert!(name.update(&mut states, |n| n + " Lovelace"));
+        assert!(states.has_pending());
+        assert_eq!(name.get(&mut states).as_deref(), Some("Ada Lovelace"));
+        states.free(name.id());
+        assert_eq!(name.get(&mut states), None);
+        // A slot used again holds no text.
+        let reused = states.alloc(StateValue::Int(0));
+        assert_eq!(reused.index(), name.id().index());
+        assert_eq!(states.text(reused), None);
+    }
+
+    #[test]
+    fn a_typed_write_of_another_kind_does_not_land() {
+        let mut states = StateStore::new();
+        let id = states.alloc(StateValue::Bool(true));
+        assert!(!State::<i32>::from_id(id).set(&mut states, 3));
+        assert!(!State::<String>::from_id(id).set(&mut states, "x".into()));
+        assert_eq!(states.get(id), Some(StateValue::Bool(true)));
+        let text = states.alloc_text_local("a".into());
+        assert!(!State::<i32>::from_id(text).set(&mut states, 3));
+        assert_eq!(states.text(text).as_deref(), Some("a"));
     }
 
     #[test]

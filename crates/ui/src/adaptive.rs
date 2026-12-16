@@ -335,6 +335,12 @@ impl fmt::Debug for ThemeValue {
 }
 
 impl AdaptiveEnv {
+    /// The revision cell of window-wide field `field`, once one was asked
+    /// for.
+    pub(crate) fn cell_of(&self, field: EnvField) -> Option<StateId> {
+        self.cells.get(field.tag() as usize).copied().flatten()
+    }
+
     /// The theme views read, once one was set.
     pub fn theme(&self) -> Option<&ThemeValue> {
         self.theme.as_ref()

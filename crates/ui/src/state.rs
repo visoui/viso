@@ -9,8 +9,9 @@
 //! targeted recompute.
 //!
 //! The store holds a small set of scalar value kinds behind one type-erased
-//! [`StateValue`] enum rather than a generic `State<T>`; that is enough to drive
-//! the reactive link end to end.
+//! [`StateValue`] enum; a text cell keeps its text beside it, its value the
+//! revision each change of text raises. The typed [`State<T>`](crate::State)
+//! reads and writes them as `T`.
 //!
 //! A [`StateKey`] side map gives each cell a durable, position-independent
 //! identity, so a transactional hot reload can match a state cell in the old
@@ -20,8 +21,10 @@
 //! `u64`s and never depends on the compiler crate.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::adaptive::AdaptiveEnv;
+use crate::typed_state::CellValue;
 
 pub use viso_schema::state::{StateKey, StateValue};
 
@@ -156,6 +159,13 @@ pub struct StateStore {
     /// The title a handler asked the window to show since the driver last
     /// looked.
     title_ask: Option<String>,
+    /// The text of each text cell, by slot index. The cell's own value is
+    /// its revision, raised with each change of its text.
+    texts: HashMap<u32, Rc<str>>,
+    /// The cells of the derivations built since the flush last adopted them.
+    pub(crate) derived: Vec<crate::reactive::Derivation>,
+    /// How many cells have been freed, ever.
+    freed: u64,
 }
 
 impl StateStore {
@@ -338,11 +348,15 @@ impl StateStore {
         match self.slots.get_mut(id.index as usize) {
             Some(slot) if slot.occupied && slot.generation == id.generation => {
                 self.epoch += 1;
+                self.freed += 1;
                 slot.occupied = false;
                 slot.pending = false;
                 slot.generation = slot.generation.wrapping_add(1);
                 if !slot.kept {
                     self.free.push(id.index);
+                }
+                if !self.texts.is_empty() {
+                    self.texts.remove(&id.index);
                 }
                 // Drop the durable-key mapping to this exact cell, so a reused
                 // slot never resurrects a stale identity.
@@ -481,6 +495,78 @@ impl StateStore {
     /// inspector.
     pub fn live_count(&self) -> usize {
         self.slots.iter().filter(|slot| slot.occupied).count()
+    }
+
+    /// How many cells have been freed since the store was made, a count that
+    /// only grows: a side table keyed by cell need sweep out the freed only
+    /// when it moved.
+    pub fn freed_count(&self) -> u64 {
+        self.freed
+    }
+
+    /// Whether a build made derivations the flush has not adopted yet.
+    #[inline]
+    pub fn has_derived(&self) -> bool {
+        !self.derived.is_empty()
+    }
+
+    /// Allocate a text cell holding `text`, local to the innermost open
+    /// instance scope as [`alloc_local`](Self::alloc_local)'s cells are.
+    pub fn alloc_text_local(&mut self, text: Rc<str>) -> StateId {
+        let id = self.alloc_local(StateValue::Int(0));
+        self.texts.insert(id.index, text);
+        id
+    }
+
+    /// The text text cell `id` holds; `None` for a stale id or a cell that
+    /// holds no text.
+    pub fn text(&self, id: StateId) -> Option<Rc<str>> {
+        if !self.is_live(id) {
+            return None;
+        }
+        self.texts.get(&id.index).cloned()
+    }
+
+    /// Write `text` into text cell `id`; what reads the cell reads it again
+    /// unless it held `text` already. Returns whether `id` is a live text
+    /// cell.
+    pub fn set_text(&mut self, id: StateId, text: Rc<str>) -> bool {
+        if !self.is_live(id) {
+            return false;
+        }
+        let Some(held) = self.texts.get_mut(&id.index) else {
+            return false;
+        };
+        if **held == *text {
+            return true;
+        }
+        *held = text;
+        let revision = match self.get(id) {
+            Some(StateValue::Int(n)) => n,
+            _ => 0,
+        };
+        self.set(id, StateValue::Int(revision.wrapping_add(1)))
+    }
+
+    /// Write `value` into cell `id` when the cell holds a value of its kind:
+    /// a typed write never turns a cell into another kind. Returns whether
+    /// the write landed.
+    pub fn write_cell(&mut self, id: StateId, value: CellValue) -> bool {
+        match value {
+            CellValue::Text(text) => self.set_text(id, text),
+            CellValue::Scalar(value) => {
+                let held = match self.slots.get(id.index as usize) {
+                    Some(slot) if slot.occupied && slot.generation == id.generation => slot.value,
+                    _ => return false,
+                };
+                if core::mem::discriminant(&held) != core::mem::discriminant(&value)
+                    || self.texts.contains_key(&id.index)
+                {
+                    return false;
+                }
+                self.set(id, value)
+            }
+        }
     }
 
     /// Attach a durable [`StateKey`] to a live cell, so a later hot reload can
