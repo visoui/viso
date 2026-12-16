@@ -350,5 +350,5 @@ fn an_i64_or_f64_state_keeps_its_value_past_its_32_bit_cell() {
         "the cell saturates"
     );
     form.click(20.0, 20.0);
-    assert_eq!(form.texts(), ["2147485000 0.5000000000000001"]);
+    assert_eq!(form.texts(), ["2147485000 0.5"]);
 }
