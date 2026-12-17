@@ -649,6 +649,10 @@ const SEGMENTED: &[WidgetProperty] = &[two_way("selected", "U32"), look("tint", 
 
 /// Whether a `Disclosure` shows its body.
 const DISCLOSURE: &[WidgetProperty] = &[two_way("expanded", "Bool")];
+
+/// Which of an `Accordion`'s sections is open, by its place among them, or
+/// none.
+const ACCORDION: &[WidgetProperty] = &[two_way("open", "Option<U32>")];
 const OPEN: &[WidgetProperty] = &[two_way("open", "Bool")];
 
 /// Whether a `Toast` shows: it never closes itself, so its owner says.
@@ -842,6 +846,7 @@ const TEXT_INPUT_EVENTS: &[WidgetEvent] = &[
 ];
 const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "SelectionChanged")];
 const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
+const OPENED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChoiceChanged")];
 const CHOSEN_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChosenChanged")];
 const TAGS_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "TagsChanged")];
 const DATE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "DateChanged")];
@@ -1342,6 +1347,14 @@ pub const STANDARD: &[NativeWidget] = &[
         &[DISCLOSURE, FLEX, LAYOUT, TRANSFORM, FOCUS],
     )
     .events(&[TOGGLE_EVENTS, STANDARD_EVENTS])
+    .slots(CHILDREN)
+    .interactive(),
+    layout(
+        "Accordion",
+        COLUMN,
+        &[ACCORDION, FLEX, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[OPENED_EVENTS, STANDARD_EVENTS])
     .slots(CHILDREN)
     .interactive(),
     layout(

@@ -769,6 +769,30 @@ fn the_pagination_goes_to_the_page_pressed() {
     assert!(shows(&app, "results 41 to 50"));
 }
 
+/// The accordion opens a section and shuts the one open, and a press on
+/// the open one's header shuts it.
+#[test]
+fn the_accordion_opens_one_section_at_a_time() {
+    let mut script = opened("tabs", 1180, 1800);
+    let expanded = |app: &DrivenApp<Gallery>, label: &str| {
+        let node = find(app.store(), app.root().unwrap(), None, label).expect(label);
+        app.store().semantic_state(node).and_then(|s| s.expanded)
+    };
+    let app = drive(&script);
+    assert_eq!(readout(&app, "Open"), "Delivery");
+    assert_eq!(expanded(&app, "Delivery"), Some(true));
+    then_click(&mut script, "Refunds");
+    let app = drive(&script);
+    shoot(&app, "accordion");
+    assert_eq!(readout(&app, "Open"), "Refunds");
+    assert_eq!(expanded(&app, "Delivery"), Some(false));
+    assert_eq!(expanded(&app, "Refunds"), Some(true));
+    then_click(&mut script, "Refunds");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "Open"), "none");
+    assert_eq!(expanded(&app, "Refunds"), Some(false));
+}
+
 /// The breadcrumb folds its middle, and a press on an earlier step cuts
 /// the path back to it.
 #[test]

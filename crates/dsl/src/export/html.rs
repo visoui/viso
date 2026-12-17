@@ -129,6 +129,9 @@ pub(super) enum Wire {
     /// Makes the element a toolbar: its tools fold by priority into its
     /// more list as its width runs short, and report.
     Toolbar,
+    /// Makes the element an accordion: its sections open one at a time,
+    /// report the one open, and its headers take the arrow keys.
+    Accordion,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -253,6 +256,8 @@ pub(super) enum Prop {
     Dial(&'static str),
     /// A toolbar's `tools`, `label` or `more_label`.
     Tools(&'static str),
+    /// Which of an accordion's sections is open.
+    Sections,
     /// A skeleton's `shape`, `lines` or `look`.
     Skeleton(&'static str),
     /// A placeholder's `loading` or `label`.
@@ -468,6 +473,9 @@ pub(super) struct Lower<'v, 'e, 'a> {
     /// Whether the node being lowered is a disclosure's header, its first
     /// child: the `<summary>` of its `<details>`.
     summary: bool,
+    /// Whether the node lowered next is an accordion's section that its
+    /// accordion opens.
+    unfolded: bool,
     /// Whether the node being lowered is a page its navigation stack folds
     /// away: not the one it shows.
     away: bool,
@@ -526,6 +534,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             stretch: false,
             segmented: false,
             summary: false,
+            unfolded: false,
             away: false,
             tree: None,
             budget: super::ExportBudget::default(),
@@ -886,6 +895,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             None => false,
         };
         let summary = std::mem::take(&mut self.summary);
+        if std::mem::take(&mut self.unfolded) && node.control == ControlKind::Section {
+            el.attr("open", "");
+        }
         if std::mem::take(&mut self.away) {
             el.attr("data-vx-away", "");
         }
@@ -1228,6 +1240,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     match item {
                         UiItem::Node(n) => {
                             self.summary = index == 0 && node.type_name == "Disclosure";
+                            self.unfolded =
+                                open.kind == ControlKind::Accordion && selected == Some(index);
                             self.away = open.kind == ControlKind::Pages
                                 && selected.is_some_and(|s| s != index);
                             self.node(n, child, item_of, depth, templated, out);
@@ -4236,6 +4250,15 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                     el.attr("data-removable", "true");
                 }
             }
+            ControlKind::Accordion => {
+                el.classes.push("vx-accordion".to_owned());
+                wires.push(Wire::Accordion);
+                selected = self
+                    .bind(wires, control.value, Prop::Sections, "the section open", at)
+                    .and_then(|fixed| fixed.int());
+            }
+            // Its accordion opens and shuts it.
+            ControlKind::Section => {}
             ControlKind::Disclosure => {
                 if let Some(fixed) = self.bind(
                     wires,

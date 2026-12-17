@@ -4085,6 +4085,79 @@ fn a_timeline_and_icons_export_as_a_list_on_a_rail_and_inline_svgs() {
     );
 }
 
+const FAQ: &str = r#"
+fn said(at: Option<U32>) -> String {
+    if at == None { "none" } else if at == Some(0) { "0" } else if at == Some(1) { "1" } else { "2" }
+}
+
+export component Faq {
+    state open: Option<U32> = None
+    state other: Option<U32> = Some(0)
+    state topics = ["Billing", "Privacy"]
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            Accordion {
+                bind open <=> open
+                Disclosure { Text("Shipping"); Text("Two to five days.") }
+                Disclosure { Text("Returns"); Text("Thirty days.") }
+                Disclosure { Text("Warranty"); Text("Two years.") }
+            }
+            Accordion {
+                bind open <=> other
+                for topic in topics key topic {
+                    Disclosure { Text(topic); Text("About {topic}.") }
+                }
+            }
+            Text("{said(open)} {said(other)}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn an_accordion_exports_as_details_sharing_a_name_that_report_the_one_open() {
+    let page = export(FAQ, false).unwrap();
+    let index = &page.index;
+    for want in ["vx-accordion", "<details", "<summary"] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["sectioning(", "P.sections("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const [first, second] = document.querySelectorAll(\".vx-accordion\");\n\
+         const sections = (a) => [...a.children].filter((c) => c.tagName === \"DETAILS\");\n\
+         const head = (a, i) => sections(a)[i].querySelector(\":scope > summary\");\n\
+         const opened = (a) => sections(a).map((d) => d.open ? 1 : 0).join(\"\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(said(), opened(first), opened(second)); head(first, 0).click(); }});\n\
+         at(200, () => {{ log.push(said(), opened(first)); head(first, 1).click(); }});\n\
+         at(300, () => {{ log.push(said(), opened(first)); head(first, 1).click(); }});\n\
+         at(400, () => {{ log.push(said(), opened(first)); head(second, 1).click(); }});\n\
+         at(500, () => {{ log.push(said(), opened(second)); head(first, 0).focus(); head(first, 0).dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"ArrowDown\", bubbles: true }})); }});\n\
+         at(600, () => {{ log.push(document.activeElement === head(first, 1)); document.activeElement.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"End\", bubbles: true }})); }});\n\
+         at(700, () => {{ log.push(document.activeElement === head(first, 2)); document.activeElement.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"Home\", bubbles: true }})); }});\n\
+         at(800, () => {{ log.push(document.activeElement === head(first, 0), sections(first)[0].name !== \"\" && sections(first)[0].name !== sections(second)[0].name); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-faq", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"none 0/000/10/0 0/100/1 0/010/none 0/000/none 1/01/true/true/true/true\""
+        ),
+        "{dom}"
+    );
+}
+
 const TOOLS: &str = r#"
 export component Tools {
     state used = -1

@@ -195,7 +195,7 @@ export fn summary(page: Route) -> String {
         Route::pager => "Full pages that snap one at a time, with dots; a carousel of cards; page numbers."
         Route::splitter => "Two panes and a divider that drags between them."
         Route::adaptive => "Size classes, adaptive scopes, and a list beside its detail when there is room."
-        Route::tabs => "Tabs over their pages, expandable sections, a breadcrumb, and a navigation stack."
+        Route::tabs => "Tabs over their pages, expandable sections, an accordion, a breadcrumb, and a navigation stack."
         Route::dock => "Panels docked in splits and tab groups, dragged between them."
         Route::data_grid => "Sortable columns, row selection and thousands of rows."
         Route::file_tree => "Folders that expand, files to select, keyboard navigation."

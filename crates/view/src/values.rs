@@ -3441,29 +3441,71 @@ pub(crate) fn segmented(d: &mut Delivery<'_, '_>) {
 
 pub(crate) fn disclosure(d: &mut Delivery<'_, '_>) {
     let [value] = shown!(d.showing, Value);
-    let store = &mut *d.cx.store;
     let expanded = value.as_int().is_some_and(|v| v != 0);
-    store.set_folded(d.node, !expanded);
-    if let Some(header) = store.arena().first_child(d.node) {
-        // A header that is one caption draws the chevron that turns with it;
-        // a composed one, or a check, draws its own.
-        let own = store
-            .check_mark(header)
-            .is_some_and(|mark| mark.shape != CheckShape::Chevron);
-        if d.showing.first && !own {
-            let caption = store.arena().first_child(header).is_none();
-            let chevron = CheckMark {
-                shape: CheckShape::Chevron,
-                checked: expanded,
-            };
-            store.set_check_mark(header, caption.then_some(chevron));
+    unfold(d.cx.store, d.node, expanded, d.showing.first, None);
+}
+
+/// A section of an accordion folds as a disclosure does, open while its
+/// accordion's `open` names its place among the sections, and takes the
+/// focus; its header says which of how many it is.
+pub(crate) fn section(d: &mut Delivery<'_, '_>) {
+    let [value] = shown!(d.showing, Value);
+    let (store, node) = (&mut *d.cx.store, d.node);
+    let Some(accordion) = store.arena().parent(node) else {
+        return;
+    };
+    let (mut at, mut count) = (0, 0);
+    for (i, id) in store.arena().children(accordion).enumerate() {
+        if id == node {
+            at = i as u32;
         }
-        let state = SemanticState {
-            expanded: Some(expanded),
-            ..SemanticState::default()
-        };
-        store.set_semantic_state(header, state);
+        count += 1;
     }
+    let expanded = value.as_int() == Some(i64::from(at));
+    if d.showing.first {
+        store.set_focusable(node, true);
+    }
+    unfold(
+        store,
+        node,
+        expanded,
+        d.showing.first,
+        Some((at + 1, count)),
+    );
+}
+
+/// Folds disclosure `node`'s body unless `expanded`, and says so of its
+/// header, which stands `position` among its kind when one is given.
+fn unfold(
+    store: &mut NodeStore,
+    node: NodeId,
+    expanded: bool,
+    first: bool,
+    position: Option<(u32, u32)>,
+) {
+    store.set_folded(node, !expanded);
+    let Some(header) = store.arena().first_child(node) else {
+        return;
+    };
+    // A header that is one caption draws the chevron that turns with it; a
+    // composed one, or a check, draws its own.
+    let own = store
+        .check_mark(header)
+        .is_some_and(|mark| mark.shape != CheckShape::Chevron);
+    if first && !own {
+        let caption = store.arena().first_child(header).is_none();
+        let chevron = CheckMark {
+            shape: CheckShape::Chevron,
+            checked: expanded,
+        };
+        store.set_check_mark(header, caption.then_some(chevron));
+    }
+    let state = SemanticState {
+        expanded: Some(expanded),
+        position,
+        ..SemanticState::default()
+    };
+    store.set_semantic_state(header, state);
 }
 
 impl Shown {

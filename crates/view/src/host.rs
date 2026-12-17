@@ -1359,6 +1359,10 @@ impl ViewHost {
     /// selector, iterable or key) with the bindings of `scope`, then `extra`,
     /// against the current states, and returns its value. Nothing it does is
     /// kept: it writes no state and its events are dropped.
+    ///
+    /// An entry written outside some of the regions `scope` is in, as an
+    /// accordion's `open` its repeated sections read, takes the bindings of
+    /// the regions round it only: the first of `scope`'s.
     pub fn evaluate(
         &mut self,
         entry: u32,
@@ -1368,8 +1372,16 @@ impl ViewHost {
     ) -> Result<Value, Fault> {
         let chunk = self.chunk(entry, ChunkKind::RegionEntry)?;
         self.sync(scope, cells);
+        let takes = self
+            .module()
+            .chunks()
+            .get(chunk as usize)
+            .map_or(scope.values.len(), |c| {
+                usize::from(c.params).saturating_sub(usize::from(extra.is_some()))
+            });
         self.args.clear();
-        self.args.extend_from_slice(&scope.values);
+        self.args
+            .extend_from_slice(&scope.values[..takes.min(scope.values.len())]);
         self.args.extend(extra.cloned());
         let result = self.vm.call(&mut self.instance, chunk, &self.args);
         self.args.clear();

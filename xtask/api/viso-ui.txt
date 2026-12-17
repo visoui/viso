@@ -1789,6 +1789,7 @@ impl<'a> EventCx<'a> :: pub fn capture_pointer(&mut self, id: NodeId)
 impl<'a> EventCx<'a> :: pub fn change_plane(&mut self, id: NodeId, change: crate::color_plane::PlaneChange)
 impl<'a> EventCx<'a> :: pub fn child_count(&self) -> u32
 impl<'a> EventCx<'a> :: pub fn child_index(&self) -> Option<u32>
+impl<'a> EventCx<'a> :: pub fn child_of(&self, id: NodeId, index: u32) -> Option<NodeId>
 impl<'a> EventCx<'a> :: pub fn clear_focus(&mut self)
 impl<'a> EventCx<'a> :: pub fn clear_focus_scope(&mut self)
 impl<'a> EventCx<'a> :: pub fn click_interval(&self) -> core::time::Duration

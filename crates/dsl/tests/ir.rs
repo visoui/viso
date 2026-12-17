@@ -18,6 +18,7 @@ use viso_dsl::ir::{
 use viso_dsl::resolve::SymbolId;
 use viso_dsl::syntax::grammar::{Entry, parse_entry};
 use viso_dsl::syntax::{SyntaxNode, tokenize};
+use viso_schema::view::control::ControlKind;
 
 /// The text before a view's own in the component [`lower_view`] wraps it in.
 const HEAD: &str = "component T { view { ";
@@ -146,6 +147,43 @@ fn a_fragment_splices_its_children_and_an_unknown_type_is_a_rust_component() {
         [UiItem::Node(n)] => assert_eq!(n.type_name, "widgets::Sparkline"),
         other => panic!("expected one component node, got {other:?}"),
     }
+}
+
+/// An accordion's `Disclosure` children, through a `for` too, become its
+/// sections reading its `open`; anything else among them, and a section's
+/// own `expanded`, are reported.
+#[test]
+fn an_accordions_disclosures_become_its_sections() {
+    let lowered = lower_view(
+        "Accordion {\n open: Some(1)\n Disclosure { Text(\"A\") }\n for x in [1, 2] { Disclosure { Text(\"B\") } }\n }",
+    );
+    assert!(lowered.unmounted.is_empty(), "{:?}", lowered.unmounted);
+    let UiItem::Node(accordion) = &lowered.tree.items[0] else {
+        panic!("expected a node");
+    };
+    let UiItem::Node(first) = &accordion.children[0] else {
+        panic!("expected the first section");
+    };
+    assert_eq!(first.control, ControlKind::Section);
+    assert!(first.control_reads.iter().any(|(name, ..)| name == "open"));
+    let UiItem::For(region) = &accordion.children[1] else {
+        panic!("expected the repeated sections");
+    };
+    let UiItem::Node(repeated) = &region.body[0] else {
+        panic!("expected a repeated section");
+    };
+    assert_eq!(repeated.control, ControlKind::Section);
+    let lowered = lower_view(
+        "Accordion {\n Text(\"stray\")\n Disclosure { expanded: true; Text(\"A\") }\n }",
+    );
+    let reasons: Vec<&str> = lowered
+        .unmounted
+        .iter()
+        .map(|u| u.reason.as_str())
+        .collect();
+    assert_eq!(reasons.len(), 2, "{reasons:?}");
+    assert!(reasons[0].contains("only disclosures"), "{reasons:?}");
+    assert!(reasons[1].contains("`open`"), "{reasons:?}");
 }
 
 #[test]

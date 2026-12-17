@@ -64,6 +64,7 @@ impl Drive for Control {
             ControlKind::Shortcut => shortcut(self, host, scope, cx),
             ControlKind::Stepper => stepper(self, host, scope, cx),
             ControlKind::Disclosure => disclose(self, host, scope, cx),
+            ControlKind::Accordion => accordion(self, host, scope, cx),
             ControlKind::Button => click(cx),
             ControlKind::Dialog => dismiss(self, host, scope, cx),
             ControlKind::Sheet => sheet(self, host, scope, cx),
@@ -103,6 +104,7 @@ impl Drive for Control {
             | ControlKind::SplitButton
             | ControlKind::SpeedDial
             | ControlKind::Toolbar
+            | ControlKind::Section
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router
@@ -424,6 +426,60 @@ fn disclose(
     take_key(cx);
     let expanded = read(host, control.value, scope, cx).as_int().unwrap_or(0) != 0;
     Some((EventRoute::Changed, field(Value::bool(!expanded))))
+}
+
+/// An accordion's response, for its sections: a release on a section's
+/// header, or Enter or Space on the section focused, opens it, or shuts it
+/// when it is the one open; Up and Down move the focus to the next section
+/// or the one before, Home and End to the first and the last.
+fn accordion(
+    control: &Control,
+    host: &mut ViewHost,
+    scope: &Scope,
+    cx: &mut EventCx<'_>,
+) -> Option<(EventRoute, Value)> {
+    if cx.phase() != DispatchPhase::Bubble {
+        return None;
+    }
+    let (node, at) = (cx.node()?, cx.child_index()?);
+    let section = cx.child_of(node, at)?;
+    let flips = match (cx.pointer().copied(), cx.key()) {
+        (Some(p), _) => {
+            let header = cx.child_of(section, 0)?;
+            p.released(PointerButtons::PRIMARY)
+                && cx.rect_of(header).is_some_and(|r| r.contains(p.x, p.y))
+        }
+        (_, Some(k)) if cx.focused() == Some(section) => {
+            if !activates(k) {
+                let last = cx.child_count().saturating_sub(1);
+                let to = match k.key {
+                    _ if !k.pressed => return None,
+                    Key::Down => (at + 1).min(last),
+                    Key::Up => at.saturating_sub(1),
+                    Key::Home => 0,
+                    Key::End => last,
+                    _ => return None,
+                };
+                cx.stop_propagation();
+                if let Some(to) = cx.child_of(node, to) {
+                    cx.request_focus(to);
+                }
+                return None;
+            }
+            true
+        }
+        _ => false,
+    };
+    if !flips {
+        return None;
+    }
+    take_key(cx);
+    let open = read(host, control.value, scope, cx).as_int();
+    let next = match open == Some(i64::from(at)) {
+        true => Value::Nil,
+        false => Value::Int(i64::from(at)),
+    };
+    Some((EventRoute::Changed, field(next)))
 }
 
 /// A dialog's response: it swallows the pointer on its scrim, its own box

@@ -938,8 +938,8 @@ impl<'a, 'l> Lowering<'a, 'l> {
         // size, a badge to its count's pill, a chip to its caption with the
         // room round it, a stepper to its 96 by 32 pill, a colour picker,
         // combo box, select, multi-select, search field, code field, calendar,
-        // date, time or wheel picker to its parts; a menu bar, a tag field and a toolbar fill the width
-        // and fit their height; a banner fills the width and fits its height, an empty state
+        // date, time or wheel picker to its parts; a menu bar, a tag field, a toolbar and an
+        // accordion fill the width and fit their height; a banner fills the width and fits its height, an empty state
         // fills; an avatar is a 40dp circle, a QR code a 160dp square and an
         // icon a 16dp one. Any other leaf fits its content.
         let fill = LengthIr::Fill { weight: 1.0 };
@@ -957,7 +957,9 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
             ),
             "Separator" => (Some(fill), Some(LengthIr::Fixed(1.0))),
-            "MenuBar" | "TagField" | "Banner" | "Toolbar" => (Some(fill), Some(LengthIr::Fit)),
+            "MenuBar" | "TagField" | "Banner" | "Toolbar" | "Accordion" => {
+                (Some(fill), Some(LengthIr::Fit))
+            }
             "EmptyState" => (Some(fill), Some(fill)),
             "Icon" => (
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
@@ -1001,6 +1003,10 @@ impl<'a, 'l> Lowering<'a, 'l> {
             }
             style.align.get_or_insert(Align::Stretch);
         }
+        // An accordion's sections take its width.
+        if type_name == "Accordion" {
+            style.align.get_or_insert(Align::Stretch);
+        }
         // A badge's count draws small; an avatar's initials grow with its
         // side.
         let font = match type_name.as_str() {
@@ -1029,6 +1035,13 @@ impl<'a, 'l> Lowering<'a, 'l> {
             style.lengths_mut().font_size = Some(font);
         }
         self.gather_menu(control, &mut children, origin);
+        if control == ControlKind::Accordion {
+            let open = control_reads
+                .iter()
+                .find(|(name, ..)| name == "open")
+                .cloned();
+            self.gather_sections(&mut children, open.as_ref());
+        }
         style.settle_rules(&laid_slots(&laid));
         out.push(UiItem::Node(Box::new(UiNode {
             type_name,
@@ -1107,6 +1120,52 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Makes each `Disclosure` among an accordion's `children`, through
+    /// `if`, `for` and `match`, one of its sections: it reads the
+    /// accordion's `open`, and its own `expanded` and `changed` are the
+    /// accordion's. Anything else there is reported.
+    fn gather_sections(
+        &mut self,
+        children: &mut [UiItem],
+        open: Option<&(String, TextRange, u32)>,
+    ) {
+        for item in children {
+            match item {
+                UiItem::Node(node) if node.type_name == "Disclosure" => {
+                    let own = node
+                        .control_reads
+                        .iter()
+                        .any(|(name, ..)| name == "expanded")
+                        || node.handlers.iter().any(|h| h.event == "changed");
+                    if own {
+                        self.unmount((
+                            node.origin,
+                            "an accordion's `open` says which of its sections is expanded, and its `changed` reports it; bind and handle those, not the section's".to_string(),
+                        ));
+                    }
+                    node.control = ControlKind::Section;
+                    node.control_reads.retain(|(name, ..)| name != "expanded");
+                    node.control_reads.extend(open.cloned());
+                }
+                UiItem::Node(node) => self.unmount((
+                    node.origin,
+                    "an accordion holds only disclosures, its sections".to_string(),
+                )),
+                UiItem::If(region) => {
+                    for arm in &mut region.arms {
+                        self.gather_sections(&mut arm.items, open);
+                    }
+                }
+                UiItem::For(region) => self.gather_sections(&mut region.body, open),
+                UiItem::Match(region) => {
+                    for arm in &mut region.arms {
+                        self.gather_sections(&mut arm.items, open);
+                    }
+                }
+            }
         }
     }
 

@@ -40,9 +40,11 @@ pub fn attach(
     }
     if let Some(keys) = keys {
         // A refresh, a snap, a full swipe, a reorder, a drop and a waiting
-        // tap come without the focus.
+        // tap come without the focus, and so does what a control reports
+        // for what it holds.
         let focus = keys.iter().any(|r| {
             !r.event.is_drop()
+                && !holds_for(control.as_deref(), r.event)
                 && !matches!(
                     r.event,
                     EventRoute::Refresh
@@ -213,11 +215,13 @@ fn sink(
 
 /// Whether a node whose key handler runs `keys` takes the focus for them as
 /// it is re-attached: links take it as their text holds them, not as heard,
-/// a text as it is selectable, and a refresh, a snap, a full swipe, a drop
-/// and a waiting tap come without it.
+/// a text as it is selectable, and a refresh, a snap, a full swipe, a drop,
+/// a waiting tap and what a control reports for what it holds come without
+/// it.
 fn takes_focus(keys: &[Route], control: Option<&Control>) -> bool {
     keys.iter().any(|r| {
         !r.event.is_drop()
+            && !holds_for(control, r.event)
             && !matches!(
                 r.event,
                 EventRoute::Link
@@ -228,6 +232,12 @@ fn takes_focus(keys: &[Route], control: Option<&Control>) -> bool {
                     | EventRoute::Tap
             )
     }) || control.is_some_and(|c| c.kind.focuses())
+}
+
+/// Whether `control` reports `event` for what it holds, which takes the
+/// focus in its place: an accordion's `changed`, for its sections.
+fn holds_for(control: Option<&Control>, event: EventRoute) -> bool {
+    control.is_some_and(|c| c.kind.responds() && !c.kind.focuses() && c.kind.reports(event))
 }
 
 /// Whether a control of `kind` is a viewer, which counts its clicks for its

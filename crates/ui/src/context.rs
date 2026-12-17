@@ -1713,6 +1713,13 @@ impl<'a> EventCx<'a> {
             .map(|i| i as u32)
     }
 
+    /// Child `index` of node `id`, counted from its first; `None` past its
+    /// last, for a node gone, or on the state-only paths.
+    pub fn child_of(&self, id: NodeId, index: u32) -> Option<NodeId> {
+        let place = self.place?;
+        place.store.arena().children(id).nth(index as usize)
+    }
+
     /// How many children the dispatching node has.
     pub fn child_count(&self) -> u32 {
         let Some(place) = self.place else {

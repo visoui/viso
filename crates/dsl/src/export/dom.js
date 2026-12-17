@@ -1436,6 +1436,38 @@ const tooling = (el) => {
   new ResizeObserver(fit).observe(el);
   fit();
 };
+// An accordion: its sections, `<details>` sharing a name, open one at a
+// time. A section opening, or the one open shutting, is a `viso-open` of
+// the section open, or null; Up and Down on a header move to the next or
+// the one before, Home and End to the first and the last. Sections a
+// region adds open as the one open says.
+let accordions = 0;
+const sectionsOf = (el) => [...el.children].filter((c) => c.tagName === "DETAILS");
+const sectioning = (el) => {
+  if (el.$sectioning) return;
+  el.$sectioning = true;
+  const name = "vx-accordion-" + ++accordions;
+  el.$open = sectionsOf(el).findIndex((d) => d.open);
+  const named = () => sectionsOf(el).forEach((d, i) => { d.name = name; d.open = i === el.$open; });
+  named();
+  new MutationObserver(named).observe(el, { childList: true });
+  el.addEventListener("toggle", () => {
+    const at = sectionsOf(el).findIndex((d) => d.open);
+    if (at === el.$open) return;
+    el.$open = at;
+    el.dispatchEvent(new CustomEvent("viso-open", { detail: at < 0 ? null : at }));
+  }, true);
+  el.addEventListener("keydown", (e) => {
+    const head = e.target.closest?.("summary");
+    if (!head || head.parentElement?.parentElement !== el) return;
+    const heads = sectionsOf(el).map((d) => d.querySelector(":scope > summary")).filter(Boolean);
+    const at = heads.indexOf(head);
+    const to = { ArrowDown: Math.min(at + 1, heads.length - 1), ArrowUp: Math.max(at - 1, 0), Home: 0, End: heads.length - 1 }[e.key];
+    if (at < 0 || to === undefined) return;
+    e.preventDefault();
+    heads[to].focus();
+  });
+};
 // A placeholder announces its first child, the skeleton, as the progress
 // it stands for, named by its label.
 const placeholding = (el) => {
@@ -2260,6 +2292,13 @@ const P = {
     el.$render(el.$steps);
   },
   // A toolbar's tools, its name or its more button's.
+  // The section open, by its place, or none.
+  sections(el, v) {
+    sectioning(el);
+    const at = v === null ? -1 : Number(v);
+    el.$open = at;
+    sectionsOf(el).forEach((d, i) => { d.open = i === at; });
+  },
   tools(el, v, name) {
     tooling(el);
     const named = v === null || v === "" ? null : String(v);
@@ -3752,6 +3791,10 @@ const listen = (el, route, capture, control, fire) => {
       if (!crossed(el, e)) fire(rec([bool(el.getAttribute("aria-pressed") !== "true")]));
     }), capture);
     else if (control === CONTROL.Disclosure) el.addEventListener("toggle", () => fire(rec([bool(el.open)])), capture);
+    else if (control === CONTROL.Accordion) {
+      sectioning(el);
+      el.addEventListener("viso-open", (e) => fire(rec([e.detail === null ? null : BigInt(e.detail)])), capture);
+    }
     else if (control === CONTROL.Dialog || control === CONTROL.Sheet) {
       // Escape and a press on the scrim, the dialog's own box, and a
       // sheet's drag off ask it to close; the view decides.
@@ -4068,6 +4111,7 @@ const sync = (el, control, value) => {
   const v = value ? value() : null;
   if (control === CONTROL.Check || control === CONTROL.Switch) el.checked = truth(v);
   else if (control === CONTROL.Disclosure) el.open = truth(v);
+  else if (control === CONTROL.Accordion) P.sections(el, v);
   else if (control === CONTROL.Dialog || control === CONTROL.Toast || control === CONTROL.Sheet) P.layer(el, v);
   else if (control === CONTROL.Slider) el.value = v === null ? el.min : String(v);
   else if (control === CONTROL.Number) P.number(el, v);

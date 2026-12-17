@@ -1,5 +1,5 @@
-// Tabs over their pages, sections that expand, a breadcrumb, and a
-// navigation stack of pages that slide over each other.
+// Tabs over their pages, sections that expand, an accordion of them, a
+// breadcrumb, and a navigation stack of pages that slide over each other.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note, Block, Outlined, Filled}
@@ -30,10 +30,24 @@ fn path_to(at: U32) -> List<String> {
     out
 }
 
+// The section of the accordion that is open, by name.
+fn faq_open(at: Option<U32>) -> String {
+    if at == Some(0) {
+        "Delivery"
+    } else if at == Some(1) {
+        "Refunds"
+    } else if at == Some(2) {
+        "Warranty"
+    } else {
+        "none"
+    }
+}
+
 export component TabsPage {
     state tab: U32 = 0
     state shipping = true
     state returns = false
+    state faq: Option<U32> = Some(0)
     state step: U32 = 0
     state folder: U32 = 4
 
@@ -79,6 +93,39 @@ export component TabsPage {
                     Text("Returns") { font_weight: semibold }
                     Text("Return anything within thirty days for a full refund.") { width: fill; soft_wrap: true; color: theme.colors.muted }
                 }
+            }
+            Sample {
+                title: "Accordion"
+                caption: "An Accordion's Disclosure children are its sections, one open at a time: opening one shuts the one open, and a press on the open one's header shuts it. Its open is the section open, or none; the arrow keys, Home and End move between the headers."
+                Accordion {
+                    gap: 4dp
+                    bind open <=> faq
+                    Disclosure {
+                        gap: 6dp
+                        padding: 12dp
+                        corner_radius: 10dp
+                        background: theme.colors.background
+                        Text("Delivery") { font_weight: semibold }
+                        Text("Orders ship within two working days, tracked to your door.") { width: fill; soft_wrap: true; color: theme.colors.muted }
+                    }
+                    Disclosure {
+                        gap: 6dp
+                        padding: 12dp
+                        corner_radius: 10dp
+                        background: theme.colors.background
+                        Text("Refunds") { font_weight: semibold }
+                        Text("Return anything within thirty days for a full refund.") { width: fill; soft_wrap: true; color: theme.colors.muted }
+                    }
+                    Disclosure {
+                        gap: 6dp
+                        padding: 12dp
+                        corner_radius: 10dp
+                        background: theme.colors.background
+                        Text("Warranty") { font_weight: semibold }
+                        Text("Two years on every part, and on the work that fits it.") { width: fill; soft_wrap: true; color: theme.colors.muted }
+                    }
+                }
+                Readout { label: "Open"; value: faq_open(faq) }
             }
             Sample {
                 title: "Breadcrumb"

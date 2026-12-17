@@ -257,6 +257,9 @@ class Store {
   tooling(el) {
     tooling(el);
   }
+  sectioning(el) {
+    sectioning(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -376,6 +379,7 @@ export const show = {
   crumbs: P.crumbs,
   dial: P.dial,
   tools: P.tools,
+  sections: P.sections,
   skeleton: P.skeleton,
   loading: P.loading,
   notice: P.notice,

@@ -306,11 +306,21 @@ pub enum ControlKind {
     /// room runs short; parts the framework builds inside it. Reports the
     /// tool pressed, by its index.
     Toolbar = 76,
+    /// `Accordion`: stacked `Disclosure` sections of which one at most is
+    /// open, the one its `open` names. A press on a section's header, or
+    /// Enter or Space on it, opens it, shutting the one open, or shuts it;
+    /// the arrow keys, Home and End move between the headers. Reports the
+    /// section open, or none.
+    Accordion = 77,
+    /// A `Disclosure` inside an `Accordion`: it reads its accordion's `open`
+    /// and shows its body while that names it, by its place among the
+    /// accordion's sections. The accordion responds for it.
+    Section = 78,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 77] = [
+    pub const ALL: [ControlKind; 79] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -388,6 +398,8 @@ impl ControlKind {
         ControlKind::SplitButton,
         ControlKind::SpeedDial,
         ControlKind::Toolbar,
+        ControlKind::Accordion,
+        ControlKind::Section,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -456,6 +468,7 @@ impl ControlKind {
             "SplitButton" => ControlKind::SplitButton,
             "SpeedDial" => ControlKind::SpeedDial,
             "Toolbar" => ControlKind::Toolbar,
+            "Accordion" => ControlKind::Accordion,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -526,6 +539,7 @@ impl ControlKind {
                 | ControlKind::SplitButton
                 | ControlKind::SpeedDial
                 | ControlKind::Toolbar
+                | ControlKind::Section
                 | ControlKind::Banner
                 | ControlKind::EmptyState
                 | ControlKind::SearchField
@@ -545,8 +559,9 @@ impl ControlKind {
     }
 
     /// Whether the node takes the focus for its response: a popup, a
-    /// tooltip and a menu respond for what they hold, which takes it, and a
-    /// menu's panel and a menu bar take it as their menus open.
+    /// tooltip, a menu and an accordion respond for what they hold, which
+    /// takes it, and a menu's panel and a menu bar take it as their menus
+    /// open.
     pub fn focuses(self) -> bool {
         self.responds()
             && !matches!(
@@ -557,6 +572,7 @@ impl ControlKind {
                     | ControlKind::ContextMenu
                     | ControlKind::MenuPanel
                     | ControlKind::MenuBar
+                    | ControlKind::Accordion
             )
     }
 
@@ -627,6 +643,7 @@ impl ControlKind {
                     | ControlKind::SplitButton
                     | ControlKind::SpeedDial
                     | ControlKind::Toolbar
+                    | ControlKind::Section
                     | ControlKind::Skeleton
                     | ControlKind::Placeholder
                     | ControlKind::Banner
@@ -679,6 +696,7 @@ impl ControlKind {
                     | ControlKind::DateRangePicker
                     | ControlKind::RangeSlider
                     | ControlKind::Rating
+                    | ControlKind::Accordion
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -863,6 +881,7 @@ impl ControlKind {
             (ControlKind::Check | ControlKind::Switch, "checked")
             | (ControlKind::Chip, "selected")
             | (ControlKind::Disclosure, "expanded")
+            | (ControlKind::Accordion | ControlKind::Section, "open")
             | (
                 ControlKind::Dialog | ControlKind::Sheet | ControlKind::Toast | ControlKind::Popup,
                 "open",
@@ -1221,6 +1240,8 @@ impl ControlKind {
             ControlKind::SplitButton => "SplitButton",
             ControlKind::SpeedDial => "SpeedDial",
             ControlKind::Toolbar => "Toolbar",
+            ControlKind::Accordion => "Accordion",
+            ControlKind::Section => "Section",
         }
     }
 

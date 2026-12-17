@@ -102,6 +102,8 @@ kinds! {
     Select: None, Some(values::select_state);
     Segmented: None, Some(values::segmented);
     Disclosure: None, Some(values::disclosure);
+    Accordion: None, None;
+    Section: None, Some(values::section);
     Shortcut: None, Some(values::shortcut);
     Scope: None, Some(values::focus_scope);
     Meter: None, Some(values::meter);
