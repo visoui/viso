@@ -428,6 +428,7 @@ fn mount(
                         Prop::Listed(name) => format!("P.listed({el}, {value}, \"{name}\")"),
                         Prop::Code(name) => format!("P.code({el}, {value}, \"{name}\")"),
                         Prop::Popup(name) => format!("P.popup({el}, {value}, \"{name}\")"),
+                        Prop::Menu(name) => format!("P.menu({el}, {value}, \"{name}\")"),
                         Prop::Badge(name) => format!("P.badge({el}, {value}, \"{name}\")"),
                         Prop::Avatar(name) => format!("P.avatar({el}, {value}, \"{name}\")"),
                         Prop::Progress(name) => {
@@ -538,6 +539,9 @@ fn mount(
                 }
                 Wire::Popup => {
                     let _ = writeln!(out, "  popping({el});");
+                }
+                Wire::Menu => {
+                    let _ = writeln!(out, "  menuing({el});");
                 }
                 Wire::Sheet => {
                     let _ = writeln!(out, "  sheet({el});");
@@ -690,6 +694,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::SwipeRow
                     | Wire::CodeField
                     | Wire::Popup
+                    | Wire::Menu
                     | Wire::Sheet
                     | Wire::DragDrop
                     | Wire::Camera => {}

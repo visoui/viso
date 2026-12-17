@@ -542,6 +542,34 @@ const coding = (el) => {
   input.addEventListener("blur", () => el.$show());
   el.$show();
 };
+// Where a box of size `r` sits against the rect `a` at placement `p` —
+// below, above, before or after it (`p / 3`), centred, at its start or its
+// end (`p % 3`), `gap` away — flipped to the other side when its own lacks
+// the room and held in the window; `edge` is its side facing `a`.
+const against = (a, r, p, gap, rtl) => {
+  const side = Math.floor(p / 3), along = p % 3, m = 8;
+  const line = (lo, hi, size) => (along === 1 ? lo : along === 2 ? hi - size : (lo + hi - size) / 2);
+  let x, y, edge;
+  if (side < 2) {
+    const start = rtl ? a.right - r.width : a.left, end = rtl ? a.left : a.right - r.width;
+    x = along === 1 ? start : along === 2 ? end : a.left + (a.width - r.width) / 2;
+    const below = a.bottom + gap, above = a.top - gap - r.height;
+    const fitsBelow = below + r.height <= innerHeight - m, fitsAbove = above >= m;
+    const down = side === 0 ? fitsBelow || !fitsAbove : !fitsAbove && fitsBelow;
+    y = down ? below : above;
+    edge = down ? "top" : "bottom";
+  } else {
+    const before = (side === 2) !== rtl;
+    const left = a.left - gap - r.width, right = a.right + gap;
+    const toLeft = before ? left >= m || right + r.width > innerWidth - m : right + r.width > innerWidth - m && left >= m;
+    x = toLeft ? left : right;
+    y = line(a.top, a.bottom, r.height);
+    edge = toLeft ? "right" : "left";
+  }
+  x = Math.min(Math.max(x, m), Math.max(m, innerWidth - r.width - m));
+  y = Math.min(Math.max(y, m), Math.max(m, innerHeight - r.height - m));
+  return { x, y, edge };
+};
 // A popup: its first child the anchor, the rest its content, each a
 // manual popover in the top layer placed against the anchor while open —
 // below it, centred, unless `data-placement` names another of the twelve
@@ -564,33 +592,13 @@ const popping = (el) => {
     if (!anchor || !el.$open) return;
     const a = anchor.getBoundingClientRect();
     const p = Number(el.dataset.placement || 0);
-    const side = Math.floor(p / 3), along = p % 3;
     const arrow = el.dataset.arrow;
-    const gap = arrow ? 9 : 6, m = 8;
+    const gap = arrow ? 9 : 6;
     const rtl = getComputedStyle(el).direction === "rtl";
     for (const c of content) {
       c.style.minWidth = el.dataset.match === "true" ? a.width + "px" : "";
       const r = c.getBoundingClientRect();
-      const line = (lo, hi, size) => (along === 1 ? lo : along === 2 ? hi - size : (lo + hi - size) / 2);
-      let x, y, edge;
-      if (side < 2) {
-        const start = rtl ? a.right - r.width : a.left, end = rtl ? a.left : a.right - r.width;
-        x = along === 1 ? start : along === 2 ? end : a.left + (a.width - r.width) / 2;
-        const below = a.bottom + gap, above = a.top - gap - r.height;
-        const fitsBelow = below + r.height <= innerHeight - m, fitsAbove = above >= m;
-        const down = side === 0 ? fitsBelow || !fitsAbove : !fitsAbove && fitsBelow;
-        y = down ? below : above;
-        edge = down ? "top" : "bottom";
-      } else {
-        const before = (side === 2) !== rtl;
-        const left = a.left - gap - r.width, right = a.right + gap;
-        const toLeft = before ? left >= m || right + r.width > innerWidth - m : right + r.width > innerWidth - m && left >= m;
-        x = toLeft ? left : right;
-        y = line(a.top, a.bottom, r.height);
-        edge = toLeft ? "right" : "left";
-      }
-      x = Math.min(Math.max(x, m), Math.max(m, innerWidth - r.width - m));
-      y = Math.min(Math.max(y, m), Math.max(m, innerHeight - r.height - m));
+      const { x, y, edge } = against(a, r, p, gap, rtl);
       c.style.left = x + "px";
       c.style.top = y + "px";
       if (arrow) {
@@ -642,6 +650,280 @@ const popping = (el) => {
   addEventListener("resize", () => el.$place());
   addEventListener("scroll", () => el.$place(), true);
   el.$show(el.dataset.open === "true");
+};
+// The text a shortcut's chord, as `data-chord` holds it, shows: Apple's
+// modifier signs and key signs there, else the modifiers' names each
+// followed by `+`.
+const KEY_SIGNS = {
+  Enter: ["↩", "Enter"], Escape: ["⎋", "Esc"], Tab: ["⇥", "Tab"], " ": ["Space", "Space"],
+  Backspace: ["⌫", "Backspace"], Delete: ["⌦", "Del"], ArrowLeft: ["←", "←"],
+  ArrowRight: ["→", "→"], ArrowUp: ["↑", "↑"], ArrowDown: ["↓", "↓"],
+  Home: ["↖", "Home"], End: ["↘", "End"], PageUp: ["⇞", "PgUp"], PageDown: ["⇟", "PgDn"],
+};
+const chordText = (chord) => {
+  const parts = chord.split("+");
+  const name = parts.pop() || "+";
+  const held = new Set(parts);
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const key = /^Key[A-Z]$/.test(name) ? name.slice(3) : /^Digit[0-9]$/.test(name) ? name.slice(5) : KEY_SIGNS[name]?.[mac ? 0 : 1] ?? name.toUpperCase();
+  const control = held.has("control") || (held.has("primary") && !mac);
+  if (mac) return (control ? "⌃" : "") + (held.has("alt") ? "⌥" : "") + (held.has("shift") ? "⇧" : "") + (held.has("primary") ? "⌘" : "") + key;
+  return (control ? "Ctrl+" : "") + (held.has("alt") ? "Alt+" : "") + (held.has("shift") ? "Shift+" : "") + key;
+};
+// A label as it shows, without its access key's mark, and the key.
+const accessKey = (label) => {
+  let text = "", key = null;
+  for (let i = 0; i < label.length; i++) {
+    const c = label[i];
+    if (c !== "&") { text += c; continue; }
+    const k = label[++i];
+    if (k === undefined) text += "&";
+    else if (k === "&") text += "&";
+    else if (/\s/.test(k)) text += "&" + k;
+    else { key ??= k.toLowerCase(); text += k; }
+  }
+  return [text, key];
+};
+// A menu, a context menu or a menu bar (`data-menu` anchored, context or
+// bar). Its panels are manual popovers: a menu's opens against its anchor,
+// its first children, where `data-placement` says (below at its start
+// unless it names another); a context menu's at a secondary press or the
+// menu key; a bar title's below it; an item's own beside it, on a rest or
+// a press. The pointer lights the item under it; the arrows move through
+// the items and into and out of submenus and along the bar's titles;
+// Enter, Space or a press picks one, which closes the menu and reports
+// `viso-triggered` (and `viso-checked` for a marked one); Escape closes a
+// level, a press outside or the focus leaving all of them.
+const menuing = (root) => {
+  if (root.$menuing) return;
+  root.$menuing = true;
+  const how = root.dataset.menu;
+  const open = [];
+  let back = null, rest = 0;
+  const isItem = (c) => c.classList.contains("vx-menu-item");
+  const isTitle = (c) => c.classList.contains("vx-menu-title");
+  const own = (el) => [...el.children].find((c) => c.classList.contains("vx-menu-panel"));
+  const usable = (panel) => [...panel.children].filter((c) => isItem(c) && c.getClientRects().length && !off(c));
+  const titles = () => [...root.children].filter((c) => isTitle(c) && !off(c));
+  const anchor = () => [...root.children].filter((c) => !c.classList.contains("vx-menu-panel") && c.tagName !== "TEMPLATE");
+  const anchorRect = () => {
+    const rects = anchor().map((c) => c.getBoundingClientRect()).filter((r) => r.width || r.height);
+    if (!rects.length) return root.getBoundingClientRect();
+    const l = Math.min(...rects.map((r) => r.left)), t = Math.min(...rects.map((r) => r.top));
+    return new DOMRect(l, t, Math.max(...rects.map((r) => r.right)) - l, Math.max(...rects.map((r) => r.bottom)) - t);
+  };
+  const rtl = () => getComputedStyle(root).direction === "rtl";
+  // Shows `panel` against `at`: below it, beside it, or at a point.
+  const show = (panel, at, where) => {
+    for (const k of panel.querySelectorAll(":scope > .vx-menu-item > .vx-menu-key[data-chord]")) {
+      if (!k.textContent) k.textContent = chordText(k.dataset.chord);
+    }
+    if (!panel.matches(":popover-open")) panel.showPopover();
+    open.push(panel);
+    const r = panel.getBoundingClientRect(), m = 8;
+    let x, y;
+    if (where === "beside") {
+      const inset = parseFloat(getComputedStyle(panel).paddingTop) || 0;
+      ({ x } = against(at, r, 9, 0, rtl()));
+      y = Math.min(Math.max(at.top - inset, m), Math.max(m, innerHeight - r.height - m));
+    } else if (where === "point") {
+      x = rtl() ? at.left - r.width : at.left;
+      if (x + r.width > innerWidth - m) x = at.left - r.width;
+      if (x < m) x = Math.max(m, Math.min(at.left, innerWidth - r.width - m));
+      y = at.top + r.height > innerHeight - m ? at.top - r.height : at.top;
+      y = Math.max(m, y);
+    } else {
+      const p = where === "title" ? 1 : Number(root.dataset.placement ?? 1);
+      ({ x, y } = against(at, r, p, where === "title" ? 2 : 4, rtl()));
+    }
+    panel.style.left = x + "px";
+    panel.style.top = y + "px";
+    const owner = panel.parentElement;
+    if (owner !== root) attr(owner, "aria-expanded", "true");
+  };
+  // Closes the panels from level `depth` on.
+  const shut = (depth) => {
+    clearTimeout(rest);
+    while (open.length > depth) {
+      const panel = open.pop();
+      if (panel.matches(":popover-open")) panel.hidePopover();
+      const owner = panel.parentElement;
+      if (owner !== root) attr(owner, "aria-expanded", "false");
+    }
+  };
+  const close = (refocus) => {
+    if (!open.length) return;
+    const had = open.some((p) => p.contains(document.activeElement));
+    shut(0);
+    if (refocus && had) back?.focus?.({ preventScroll: true });
+    back = null;
+  };
+  const focusIn = (panel, which) => {
+    const all = usable(panel);
+    const c = which === "last" ? all.at(-1) : all[0];
+    (which && c ? c : panel).focus({ preventScroll: true });
+  };
+  const openRoot = (at, where, which) => {
+    shut(0);
+    const panel = own(root);
+    if (!panel) return;
+    back ??= document.activeElement;
+    show(panel, at, where);
+    focusIn(panel, which);
+  };
+  const openTitle = (title, which) => {
+    shut(0);
+    const panel = own(title);
+    back ??= document.activeElement;
+    rove(title);
+    title.focus({ preventScroll: true });
+    if (!panel) return;
+    show(panel, title.getBoundingClientRect(), "title");
+    if (which) focusIn(panel, which);
+  };
+  const rove = (title) => { for (const t of titles()) t.tabIndex = t === title ? 0 : -1; };
+  const level = (panel) => open.indexOf(panel);
+  const openSub = (item, which) => {
+    const panel = own(item), d = level(item.parentElement);
+    if (d < 0) return;
+    if (open[d + 1] !== panel) {
+      shut(d + 1);
+      if (panel && !off(item)) show(panel, item.getBoundingClientRect(), "beside");
+    }
+    if (panel && which) focusIn(panel, which);
+  };
+  const pick = (item) => {
+    if (off(item)) return;
+    if (own(item)) return openSub(item, "first");
+    const role = item.getAttribute("role");
+    close(true);
+    if (role === "menuitemcheckbox") item.dispatchEvent(new CustomEvent("viso-checked", { detail: item.getAttribute("aria-checked") !== "true" }));
+    else if (role === "menuitemradio") item.dispatchEvent(new CustomEvent("viso-checked", { detail: true }));
+    item.dispatchEvent(new CustomEvent("viso-triggered"));
+  };
+  if (how === "bar") rove(titles()[0]);
+  root.addEventListener("click", (e) => {
+    const item = e.target.closest?.(".vx-menu-item");
+    if (item && root.contains(item) && open.includes(item.parentElement)) return pick(item);
+    if (open.some((p) => p.contains(e.target))) return;
+    if (how === "bar") {
+      const title = e.target.closest?.(".vx-menu-title");
+      if (!title || off(title)) return;
+      if (open[0]?.parentElement === title) close(false);
+      else openTitle(title, e.detail === 0 ? "first" : null);
+    } else if (how === "anchored" && anchor().some((c) => c.contains(e.target))) {
+      if (open.length) close(true);
+      else openRoot(anchorRect(), "below", e.detail === 0 ? "first" : null);
+    }
+  });
+  root.addEventListener("contextmenu", (e) => {
+    if (how !== "context" || off(root)) return;
+    e.preventDefault();
+    if (open.some((p) => p.contains(e.target))) return;
+    const keyed = e.button !== 2 && !e.clientX && !e.clientY;
+    const at = keyed ? (document.activeElement ?? root).getBoundingClientRect() : new DOMRect(e.clientX, e.clientY, 0, 0);
+    close(false);
+    openRoot(keyed ? new DOMRect(at.left, at.bottom, 0, 0) : at, "point", keyed ? "first" : null);
+  });
+  root.addEventListener("pointerover", (e) => {
+    if (e.pointerType === "touch") return;
+    const item = e.target.closest?.(".vx-menu-item");
+    if (item && root.contains(item) && open.includes(item.parentElement)) {
+      if (off(item)) return;
+      if (document.activeElement !== item) item.focus({ preventScroll: true });
+      clearTimeout(rest);
+      const d = level(item.parentElement);
+      if (open[d + 1] === own(item)) return;
+      rest = setTimeout(() => (own(item) ? openSub(item, null) : shut(d + 1)), 200);
+      return;
+    }
+    const title = how === "bar" && e.target.closest?.(".vx-menu-title");
+    if (title && open.length && open[0].parentElement !== title && !off(title)) openTitle(title, null);
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!open.length || open.some((p) => p.contains(e.target))) return;
+    if (how === "anchored" && anchor().some((c) => c.contains(e.target))) return;
+    if (how === "bar" && e.target.closest?.(".vx-menu-title") && root.contains(e.target)) return;
+    close(false);
+  }, true);
+  root.addEventListener("focusout", (e) => {
+    if (open.length && e.relatedTarget && !root.contains(e.relatedTarget)) close(false);
+  });
+  // A window growing narrower or wider closes it; one only taller or
+  // shorter, as a phone's bars and keyboard come and go, does not.
+  let wide = innerWidth;
+  addEventListener("resize", () => { if (innerWidth !== wide) close(false); wide = innerWidth; });
+  addEventListener("scroll", (e) => { if (!open.some((p) => p.contains(e.target))) close(false); }, true);
+  root.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.defaultPrevented) return;
+    const ahead = rtl() ? "ArrowLeft" : "ArrowRight", behind = rtl() ? "ArrowRight" : "ArrowLeft";
+    const panel = e.target.closest?.(".vx-menu-panel");
+    const d = panel ? level(panel) : -1;
+    const done = () => { e.preventDefault(); e.stopPropagation(); };
+    if (d >= 0) {
+      const all = usable(panel);
+      const item = isItem(e.target) ? e.target : null;
+      const at = all.indexOf(item);
+      const go = (i) => all[(i + all.length) % all.length]?.focus({ preventScroll: true });
+      const titleOf = how === "bar" ? open[0].parentElement : null;
+      const along = (by) => {
+        const ts = titles(), i = ts.indexOf(titleOf);
+        if (ts.length) openTitle(ts[(i + by + ts.length) % ts.length], "first");
+      };
+      if (e.key === "ArrowDown") { done(); go(at < 0 ? 0 : at + 1); }
+      else if (e.key === "ArrowUp") { done(); go(at < 0 ? -1 : at - 1); }
+      else if (e.key === "Home" || e.key === "PageUp") { done(); go(0); }
+      else if (e.key === "End" || e.key === "PageDown") { done(); go(-1); }
+      else if (e.key === ahead) {
+        done();
+        if (item && own(item)) openSub(item, "first");
+        else if (titleOf) along(1);
+      } else if (e.key === behind) {
+        done();
+        if (d > 0) { const owner = panel.parentElement; shut(d); owner.focus({ preventScroll: true }); }
+        else if (titleOf) along(-1);
+      } else if (e.key === "Enter" || e.key === " ") {
+        done();
+        if (item) pick(item);
+      } else if (e.key === "Escape") {
+        done();
+        if (d > 0) { const owner = panel.parentElement; shut(d); owner.focus({ preventScroll: true }); }
+        else if (titleOf) { shut(0); titleOf.focus({ preventScroll: true }); }
+        else close(true);
+      } else if (e.key === "Tab") {
+        done();
+        close(true);
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // A letter takes the item it is the access key of, else the next
+        // whose label starts with it.
+        const k = e.key.toLowerCase();
+        const keyed = all.find((c) => c.dataset.access === k);
+        if (keyed) { done(); return pick(keyed); }
+        const label = (c) => c.querySelector(".vx-menu-label")?.textContent.trim().toLowerCase() ?? "";
+        const next = [...all.slice(at + 1), ...all.slice(0, at + 1)].find((c) => label(c).startsWith(k));
+        if (next) { done(); next.focus({ preventScroll: true }); }
+      }
+      return;
+    }
+    if (how === "bar" && isTitle(e.target)) {
+      const ts = titles(), i = ts.indexOf(e.target);
+      const step = (by) => { const t = ts[(i + by + ts.length) % ts.length]; if (open.length) openTitle(t, null); else { rove(t); t.focus({ preventScroll: true }); } };
+      if (e.key === ahead) { done(); step(1); }
+      else if (e.key === behind) { done(); step(-1); }
+      else if (e.key === "Home") { done(); step(-i); }
+      else if (e.key === "End") { done(); step(ts.length - 1 - i); }
+      else if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") { done(); openTitle(e.target, "first"); }
+      else if (e.key === "ArrowUp") { done(); openTitle(e.target, "last"); }
+      else if (e.key === "Escape" && open.length) { done(); shut(0); }
+      return;
+    }
+    if (how === "anchored" && anchor().some((c) => c.contains(e.target))) {
+      const clicks = e.target.matches?.("button, a[href], input, summary");
+      if (e.key === "ArrowDown" || (!clicks && (e.key === "Enter" || e.key === " "))) { done(); openRoot(anchorRect(), "below", "first"); }
+      else if (e.key === "ArrowUp") { done(); openRoot(anchorRect(), "below", "last"); }
+      else if (e.key === "Escape" && open.length) { done(); close(true); }
+    }
+  });
 };
 // A knob's fill and pointer at its value's fraction of its range.
 const knob = (el) => {
@@ -924,6 +1206,17 @@ const P = {
     else if (name === "arrow") { attr(el, "data-arrow", v === null ? null : color(v)); el.$place(); }
     else if (name === "dismissible") attr(el, "data-dismissible", truth(v) ? null : "false");
     else { attr(el, "data-match", truth(v) ? "true" : null); el.$place(); }
+  },
+  // A menu's placement, or a menu item's or title's label or mark.
+  menu(el, v, name) {
+    if (name === "placement") attr(el, "data-placement", v === null ? null : String(v));
+    else if (name === "checked") attr(el, "aria-checked", truth(v) ? "true" : "false");
+    else {
+      const [label, key] = accessKey(v === null ? "" : String(v));
+      const span = el.querySelector(":scope > .vx-menu-label");
+      if (span) span.textContent = label;
+      attr(el, "data-access", key);
+    }
   },
   // A stepper's number, bounds, step, wrap or tint: the halves that can
   // step no further are spent.
@@ -2329,6 +2622,7 @@ const listen = (el, route, capture, control, fire) => {
       el.addEventListener("pointerdown", (e) => { if (e.target === el && el.open) fire(rec([bool(false)])); }, capture);
       if (control === CONTROL.Sheet) el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
     }
+    else if (control === CONTROL.MenuItem) el.addEventListener("viso-checked", (e) => fire(rec([bool(e.detail)])), capture);
     else if (control === CONTROL.Popup) {
       popping(el);
       el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
@@ -2470,6 +2764,8 @@ const listen = (el, route, capture, control, fire) => {
     window.addEventListener("hashchange", () => fire(rec([location.href])));
   } else if (route === 46 || route === 47) {
     // A page is opened with no file, and offers no shortcut.
+  } else if (route === 43 && control === CONTROL.MenuItem) {
+    el.addEventListener("viso-triggered", () => fire(null), capture);
   } else if (route === 43) {
     shortcut(el, fire);
   } else if (route === 35) {

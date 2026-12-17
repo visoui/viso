@@ -97,6 +97,10 @@ pub(super) enum Wire {
     /// Makes the element a popup: its children after the first are
     /// popovers placed against the first while open.
     Popup,
+    /// Makes the element a menu, a context menu or a menu bar: its panels
+    /// open as popovers against what they hang off, and its items take the
+    /// pointer and the keys.
+    Menu,
     /// Makes the element a sheet: its panel slides in from its edge to its
     /// detent while open, and a drag carries it between them or off.
     Sheet,
@@ -191,6 +195,10 @@ pub(super) enum Prop {
     /// the colour of its arrow, whether a press outside or Escape closes it,
     /// and whether its content is as wide as its anchor.
     Popup(&'static str),
+    /// A menu's `placement`, or a menu item's or title's `text` or
+    /// `checked`: where its panel opens against its anchor, its label, and
+    /// whether its mark shows.
+    Menu(&'static str),
     /// A badge's `count` or `max`, which the script shows as its text.
     Badge(&'static str),
     /// An avatar's `name` or `image`, which the script shows as its
@@ -2012,6 +2020,134 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         }
     }
 
+    /// Writes a menu, a context menu or a menu bar as its kind in
+    /// `data-menu`, a menu's placement in `data-placement`, for the script
+    /// that opens its panels.
+    fn menu(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
+        wires.push(Wire::Menu);
+        let how = match control.kind {
+            ControlKind::Menu => "anchored",
+            ControlKind::ContextMenu => "context",
+            _ => "bar",
+        };
+        el.attr("data-menu", how);
+        el.classes.push(
+            if control.kind == ControlKind::MenuBar {
+                "vx-menubar"
+            } else {
+                "vx-menu"
+            }
+            .to_owned(),
+        );
+        if let Some(at) = self
+            .bind(
+                wires,
+                control.axis,
+                Prop::Menu("placement"),
+                "where it opens",
+                at,
+            )
+            .and_then(|f| f.int())
+        {
+            el.attr("data-placement", &at.to_string());
+        }
+    }
+
+    /// Writes a menu item or a menu bar's title: its mark, its label without
+    /// its access key's mark (the key in `data-access`) and its shortcut's
+    /// chord in `data-chord`, which the script names as the platform does;
+    /// an item with a mark is a `menuitemcheckbox`, a radio one a
+    /// `menuitemradio`, and one with items of its own says it opens a menu.
+    fn menu_item(
+        &mut self,
+        node: &UiNode,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        let title = control.kind == ControlKind::MenuTitle;
+        el.classes.push(
+            if title {
+                "vx-menu-title"
+            } else {
+                "vx-menu-item"
+            }
+            .to_owned(),
+        );
+        el.attr("tabindex", "-1");
+        let label = self
+            .bind(wires, control.caption, Prop::Menu("text"), "the label", at)
+            .map(|f| f.text())
+            .unwrap_or_default();
+        let (label, access) = access_key(&label);
+        if let Some(key) = access {
+            el.attr("data-access", &key.to_string());
+        }
+        let mut markup = String::new();
+        let mut role = "menuitem";
+        if !title {
+            if control.value.is_some() {
+                let radio = control.wrap.is_some_and(|entry| {
+                    matches!(self.fixed(entry, "whether it is a radio item", at), Fixed::Value(v) if v.as_int().is_some_and(|v| v != 0))
+                });
+                role = if radio {
+                    "menuitemradio"
+                } else {
+                    "menuitemcheckbox"
+                };
+                let on = self
+                    .bind(
+                        wires,
+                        control.value,
+                        Prop::Menu("checked"),
+                        "whether it is checked",
+                        at,
+                    )
+                    .is_some_and(|f| f.truth());
+                el.attr("aria-checked", if on { "true" } else { "false" });
+            }
+            markup.push_str("<span class=\"vx-menu-mark\"></span>");
+        }
+        markup.push_str("<span class=\"vx-menu-label\">");
+        escape_text(&label, &mut markup);
+        markup.push_str("</span>");
+        match control
+            .chord
+            .map(|entry| self.fixed(entry, "the shortcut", at))
+        {
+            Some(Fixed::Value(chord)) if !title => match chord_text(&chord) {
+                Some(chord) => {
+                    markup.push_str("<span class=\"vx-menu-key\" data-chord=\"");
+                    escape_attr(&chord, &mut markup);
+                    markup.push_str("\"></span>");
+                }
+                None => self.need(
+                    Need::Unsupported,
+                    at,
+                    "a page cannot name this shortcut's key",
+                    Vec::new(),
+                ),
+            },
+            Some(Fixed::Value(_)) | None => {}
+            Some(_) => self.need(
+                Need::Unsupported,
+                at,
+                "a menu item's shortcut changes while the page is open",
+                vec!["give `shortcut` a value that reads no state".to_owned()],
+            ),
+        }
+        el.markup = Some(markup);
+        el.attr("role", role);
+        let opens = node.children.iter().any(
+            |item| matches!(item, UiItem::Node(child) if child.control == ControlKind::MenuPanel),
+        );
+        if opens {
+            el.attr("aria-haspopup", "menu");
+            el.attr("aria-expanded", "false");
+        }
+    }
+
     /// Writes a tooltip as its text in `data-tip`, which the page's style
     /// shows in a bubble while the pointer rests on it or the focus is
     /// within, on the side `data-side` names (0 below, 1 above, 2 before,
@@ -2891,13 +3027,20 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::CodeField => self.code_field(control, el, wires, at),
             ControlKind::Popup => self.popup(control, el, wires, at),
             ControlKind::Tooltip => self.tooltip(control, el, wires, at),
-            ControlKind::Menu
-            | ControlKind::ContextMenu
-            | ControlKind::MenuPanel
-            | ControlKind::MenuItem
-            | ControlKind::MenuTitle
-            | ControlKind::Separator
-            | ControlKind::MenuBar => {}
+            ControlKind::Menu | ControlKind::ContextMenu | ControlKind::MenuBar => {
+                self.menu(control, el, wires, at);
+            }
+            // A menu's panel is a manual popover its menu's script opens.
+            ControlKind::MenuPanel => {
+                el.classes
+                    .extend(["vx-menu-panel".to_owned(), "vx-popover".to_owned()]);
+                el.attr("popover", "manual");
+                el.attr("tabindex", "-1");
+            }
+            ControlKind::MenuItem | ControlKind::MenuTitle => {
+                self.menu_item(node, control, el, wires, at);
+            }
+            ControlKind::Separator => el.classes.push("vx-menu-rule".to_owned()),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [
@@ -4435,7 +4578,34 @@ fn css_cursor(tag: i64) -> Option<&'static str> {
     CURSORS.get(usize::try_from(tag).ok()?).copied()
 }
 
-/// A value's text where the page shows it as text.
+/// `label` as it shows, without its access key's mark — the `&` before
+/// the key, `&&` an `&` of the text, as is one before a space or at the
+/// end — and the key, lowercase.
+fn access_key(label: &str) -> (String, Option<char>) {
+    let mut text = String::with_capacity(label.len());
+    let mut key = None;
+    let mut chars = label.chars();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('&') => text.push('&'),
+            Some(k) if k.is_whitespace() => {
+                text.push('&');
+                text.push(k);
+            }
+            Some(k) => {
+                key = key.or(k.to_lowercase().next());
+                text.push(k);
+            }
+            None => text.push('&'),
+        }
+    }
+    (text, key)
+}
+
 /// A prelude `KeyChord` as a page matches it: its modifiers, each
 /// followed by `+`, then a letter or digit as the key's code names it, or
 /// the DOM name of any other key; `None` for a key a page cannot hear.

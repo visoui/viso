@@ -803,6 +803,113 @@ fn a_popup_exports_as_popovers_placed_by_its_script_and_a_tooltip_as_a_styled_bu
     );
 }
 
+const MENUS: &str = r#"
+export component Menus {
+    state cuts = 0;
+    state bold = false;
+    state mailed = false;
+    state pasted = false;
+    state opened = "";
+    view {
+        Column {
+            padding: 40dp;
+            gap: 30dp;
+            Row {
+                gap: 40dp;
+                Menu {
+                    Button("Edit") { width: 80dp; height: 30dp; }
+                    MenuItem("Cu&t") {
+                        shortcut: KeyChord { key: Key::char('x'), primary: true };
+                        on triggered { cuts += 1; }
+                    }
+                    MenuItem("Bold") { bind checked <=> bold; }
+                    Separator {}
+                    MenuItem("Share") {
+                        MenuItem("Mail") { on triggered { mailed = true; } }
+                    }
+                }
+                MenuBar {
+                    MenuItem("File") {
+                        MenuItem("Open") { on triggered { opened = "file"; } }
+                    }
+                    MenuItem("View") {
+                        MenuItem("Zoom") { on triggered { opened = "zoom"; } }
+                    }
+                }
+            }
+            ContextMenu {
+                Text("Right-click here") { width: 300dp; height: 100dp; }
+                MenuItem("Paste") { on triggered { pasted = true; } }
+            }
+            Text("cuts={cuts} bold={bold} mailed={mailed} pasted={pasted} opened={opened}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn menus_export_as_popover_panels_their_script_opens_and_picks_in() {
+    let page = export(MENUS, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "data-menu=\"anchored\"",
+        "data-menu=\"context\"",
+        "data-menu=\"bar\"",
+        "role=\"menubar\"",
+        "role=\"menu\"",
+        "role=\"menuitemcheckbox\"",
+        "role=\"separator\"",
+        "aria-haspopup=\"menu\"",
+        "data-chord=\"primary+KeyX\"",
+        "data-access=\"t\"",
+        "<span class=\"vx-menu-label\">Cut</span>",
+        "popover=\"manual\"",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    assert!(page.styles.contains(".vx-menu-panel"), "{}", page.styles);
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("menuing("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const [menu, context, bar] = [\"anchored\", \"context\", \"bar\"].map((m) => document.querySelector(`[data-menu=\"${{m}}\"]`));\n\
+         const anchor = menu.firstElementChild;\n\
+         const panel = menu.querySelector(\".vx-menu-panel\");\n\
+         const item = (name) => [...document.querySelectorAll(\".vx-menu-item, .vx-menu-title\")].find((i) => i.querySelector(\".vx-menu-label\").textContent === name);\n\
+         const shows = (el) => el.matches(\":popover-open\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: k, bubbles: true, cancelable: true }}));\n\
+         const over = (el) => el.dispatchEvent(new PointerEvent(\"pointerover\", {{ bubbles: true, pointerType: \"mouse\" }}));\n\
+         const down = (el) => el.dispatchEvent(new PointerEvent(\"pointerdown\", {{ bubbles: true }}));\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => anchor.click());\n\
+         at(200, () => {{ const a = anchor.getBoundingClientRect(), p = panel.getBoundingClientRect(); log.push(shows(panel), p.top >= a.bottom, Math.round(p.left - a.left), document.activeElement === item(\"Cut\"), item(\"Cut\").querySelector(\".vx-menu-key\").textContent.length > 0); item(\"Cut\").click(); }});\n\
+         at(300, () => {{ log.push(shows(panel), said()); anchor.click(); }});\n\
+         at(400, () => {{ key(\"ArrowDown\"); key(\"Enter\"); }});\n\
+         at(500, () => {{ log.push(shows(panel), said(), item(\"Bold\").getAttribute(\"aria-checked\")); anchor.click(); }});\n\
+         at(600, () => {{ key(\"End\"); key(\"ArrowRight\"); }});\n\
+         at(700, () => {{ const sub = item(\"Share\").querySelector(\".vx-menu-panel\"); const s = item(\"Share\").getBoundingClientRect(), m = sub.getBoundingClientRect(); log.push(shows(sub), m.left >= s.right - 12, document.activeElement === item(\"Mail\")); key(\"Escape\"); log.push(shows(sub), document.activeElement === item(\"Share\"), shows(panel)); key(\"ArrowRight\"); key(\"Enter\"); }});\n\
+         at(800, () => {{ log.push(shows(panel), said()); anchor.click(); }});\n\
+         at(900, () => {{ down(document.body); log.push(shows(panel)); const t = context.firstElementChild.getBoundingClientRect(); context.firstElementChild.dispatchEvent(new MouseEvent(\"contextmenu\", {{ bubbles: true, cancelable: true, button: 2, clientX: t.left + 50, clientY: t.top + 20 }})); }});\n\
+         at(1000, () => {{ const c = context.querySelector(\".vx-menu-panel\"), t = context.firstElementChild.getBoundingClientRect(), r = c.getBoundingClientRect(); log.push(shows(c), Math.round(r.left - t.left), Math.round(r.top - t.top)); item(\"Paste\").click(); }});\n\
+         at(1100, () => {{ log.push(said()); item(\"File\").click(); }});\n\
+         at(1200, () => {{ const [f, v] = [item(\"File\"), item(\"View\")].map((t) => t.querySelector(\".vx-menu-panel\")); log.push(shows(f), shows(v)); over(item(\"View\")); log.push(shows(f), shows(v), item(\"View\").getAttribute(\"aria-expanded\")); key(\"ArrowLeft\"); log.push(shows(f), shows(v)); item(\"Open\").click(); }});\n\
+         at(1300, () => {{ log.push(said(), [...bar.querySelectorAll(\".vx-menu-panel\")].some(shows)); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-menus", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"true/true/0/true/true/false/cuts=1 bold=false mailed=false pasted=false opened=/false/cuts=1 bold=true mailed=false pasted=false opened=/true/true/true/true/false/true/true/false/cuts=1 bold=true mailed=true pasted=false opened=/false/true/50/20/cuts=1 bold=true mailed=true pasted=true opened=/true/false/false/true/true/true/false/cuts=1 bold=true mailed=true pasted=true opened=file/false\""
+        ),
+        "{dom}"
+    );
+}
+
 const PULSED: &str = r#"
 export component Pulsed {
     state scaled = false;

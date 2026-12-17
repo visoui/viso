@@ -578,6 +578,22 @@ dialog.vx-layer:not([open]), .vx-layer[hidden] { display: none; }
 .vx-tooltip[data-tip][data-side=\"2\"]::after { top: 50%; left: auto; right: calc(100% + 6px); transform: translateY(-50%); }
 .vx-tooltip[data-tip][data-side=\"3\"]::after { top: 50%; left: calc(100% + 6px); transform: translateY(-50%); }
 .vx-tooltip[data-tip]:hover::after, .vx-tooltip[data-tip]:focus-within::after { opacity: 1; visibility: visible; transition-delay: var(--vx-tip-delay, 500ms); }
+.vx-menu-panel { box-sizing: border-box; min-width: 180px; background: var(--colors-surface, #fff); color: var(--colors-foreground, inherit); border: 1px solid var(--colors-outline, #c4c7cf); border-radius: var(--radius-medium, 8px); box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); font-size: 14px; }
+.vx-menu-panel:not(:popover-open) { display: none; }
+.vx-menu-item, .vx-menu-title { display: flex; align-items: center; box-sizing: border-box; border-radius: 5px; white-space: nowrap; cursor: default; outline: none; user-select: none; -webkit-user-select: none; }
+.vx-menu-item { padding: 5px 12px 5px 10px; }
+.vx-menu-item:focus, .vx-menu-title:focus-visible, .vx-menu-title[aria-expanded=\"true\"] { background: color-mix(in srgb, var(--colors-primary, #417ed9) 14%, transparent); }
+.vx-menu-item[data-viso-off], .vx-menu-title[data-viso-off] { opacity: 0.4; }
+.vx-menu-mark { flex: none; width: 20px; }
+.vx-menu-item[aria-checked=\"true\"] > .vx-menu-mark::before { content: \"\\2713\"; }
+.vx-menu-item[role=\"menuitemradio\"][aria-checked=\"true\"] > .vx-menu-mark::before { content: \"\\2022\"; }
+.vx-menu-panel:not(:has(> .vx-menu-item[aria-checked])) > .vx-menu-item > .vx-menu-mark { display: none; }
+.vx-menu-label { flex: 1; }
+.vx-menu-key, .vx-menu-item[aria-haspopup]::after { margin-inline-start: 24px; color: var(--colors-muted, currentColor); }
+.vx-menu-item[aria-haspopup]::after { content: \"\\203a\"; }
+.vx-menu-rule { flex: none; height: 1px; margin: 4px 0; background: var(--colors-outline, #c4c7cf); }
+.vx-menubar { padding: 2px 4px; font-size: 14px; }
+.vx-menu-title { padding: 4px 8px; }
 .vx-code { position: relative; display: inline-flex; align-self: center; }
 .vx-code-cells { display: flex; gap: 8px; }
 .vx-code-cell { box-sizing: border-box; display: flex; align-items: center; justify-content: center; width: 44px; height: 52px; border: 1px solid #c4c7cf; border-radius: 10px; background: rgba(110, 115, 125, 0.06); font-size: 24px; font-weight: 600; }
