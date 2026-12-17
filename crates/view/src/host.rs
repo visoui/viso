@@ -400,6 +400,8 @@ pub struct ViewHost {
     /// The routes each node whose parts the framework builds reports
     /// through, and the scope they run in: its parts fire them.
     sinks: Vec<Sink>,
+    /// The tours the view holds and their steps.
+    pub(crate) tours: crate::tours::Tours,
     /// The nodes that hear the links and files the app is asked to open,
     /// each with those routes and the scope they run in.
     opens: Vec<Sink>,
@@ -709,6 +711,7 @@ impl ViewHost {
             widgets: Vec::new(),
             nodes: crate::nodes::NodeRefs::default(),
             sinks: Vec::new(),
+            tours: crate::tours::Tours::default(),
             opens: Vec::new(),
             hears_opens: false,
             inputs: Vec::new(),

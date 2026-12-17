@@ -682,6 +682,17 @@ const POPUP: &[WidgetProperty] = &[
     prop("match_anchor", "Bool"),
 ];
 
+/// Which of a `Tour`'s steps shows, by its place among them, or none while
+/// the walk is not running.
+const TOUR: &[WidgetProperty] = &[two_way("step", "Option<U32>")];
+
+/// A `TourStep`'s title, its bubble's name, and what it says of what it
+/// holds.
+const TOUR_STEP: &[WidgetProperty] = &[
+    prop("title", "String").localizable().primary(),
+    prop("text", "String").localizable(),
+];
+
 /// What a `Tooltip` says of its content, where it sits against it, and how
 /// long the pointer rests on the content before it shows.
 const TOOLTIP: &[WidgetProperty] = &[
@@ -847,6 +858,10 @@ const TEXT_INPUT_EVENTS: &[WidgetEvent] = &[
 const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "SelectionChanged")];
 const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
 const OPENED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChoiceChanged")];
+const TOUR_EVENTS: &[WidgetEvent] = &[
+    WidgetEvent::new("changed", "ChoiceChanged"),
+    WidgetEvent::signal("ended"),
+];
 const CHOSEN_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChosenChanged")];
 const TAGS_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "TagsChanged")];
 const DATE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "DateChanged")];
@@ -1393,6 +1408,16 @@ pub const STANDARD: &[NativeWidget] = &[
     layout("Tooltip", WidgetNode::Stack, &[TOOLTIP, LAYOUT, TRANSFORM])
         .events(&[STANDARD_EVENTS])
         .slots(CHILDREN),
+    layout("Tour", COLUMN, &[TOUR, FLEX, LAYOUT, TRANSFORM])
+        .events(&[TOUR_EVENTS, STANDARD_EVENTS])
+        .slots(CHILDREN),
+    layout(
+        "TourStep",
+        WidgetNode::Stack,
+        &[TOUR_STEP, LAYOUT, TRANSFORM],
+    )
+    .events(&[STANDARD_EVENTS])
+    .slots(CHILDREN),
     // Menus: what a `Menu` or `ContextMenu` holds besides its `MenuItem`s
     // and `Separator`s is what it opens on; an item's own items are its
     // submenu, and a `MenuBar`'s items are its titles.

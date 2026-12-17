@@ -316,11 +316,19 @@ pub enum ControlKind {
     /// and shows its body while that names it, by its place among the
     /// accordion's sections. The accordion responds for it.
     Section = 78,
+    /// `Tour`: a guided walk through what it holds, one `TourStep` at a
+    /// time, the one its `step` names. Reports the step to show next, none
+    /// as the walk stops, and `ended` as it finishes.
+    Tour = 79,
+    /// `TourStep`: a step of the `Tour` round it, explaining what it holds
+    /// in a bubble beside it while the tour's `step` names its place among
+    /// the tour's steps; parts the framework builds inside it.
+    TourStep = 80,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 79] = [
+    pub const ALL: [ControlKind; 81] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -400,6 +408,8 @@ impl ControlKind {
         ControlKind::Toolbar,
         ControlKind::Accordion,
         ControlKind::Section,
+        ControlKind::Tour,
+        ControlKind::TourStep,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -469,6 +479,8 @@ impl ControlKind {
             "SpeedDial" => ControlKind::SpeedDial,
             "Toolbar" => ControlKind::Toolbar,
             "Accordion" => ControlKind::Accordion,
+            "Tour" => ControlKind::Tour,
+            "TourStep" => ControlKind::TourStep,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -496,6 +508,7 @@ impl ControlKind {
             "removed" => EventRoute::Removed,
             "back_requested" => EventRoute::BackRequested,
             "triggered" => EventRoute::Triggered,
+            "ended" => EventRoute::Ended,
             _ => return None,
         };
         self.reports(route).then_some(route)
@@ -540,6 +553,8 @@ impl ControlKind {
                 | ControlKind::SpeedDial
                 | ControlKind::Toolbar
                 | ControlKind::Section
+                | ControlKind::Tour
+                | ControlKind::TourStep
                 | ControlKind::Banner
                 | ControlKind::EmptyState
                 | ControlKind::SearchField
@@ -599,6 +614,7 @@ impl ControlKind {
                 | ControlKind::SplitButton
                 | ControlKind::SpeedDial
                 | ControlKind::Toolbar
+                | ControlKind::Tour
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
@@ -644,6 +660,8 @@ impl ControlKind {
                     | ControlKind::SpeedDial
                     | ControlKind::Toolbar
                     | ControlKind::Section
+                    | ControlKind::Tour
+                    | ControlKind::TourStep
                     | ControlKind::Skeleton
                     | ControlKind::Placeholder
                     | ControlKind::Banner
@@ -697,6 +715,7 @@ impl ControlKind {
                     | ControlKind::RangeSlider
                     | ControlKind::Rating
                     | ControlKind::Accordion
+                    | ControlKind::Tour
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -718,6 +737,7 @@ impl ControlKind {
                 | (ControlKind::Button | ControlKind::Chip, EventRoute::Click)
                 | (ControlKind::Chip | ControlKind::Banner, EventRoute::Removed)
                 | (ControlKind::Router, EventRoute::BackRequested)
+                | (ControlKind::Tour, EventRoute::Ended)
                 | (
                     ControlKind::Shortcut
                         | ControlKind::MenuItem
@@ -882,6 +902,7 @@ impl ControlKind {
             | (ControlKind::Chip, "selected")
             | (ControlKind::Disclosure, "expanded")
             | (ControlKind::Accordion | ControlKind::Section, "open")
+            | (ControlKind::Tour | ControlKind::TourStep, "step")
             | (
                 ControlKind::Dialog | ControlKind::Sheet | ControlKind::Toast | ControlKind::Popup,
                 "open",
@@ -1107,8 +1128,11 @@ impl ControlKind {
             (ControlKind::Skeleton, "lines") => ControlInput::Max,
             (ControlKind::Skeleton, "look") => ControlInput::Fit,
             (ControlKind::Placeholder, "label")
-            | (ControlKind::Banner | ControlKind::EmptyState, "title") => ControlInput::Caption,
-            (ControlKind::Banner | ControlKind::EmptyState, "message") => ControlInput::EmptyText,
+            | (ControlKind::Banner | ControlKind::EmptyState | ControlKind::TourStep, "title") => {
+                ControlInput::Caption
+            }
+            (ControlKind::Banner | ControlKind::EmptyState, "message")
+            | (ControlKind::TourStep, "text") => ControlInput::EmptyText,
             (ControlKind::Banner | ControlKind::EmptyState, "action")
             | (ControlKind::Toolbar, "more_label") => ControlInput::Placeholder,
             (ControlKind::Banner, "dismissible") => ControlInput::Removable,
@@ -1242,6 +1266,8 @@ impl ControlKind {
             ControlKind::Toolbar => "Toolbar",
             ControlKind::Accordion => "Accordion",
             ControlKind::Section => "Section",
+            ControlKind::Tour => "Tour",
+            ControlKind::TourStep => "TourStep",
         }
     }
 

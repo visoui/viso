@@ -35,13 +35,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use viso_ui::{
-    Align, Anchoring, Axis, BuildCx, ColorToken, Component, EventCx, FlexStyle, Handle, Inset,
-    Justify, Key, Length, NodeId, Role, Semantics, Sizing, StateId, StateValue,
-};
+use viso_ui::tour::{TourActions, TourBubble, TourStepShown};
+use viso_ui::{Anchoring, BuildCx, Component, EventCx, Handle, NodeId, StateId, StateValue};
 
-use super::pressable::{FlatLook, action, flat_button, line, outlined, pressed_key, stack};
-use crate::text::label;
+use super::pressable::action;
 
 type OnEnd = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx<'_>, bool)>>>>;
 
@@ -151,163 +148,49 @@ impl Component for Tour {
             len: self.steps.len(),
             on_end: Rc::clone(&self.on_end),
         });
-        let first = &self.steps[0];
-        let mut parts = None;
-        let bubble = cx.flex(
-            FlexStyle {
-                axis: Axis::Column,
-                gap: 8.0,
-                padding: Inset::all(14.0),
-                align: Align::Stretch,
-                justify: Justify::Start,
-                size: Sizing {
-                    width: Length::Fixed(280.0),
-                    height: Length::Fit,
-                },
-                style: outlined(
-                    ColorToken::Background.rgba(),
-                    10.0,
-                    1.0,
-                    ColorToken::Primary.alpha(0.6),
-                ),
-            },
-            |cx| {
-                let title = label(first.title.as_str())
-                    .font_size(16.0)
-                    .weight(viso_ui::FontWeight(600))
-                    .build_node(cx)
-                    .id();
-                let text = label(first.text.as_str())
-                    .font_size(14.0)
-                    .wrap()
-                    .build_node(cx)
-                    .id();
-                let mut buttons = None;
-                cx.flex(
-                    FlexStyle {
-                        size: Sizing {
-                            width: Length::fill(),
-                            height: Length::Fit,
-                        },
-                        ..stack(Axis::Row, 6.0, Align::Center)
-                    },
-                    |cx| {
-                        let count = label(format!("1 of {}", self.steps.len()))
-                            .font_size(12.0)
-                            .color(ColorToken::Foreground.alpha(0.6))
-                            .size(Sizing {
-                                width: Length::fill(),
-                                height: Length::Fit,
-                            })
-                            .build_node(cx)
-                            .id();
-                        let w = Rc::clone(&walk);
-                        let skip = flat_button(
-                            cx,
-                            "Skip",
-                            FlatLook::quiet(ColorToken::Foreground.rgba()),
-                            Role::Button,
-                            action(move |ev| w.end(ev, false)),
-                        );
-                        let w = Rc::clone(&walk);
-                        let back = flat_button(
-                            cx,
-                            "Back",
-                            FlatLook::quiet(ColorToken::Foreground.rgba()),
-                            Role::Button,
-                            action(move |ev| {
-                                let now = w.now(ev);
-                                w.go(ev, now.saturating_sub(1));
-                            }),
-                        );
-                        let w = Rc::clone(&walk);
-                        let next = flat_button(
-                            cx,
-                            "Next",
-                            FlatLook::primary(),
-                            Role::Button,
-                            action(move |ev| w.next(ev)),
-                        );
-                        buttons = Some((count, skip.node.id(), back.node.id(), next));
-                    },
-                );
-                parts = Some((title, text, buttons.expect("built")));
+        let (skip, back, next) = (Rc::clone(&walk), Rc::clone(&walk), walk);
+        let bubble = TourBubble::build(
+            cx,
+            self.steps[0].target.id(),
+            self.placement,
+            TourActions {
+                skip: action(move |ev| skip.end(ev, false)),
+                back: action(move |ev| {
+                    let now = back.now(ev);
+                    back.go(ev, now.saturating_sub(1));
+                }),
+                next: action(move |ev| next.next(ev)),
             },
         );
-        cx.anchored(bubble, first.target, self.placement);
-        cx.set_hidden(bubble, true);
-        cx.focusable(bubble, true);
-        let w = Rc::clone(&walk);
-        cx.on_key(bubble, move |ev| match pressed_key(ev) {
-            Some(Key::Escape) => {
-                ev.stop_propagation();
-                w.end(ev, false);
-            }
-            Some(Key::Right) => {
-                ev.stop_propagation();
-                w.next(ev);
-            }
-            Some(Key::Left) => {
-                ev.stop_propagation();
-                let now = w.now(ev);
-                w.go(ev, now.saturating_sub(1));
-            }
-            _ => {}
-        });
-        let (title, text, (count, _skip, back, next)) = parts.expect("built");
         let steps: Vec<(NodeId, String, String)> = self
             .steps
             .iter()
             .map(|s| (s.target.id(), s.title.clone(), s.text.clone()))
             .collect();
-        let (running, placement, bubble) = (self.running, self.placement, bubble.id());
+        let running = self.running;
         cx.structure(|s| {
             let show = move |s: &mut viso_ui::StructureCx<'_>| {
-                let on = matches!(s.states.get(running), Some(StateValue::Bool(true)));
-                s.store.set_hidden(bubble, !on);
-                if !on {
+                if !matches!(s.states.get(running), Some(StateValue::Bool(true))) {
+                    bubble.show(s.store, None);
                     return;
                 }
                 let i = match s.states.get(at) {
                     Some(StateValue::Int(n)) => (n.max(0) as usize).min(steps.len() - 1),
                     _ => 0,
                 };
-                let (target, t, body) = &steps[i];
-                let ink = ColorToken::Foreground.rgba();
-                s.store.set_anchor(bubble, Some((*target, placement)));
-                s.store.set_text(title, line(t, 16.0, ink));
-                let mut body_line = line(body, 14.0, ink);
-                body_line.soft_wrap = true;
-                s.store.set_text(text, body_line);
-                s.store.set_text(
-                    count,
-                    line(
-                        &format!("{} of {}", i + 1, steps.len()),
-                        12.0,
-                        ColorToken::Foreground.alpha(0.6),
-                    ),
-                );
-                s.store.set_enabled(back, i > 0);
-                let last = i + 1 == steps.len();
-                s.store.set_text(
-                    next.text,
-                    line(
-                        if last { "Done" } else { "Next" },
-                        14.0,
-                        ColorToken::OnPrimary.rgba(),
-                    ),
-                );
-                s.store.set_semantics(
-                    bubble,
-                    Semantics::role(Role::Dialog)
-                        .with_label(t.as_str())
-                        .with_value(body.as_str()),
-                );
-                s.store.set_focused(Some(bubble));
+                let (target, title, text) = &steps[i];
+                let step = TourStepShown {
+                    title,
+                    text,
+                    at: i,
+                    count: steps.len(),
+                    target: *target,
+                };
+                bubble.show(s.store, Some(step));
             };
             show(s);
             s.store
-                .add_structure_hook(bubble, [running, at], move |s, _| show(s));
+                .add_structure_hook(bubble.node(), [running, at], move |s, _| show(s));
         });
     }
 }

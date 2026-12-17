@@ -772,6 +772,10 @@ impl Jsx<'_> {
                         Prop::Sections => {
                             refs.push(format!("st.effect(() => show.sections(el, {v}));"))
                         }
+                        Prop::TourAt => refs.push(format!("st.effect(() => show.tour(el, {v}));")),
+                        Prop::TourText(name) => refs.push(format!(
+                            "st.effect(() => show.tourText(el, {v}, \"{name}\"));"
+                        )),
                         Prop::Skeleton(name) => refs.push(format!(
                             "st.effect(() => show.skeleton(el, {v}, \"{name}\"));"
                         )),
@@ -958,6 +962,7 @@ impl Jsx<'_> {
                 Wire::SpeedDial => refs.push("st.dialing(el);".to_owned()),
                 Wire::Toolbar => refs.push("st.tooling(el);".to_owned()),
                 Wire::Accordion => refs.push("st.sectioning(el);".to_owned()),
+                Wire::Tour => refs.push("st.touring(el);".to_owned()),
                 Wire::Placeholder => refs.push("st.placeholding(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),

@@ -136,6 +136,34 @@ fn entitle(items: &mut [UiItem], strays: &mut Vec<TextRange>) {
     }
 }
 
+/// Makes each `TourStep` among `items`, through nested nodes and `if`,
+/// `for` and `match` but not a tour inside them, read its tour's `step`.
+fn gather_steps(items: &mut [UiItem], step: Option<&(String, TextRange, u32)>) {
+    for item in items {
+        match item {
+            UiItem::Node(node) if node.control == ControlKind::Tour => {}
+            UiItem::Node(node) => {
+                if node.control == ControlKind::TourStep {
+                    node.control_reads.retain(|(name, ..)| name != "step");
+                    node.control_reads.extend(step.cloned());
+                }
+                gather_steps(&mut node.children, step);
+            }
+            UiItem::If(region) => {
+                for arm in &mut region.arms {
+                    gather_steps(&mut arm.items, step);
+                }
+            }
+            UiItem::For(region) => gather_steps(&mut region.body, step),
+            UiItem::Match(region) => {
+                for arm in &mut region.arms {
+                    gather_steps(&mut arm.items, step);
+                }
+            }
+        }
+    }
+}
+
 /// The panel a menu's `entries` gather into: a column the runtime makes an
 /// anchored layer, a `menu`.
 fn menu_panel(entries: Vec<UiItem>, origin: TextRange, instance: u32) -> UiItem {
@@ -1041,6 +1069,13 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 .find(|(name, ..)| name == "open")
                 .cloned();
             self.gather_sections(&mut children, open.as_ref());
+        }
+        if control == ControlKind::Tour {
+            let step = control_reads
+                .iter()
+                .find(|(name, ..)| name == "step")
+                .cloned();
+            gather_steps(&mut children, step.as_ref());
         }
         style.settle_rules(&laid_slots(&laid));
         out.push(UiItem::Node(Box::new(UiNode {

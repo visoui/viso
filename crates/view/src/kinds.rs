@@ -104,6 +104,8 @@ kinds! {
     Disclosure: None, Some(values::disclosure);
     Accordion: None, None;
     Section: None, Some(values::section);
+    Tour: None, Some(values::tour);
+    TourStep: Some(values::tour_step_parts), None;
     Shortcut: None, Some(values::shortcut);
     Scope: None, Some(values::focus_scope);
     Meter: None, Some(values::meter);

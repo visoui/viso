@@ -438,6 +438,10 @@ fn mount(
                         Prop::Dial(name) => format!("P.dial({el}, {value}, \"{name}\")"),
                         Prop::Tools(name) => format!("P.tools({el}, {value}, \"{name}\")"),
                         Prop::Sections => format!("P.sections({el}, {value})"),
+                        Prop::TourAt => format!("P.tour({el}, {value})"),
+                        Prop::TourText(name) => {
+                            format!("P.tourText({el}, {value}, \"{name}\")")
+                        }
                         Prop::Skeleton(name) => {
                             format!("P.skeleton({el}, {value}, \"{name}\")")
                         }
@@ -594,6 +598,9 @@ fn mount(
                 }
                 Wire::Accordion => {
                     let _ = writeln!(out, "  sectioning({el});");
+                }
+                Wire::Tour => {
+                    let _ = writeln!(out, "  touring({el});");
                 }
                 Wire::Placeholder => {
                     let _ = writeln!(out, "  placeholding({el});");
@@ -761,6 +768,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::SpeedDial
                     | Wire::Toolbar
                     | Wire::Accordion
+                    | Wire::Tour
                     | Wire::Placeholder
                     | Wire::Sheet
                     | Wire::DragDrop

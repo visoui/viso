@@ -58,6 +58,7 @@ mod theme;
 #[cfg(not(target_family = "wasm"))]
 mod tick_capture;
 mod timers;
+mod tours;
 mod values;
 mod widget;
 

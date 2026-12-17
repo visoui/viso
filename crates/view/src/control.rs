@@ -105,6 +105,8 @@ impl Drive for Control {
             | ControlKind::SpeedDial
             | ControlKind::Toolbar
             | ControlKind::Section
+            | ControlKind::Tour
+            | ControlKind::TourStep
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

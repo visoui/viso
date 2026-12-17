@@ -4158,6 +4158,84 @@ fn an_accordion_exports_as_details_sharing_a_name_that_report_the_one_open() {
     );
 }
 
+const WALK: &str = r#"
+export component Walk {
+    state tour: Option<U32> = None
+    state ended = 0
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            Button("Start") { on click { tour = Some(0) } }
+            Tour {
+                bind step <=> tour
+                on ended { ended += 1 }
+                Column {
+                    gap: 12dp
+                    TourStep("Search") {
+                        text: "Find anything from here."
+                        Text("search box") { width: 160dp; height: 30dp; }
+                    }
+                    TourStep("Inbox") {
+                        text: "Your messages land here."
+                        Text("inbox") { width: 160dp; height: 30dp; }
+                    }
+                }
+            }
+            Text("{tour == None} {ended}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_tour_exports_as_bubbles_beside_its_steps_that_walk_them_in_order() {
+    let page = export(WALK, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-tour",
+        "vx-tour-step",
+        "class=\"vx-tour-bubble vx-popover\" popover=\"manual\" role=\"dialog\" tabindex=\"-1\" aria-label=\"Search\"",
+        "<div class=\"vx-tour-text\">Your messages land here.</div>",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["touring(", "P.tour("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const tour = document.querySelector(\".vx-tour\");\n\
+         const bubbles = [...tour.querySelectorAll(\".vx-tour-bubble\")];\n\
+         const steps = [...tour.querySelectorAll(\".vx-tour-step\")];\n\
+         const shown = () => bubbles.map((b) => b.matches(\":popover-open\") ? 1 : 0).join(\"\");\n\
+         const open = () => bubbles.find((b) => b.matches(\":popover-open\"));\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const press = (cls) => open().querySelector(cls).click();\n\
+         const key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: k, bubbles: true }}));\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(said(), shown()); document.querySelector(\".vx-button\").click(); }});\n\
+         at(200, () => {{ const b = open(), a = steps[0].getBoundingClientRect(); log.push(said(), shown(), b.querySelector(\".vx-tour-count\").textContent, b.querySelector(\".vx-tour-back\").disabled, document.activeElement === b, b.getBoundingClientRect().top >= a.bottom); press(\".vx-tour-next\"); }});\n\
+         at(300, () => {{ log.push(shown(), open().querySelector(\".vx-tour-next\").textContent); key(\"ArrowLeft\"); }});\n\
+         at(400, () => {{ log.push(shown()); key(\"ArrowRight\"); }});\n\
+         at(500, () => {{ log.push(shown()); press(\".vx-tour-next\"); }});\n\
+         at(600, () => {{ log.push(said(), shown()); document.querySelector(\".vx-button\").click(); }});\n\
+         at(700, () => {{ log.push(shown()); key(\"Escape\"); }});\n\
+         at(800, () => {{ log.push(said(), shown()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-walk", &[], chrome);
+    assert!(
+        dom.contains("data-log=\"true 0/00/false 0/10/1 of 2/true/true/true/01/Done/10/01/true 1/00/10/true 1/00\""),
+        "{dom}"
+    );
+}
+
 const TOOLS: &str = r#"
 export component Tools {
     state used = -1

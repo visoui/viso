@@ -1,6 +1,6 @@
 // Notices: a toast that shows for a moment at the bottom, banners in the
 // page's flow, an empty view's state, and labels that show under the
-// pointer.
+// pointer, and a tour that walks through a page.
 
 import gallery::Route
 import viso::time
@@ -13,6 +13,8 @@ export component NoticesPage {
     state shown = 0
     state update_open = true
     state installs = 0
+    state walk: Option<U32> = None
+    state walked = 0
 
     task wait() -> I64 {
         await time::sleep(3000ms)
@@ -65,6 +67,37 @@ export component NoticesPage {
                         Tooltip("Italic (⌘I)") { Button("I") {} }
                         Tooltip("Underline (⌘U)") { Button("U") {} }
                         Tooltip("Insert a link") { Button("Link") {} }
+                    }
+                }
+                Sample {
+                    title: "Tour"
+                    caption: "A Tour walks someone through a page: each TourStep in it, in reading order, explains what it holds in a bubble beside it, with Back, Next and Skip, or the arrows and Escape. Its step names the step shown, none while the walk is not running, and Done on the last reports ended."
+                    Tour {
+                        bind step <=> walk
+                        on ended { walked += 1 }
+                        Row {
+                            gap: 8dp
+                            align: center
+                            TourStep("Find anything") {
+                                text: "Search messages, people and files from here."
+                                Button("Search") { styles: [Outlined] }
+                            }
+                            TourStep("Write a message") {
+                                text: "Start a new conversation."
+                                Button("Compose") { styles: [Tonal] }
+                            }
+                            TourStep("Your account") {
+                                text: "Settings, devices and signing out."
+                                Button("Profile") { styles: [Outlined] }
+                            }
+                        }
+                    }
+                    Wrap {
+                        gap: 10dp
+                        row_gap: 10dp
+                        align: center
+                        Button("Start the tour") { styles: [Filled]; on click { walk = Some(0) } }
+                        Readout { label: "finished"; value: "{walked}" }
                     }
                 }
                 Sample {

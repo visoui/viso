@@ -1468,6 +1468,70 @@ const sectioning = (el) => {
     heads[to].focus();
   });
 };
+// A tour: its steps, the `.vx-tour-step`s in it in reading order but not
+// those of a tour inside it, each show their bubble while its step names
+// them, below the step, or above it when there is no room, kept in the
+// window. Skip, Escape and Done are a `viso-tour` of null, Back and Next,
+// the left and right arrows too, of the step before or after; Done is an
+// `ended` of the tour as well.
+const stepsOf = (el) => [...el.querySelectorAll(".vx-tour-step")]
+  .filter((s) => s.parentElement?.closest(".vx-tour") === el);
+const touring = (el) => {
+  if (el.$touring) return;
+  el.$touring = true;
+  if (el.$step === undefined) el.$step = el.dataset.step === undefined ? null : Number(el.dataset.step);
+  const set = (node, key, v) => { if (node && node[key] !== v) node[key] = v; };
+  el.$show = () => {
+    const steps = stepsOf(el);
+    steps.forEach((step, i) => {
+      const b = step.querySelector(":scope > .vx-tour-bubble");
+      if (!b) return;
+      if (i !== el.$step) {
+        if (b.matches(":popover-open")) b.hidePopover();
+        return;
+      }
+      set(b.querySelector(".vx-tour-count"), "textContent", `${i + 1} of ${steps.length}`);
+      set(b.querySelector(".vx-tour-back"), "disabled", i === 0);
+      set(b.querySelector(".vx-tour-next"), "textContent", i + 1 === steps.length ? "Done" : "Next");
+      const opening = !b.matches(":popover-open");
+      if (opening) b.showPopover();
+      const a = step.getBoundingClientRect(), r = b.getBoundingClientRect();
+      const below = a.bottom + 8 + r.height <= innerHeight;
+      b.style.left = Math.max(8, Math.min(a.left, innerWidth - r.width - 8)) + "px";
+      b.style.top = Math.max(8, below ? a.bottom + 8 : a.top - r.height - 8) + "px";
+      if (opening) b.focus({ preventScroll: true });
+    });
+  };
+  // The step the press or key in a bubble of this tour goes to: none for
+  // Skip, and past the last, which ends the walk.
+  const go = (e, to) => {
+    const bubble = e.target.closest?.(".vx-tour-bubble");
+    const steps = stepsOf(el);
+    const at = bubble ? steps.indexOf(bubble.parentElement) : -1;
+    if (at < 0) return false;
+    const next = to(at, steps.length);
+    if (next === undefined) return true;
+    el.dispatchEvent(new CustomEvent("viso-tour", { detail: next < steps.length ? next : null }));
+    if (next === steps.length) el.dispatchEvent(new Event("ended"));
+    return true;
+  };
+  const skip = () => null, back = (at) => (at > 0 ? at - 1 : undefined), on = (at) => at + 1;
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest?.("button");
+    if (!b || b.disabled) return;
+    if (b.classList.contains("vx-tour-skip")) go(e, skip);
+    else if (b.classList.contains("vx-tour-back")) go(e, back);
+    else if (b.classList.contains("vx-tour-next")) go(e, on);
+  });
+  el.addEventListener("keydown", (e) => {
+    const to = { Escape: skip, ArrowLeft: back, ArrowRight: on }[e.key];
+    if (!to || !go(e, to)) return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  new MutationObserver(() => el.$show()).observe(el, { childList: true, subtree: true });
+  el.$show();
+};
 // A placeholder announces its first child, the skeleton, as the progress
 // it stands for, named by its label.
 const placeholding = (el) => {
@@ -2291,7 +2355,22 @@ const P = {
     el.$steps ??= [...el.querySelectorAll(":scope > .vx-crumb, :scope > .vx-crumb-current")].map((n) => n.textContent);
     el.$render(el.$steps);
   },
-  // A toolbar's tools, its name or its more button's.
+  // The tour's step shown, by its place, or none.
+  tour(el, v) {
+    el.$step = v === null ? null : Number(v);
+    touring(el);
+    el.$show();
+  },
+  // A tour step's title or text.
+  tourText(el, v, name) {
+    const b = el.querySelector(":scope > .vx-tour-bubble");
+    if (!b) return;
+    const said = v === null ? "" : String(v);
+    if (name === "title") {
+      attr(b, "aria-label", said);
+      b.querySelector(".vx-tour-title").textContent = said;
+    } else b.querySelector(".vx-tour-text").textContent = said;
+  },
   // The section open, by its place, or none.
   sections(el, v) {
     sectioning(el);
@@ -2299,6 +2378,7 @@ const P = {
     el.$open = at;
     sectionsOf(el).forEach((d, i) => { d.open = i === at; });
   },
+  // A toolbar's tools, its name or its more button's.
   tools(el, v, name) {
     tooling(el);
     const named = v === null || v === "" ? null : String(v);
@@ -3791,6 +3871,10 @@ const listen = (el, route, capture, control, fire) => {
       if (!crossed(el, e)) fire(rec([bool(el.getAttribute("aria-pressed") !== "true")]));
     }), capture);
     else if (control === CONTROL.Disclosure) el.addEventListener("toggle", () => fire(rec([bool(el.open)])), capture);
+    else if (control === CONTROL.Tour) {
+      touring(el);
+      el.addEventListener("viso-tour", (e) => fire(rec([e.detail === null ? null : BigInt(e.detail)])), capture);
+    }
     else if (control === CONTROL.Accordion) {
       sectioning(el);
       el.addEventListener("viso-open", (e) => fire(rec([e.detail === null ? null : BigInt(e.detail)])), capture);
@@ -4112,6 +4196,7 @@ const sync = (el, control, value) => {
   if (control === CONTROL.Check || control === CONTROL.Switch) el.checked = truth(v);
   else if (control === CONTROL.Disclosure) el.open = truth(v);
   else if (control === CONTROL.Accordion) P.sections(el, v);
+  else if (control === CONTROL.Tour) P.tour(el, v);
   else if (control === CONTROL.Dialog || control === CONTROL.Toast || control === CONTROL.Sheet) P.layer(el, v);
   else if (control === CONTROL.Slider) el.value = v === null ? el.min : String(v);
   else if (control === CONTROL.Number) P.number(el, v);

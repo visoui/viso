@@ -260,6 +260,9 @@ class Store {
   sectioning(el) {
     sectioning(el);
   }
+  touring(el) {
+    touring(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -380,6 +383,8 @@ export const show = {
   dial: P.dial,
   tools: P.tools,
   sections: P.sections,
+  tour: P.tour,
+  tourText: P.tourText,
   skeleton: P.skeleton,
   loading: P.loading,
   notice: P.notice,

@@ -132,6 +132,9 @@ pub(super) enum Wire {
     /// Makes the element an accordion: its sections open one at a time,
     /// report the one open, and its headers take the arrow keys.
     Accordion,
+    /// Makes the element a tour: its steps show their bubbles one at a
+    /// time, whose buttons and keys report the step to show.
+    Tour,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -258,6 +261,10 @@ pub(super) enum Prop {
     Tools(&'static str),
     /// Which of an accordion's sections is open.
     Sections,
+    /// Which of a tour's steps shows.
+    TourAt,
+    /// A tour step's `title` or `text`.
+    TourText(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
     Skeleton(&'static str),
     /// A placeholder's `loading` or `label`.
@@ -3067,6 +3074,41 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a tour step as what it holds with its bubble before it: a
+    /// popover dialog named by the step's title, saying its text, with the
+    /// count its tour fills in and Skip, Back and Next buttons.
+    fn tour_step(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-tour-step".to_owned());
+        let mut text = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::TourText(name), what, at)
+                .map(|f| f.text())
+                .unwrap_or_default()
+        };
+        let title = text(self, control.caption, "title", "the title");
+        let said = text(self, control.empty_text, "text", "the text");
+        let mut markup = String::from(
+            "<div class=\"vx-tour-bubble vx-popover\" popover=\"manual\" role=\"dialog\" tabindex=\"-1\" aria-label=\"",
+        );
+        escape_attr(&title, &mut markup);
+        markup.push_str("\"><div class=\"vx-tour-title\">");
+        escape_text(&title, &mut markup);
+        markup.push_str("</div><div class=\"vx-tour-text\">");
+        escape_text(&said, &mut markup);
+        markup.push_str(
+            "</div><div class=\"vx-tour-row\"><span class=\"vx-tour-count\"></span>\
+             <button type=\"button\" class=\"vx-tour-skip\">Skip</button>\
+             <button type=\"button\" class=\"vx-tour-back\">Back</button>\
+             <button type=\"button\" class=\"vx-tour-next\">Next</button></div></div>",
+        );
+        el.markup = Some(markup);
+    }
+
     /// Writes a skeleton as a block of a quiet colour, a circle, or lines
     /// of text the last one short, that a band of light sweeps or that
     /// fades and comes back; it is hidden from assistive technology. An
@@ -4259,6 +4301,17 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             }
             // Its accordion opens and shuts it.
             ControlKind::Section => {}
+            ControlKind::Tour => {
+                el.classes.push("vx-tour".to_owned());
+                wires.push(Wire::Tour);
+                if let Some(fixed) =
+                    self.bind(wires, control.value, Prop::TourAt, "the step shown", at)
+                    && let Some(step) = fixed.int()
+                {
+                    el.attr("data-step", &step.to_string());
+                }
+            }
+            ControlKind::TourStep => self.tour_step(control, el, wires, at),
             ControlKind::Disclosure => {
                 if let Some(fixed) = self.bind(
                     wires,

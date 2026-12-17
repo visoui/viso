@@ -144,6 +144,7 @@ pub mod timer;
 mod title_bar;
 pub mod toolbar;
 pub mod tooltip;
+pub mod tour;
 pub mod transform;
 pub mod typed_state;
 pub mod video;

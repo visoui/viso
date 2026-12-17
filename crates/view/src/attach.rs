@@ -235,9 +235,10 @@ fn takes_focus(keys: &[Route], control: Option<&Control>) -> bool {
 }
 
 /// Whether `control` reports `event` for what it holds, which takes the
-/// focus in its place: an accordion's `changed`, for its sections.
+/// focus in its place: an accordion's `changed` for its sections, what a
+/// control's parts report for them.
 fn holds_for(control: Option<&Control>, event: EventRoute) -> bool {
-    control.is_some_and(|c| c.kind.responds() && !c.kind.focuses() && c.kind.reports(event))
+    control.is_some_and(|c| !c.kind.focuses() && c.kind.reports(event))
 }
 
 /// Whether a control of `kind` is a viewer, which counts its clicks for its

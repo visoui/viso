@@ -848,6 +848,41 @@ fn a_toolbar_button_says_what_it_does_after_a_rest() {
     assert!(shows(&app, tip), "the bubble after the rest");
 }
 
+/// The tour walks its steps in a bubble beside each, and Done reports it
+/// finished.
+#[test]
+fn the_tour_walks_its_steps_and_reports_when_done() {
+    let dialog = |app: &DrivenApp<Gallery>, title: &str| {
+        find(
+            app.store(),
+            app.root().expect("mounted"),
+            Some(Role::Dialog),
+            title,
+        )
+        .is_some()
+    };
+    let mut script = opened("notices", 1180, 1400);
+    assert!(!dialog(&drive(&script), "Find anything"), "not running");
+    then_click(&mut script, "Start the tour");
+    let app = drive(&script);
+    shoot(&app, "tour");
+    assert!(dialog(&app, "Find anything"), "the first step");
+    assert!(shows(&app, "1 of 3"));
+    then_click(&mut script, "Next");
+    assert!(dialog(&drive(&script), "Write a message"), "the second");
+    then_click(&mut script, "Skip");
+    let app = drive(&script);
+    assert!(!dialog(&app, "Write a message"), "stopped");
+    assert_eq!(readout(&app, "finished"), "0", "not finished");
+    then_click(&mut script, "Start the tour");
+    then_click(&mut script, "Next");
+    then_click(&mut script, "Next");
+    then_click(&mut script, "Done");
+    let app = drive(&script);
+    assert!(!dialog(&app, "Your account"), "the walk is over");
+    assert_eq!(readout(&app, "finished"), "1", "and finished once");
+}
+
 /// The update banner's action reports in a toast, and its close button
 /// takes it away.
 #[test]

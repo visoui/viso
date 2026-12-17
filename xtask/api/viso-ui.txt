@@ -1588,6 +1588,9 @@ impl TooltipParts :: pub fn build( cx: &mut BuildCx<'_>, body: NodeId, text: &st
 impl TooltipParts :: pub fn key(&self, ev: &mut EventCx<'_>)
 impl TooltipParts :: pub fn pointer(&self, ev: &mut EventCx<'_>)
 impl TooltipParts :: pub fn set_text(&self, w: &mut dyn PartWrites, text: &str)
+impl TourBubble :: pub fn build( cx: &mut BuildCx<'_>, target: NodeId, placement: Anchoring, actions: TourActions, ) -> TourBubble
+impl TourBubble :: pub fn node(&self) -> NodeId
+impl TourBubble :: pub fn show(&self, store: &mut NodeStore, step: Option<TourStepShown<'_>>)
 impl TransformTable :: pub fn clear(&mut self)
 impl TransformTable :: pub fn is_empty(&self) -> bool
 impl TransformTable :: pub fn len(&self) -> usize
@@ -2924,6 +2927,7 @@ pub mod timeline
 pub mod timer
 pub mod toolbar
 pub mod tooltip
+pub mod tour
 pub mod transform
 pub mod typed_state
 pub mod video
@@ -4237,6 +4241,17 @@ pub struct TouchState :: pub dragging: bool
 pub struct TouchState :: pub handles: bool
 pub struct TouchState :: pub held: bool
 pub struct TouchState :: pub menu: bool
+pub struct TourActions
+pub struct TourActions :: pub back: Action
+pub struct TourActions :: pub next: Action
+pub struct TourActions :: pub skip: Action
+pub struct TourBubble
+pub struct TourStepShown<'a>
+pub struct TourStepShown<'a> :: pub at: usize
+pub struct TourStepShown<'a> :: pub count: usize
+pub struct TourStepShown<'a> :: pub target: NodeId
+pub struct TourStepShown<'a> :: pub text: &'a str
+pub struct TourStepShown<'a> :: pub title: &'a str
 pub struct TrackpadPinch
 pub struct TrackpadPinch :: pub dx: f32
 pub struct TrackpadPinch :: pub dy: f32

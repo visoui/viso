@@ -68,6 +68,7 @@ use viso_ui::tag_field::{TagFieldParts, TagFieldSpec, TagsChange};
 use viso_ui::text_shadow::TextShadow;
 use viso_ui::toolbar::{toolbar, toolbar_item};
 use viso_ui::tooltip::{TooltipParts, TooltipStyle};
+use viso_ui::tour::{TourActions, TourBubble, TourStepShown};
 use viso_ui::video_controls::{VideoControls, VideoControlsStyle, VideoLabels};
 use viso_ui::wheel_picker::{WheelParts, wheel_picker};
 use viso_ui::{
@@ -3931,7 +3932,19 @@ enum Parts {
     Menu(NodeId),
     /// A Rust widget, its content the node's children.
     Rust(Rc<RefCell<Built>>),
+    /// A tour step's bubble, and where the step stands.
+    Tour(Rc<TourParts>),
 }
+
+/// What a tour step keeps: its bubble, and where it stands.
+pub(crate) struct TourParts {
+    bubble: TourBubble,
+    place: Place,
+}
+
+/// The tour round a step, the step's place among the tour's steps and how
+/// many there are, as it last showed; its bubble's buttons read it.
+type Place = Rc<std::cell::Cell<Option<(NodeId, usize, usize)>>>;
 
 impl Parts {
     /// Their column; none for a Rust widget, whose content is the node's
@@ -3951,6 +3964,7 @@ impl Parts {
             Parts::Search(parts) => Some(parts.root().id()),
             Parts::Code(parts) => Some(parts.root().id()),
             Parts::Tip(parts) => Some(parts.bubble()),
+            Parts::Tour(parts) => Some(parts.bubble.node()),
             Parts::Popup(parts) => parts.arrow.get(),
             Parts::Video(parts) => Some(parts.root()),
             Parts::Router(root) | Parts::Menu(root) | Parts::Built(root) => Some(*root),
@@ -4165,6 +4179,89 @@ pub(crate) fn tooltip_parts(d: &mut Delivery<'_, '_>) {
     d.cx.store.set_long_pressable(node, true);
     d.host.set_tip(node, built.clone());
     *d.parts = Some(Parts::Tip(built));
+}
+
+/// A tour keeps itself among the view's tours, by which its steps find it.
+pub(crate) fn tour(d: &mut Delivery<'_, '_>) {
+    if d.showing.first {
+        d.host.tours.add_tour(d.cx.store, d.node);
+    }
+}
+
+/// A tour step builds its bubble inside it the first time it shows, or
+/// again once it is gone, beside what it holds, and shows it while its
+/// tour's `step` names the step's place among the tour's steps. The
+/// bubble's buttons and keys report on the tour: the step before or after,
+/// none as Skip, Escape or Done stops the walk, and `ended` as Done ends it.
+pub(crate) fn tour_step_parts(d: &mut Delivery<'_, '_>) {
+    let [value, title, text] = shown!(d.showing, Value, Caption, EmptyText);
+    let node = d.node;
+    d.host.tours.add_step(d.cx.store, node);
+    let built = match d.parts.as_ref().filter(|p| p.live(node, d.cx.store)) {
+        Some(Parts::Tour(built)) => Rc::clone(built),
+        _ => {
+            unbuild(d.parts, node, d.cx);
+            let place: Place = Rc::new(std::cell::Cell::new(None));
+            let (this, shared) = (d.host.this.clone(), Rc::clone(&place));
+            let go = move |to: Step| {
+                let (this, place) = (this.clone(), Rc::clone(&shared));
+                viso_ui::press::action(move |ev: &mut viso_ui::EventCx<'_>| {
+                    let Some((tour, at, count)) = place.get() else {
+                        return;
+                    };
+                    let Some(host) = this.upgrade() else { return };
+                    let Ok(mut host) = host.try_borrow_mut() else {
+                        return;
+                    };
+                    let next = match to {
+                        Step::Skip => None,
+                        Step::Back if at == 0 => return,
+                        Step::Back => Some(at - 1),
+                        Step::Next => Some(at + 1).filter(|&n| n < count),
+                    };
+                    let step = next.map_or(Value::Nil, |n| Value::Int(n as i64));
+                    host.fire(tour, EventRoute::Changed, field(step), ev);
+                    if to == Step::Next && next.is_none() {
+                        host.fire(tour, EventRoute::Ended, Value::Nil, ev);
+                    }
+                })
+            };
+            let actions = TourActions {
+                skip: go(Step::Skip),
+                back: go(Step::Back),
+                next: go(Step::Next),
+            };
+            let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, node);
+            let bubble =
+                TourBubble::build(&mut build, node, viso_ui::Anchoring::default(), actions);
+            let built = Rc::new(TourParts { bubble, place });
+            *d.parts = Some(Parts::Tour(Rc::clone(&built)));
+            built
+        }
+    };
+    let place = d.host.tours.place(d.cx.store, node);
+    built.place.set(place);
+    let shown = place.filter(|&(_, at, _)| value.as_int() == Some(at as i64));
+    let (title, text) = (
+        title.as_str().unwrap_or_default(),
+        text.as_str().unwrap_or_default(),
+    );
+    let step = shown.map(|(_, at, count)| TourStepShown {
+        title,
+        text,
+        at,
+        count,
+        target: node,
+    });
+    built.bubble.show(d.cx.store, step);
+}
+
+/// Where a tour bubble's button goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Skip,
+    Back,
+    Next,
 }
 
 /// The strings of a list of them, those not strings left out.
