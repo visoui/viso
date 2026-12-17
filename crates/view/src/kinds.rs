@@ -54,6 +54,10 @@ kinds! {
     Rating: Some(values::rating_parts), None;
     Pagination: Some(values::pagination_parts), None;
     Breadcrumb: Some(values::breadcrumb_parts), None;
+    Skeleton: Some(values::skeleton_parts), None;
+    Placeholder: None, Some(values::placeholder);
+    Banner: Some(values::banner_parts), None;
+    EmptyState: Some(values::empty_state_parts), None;
     SearchField: Some(values::search_parts), None;
     CodeField: Some(values::code_parts), None;
     Tooltip: Some(values::tooltip_parts), None;

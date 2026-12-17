@@ -119,6 +119,9 @@ pub(super) enum Wire {
     /// Makes the element a breadcrumb: its earlier steps report, its
     /// ellipsis unfolds the path.
     Breadcrumb,
+    /// Makes the element a placeholder: its first child is announced as
+    /// the progress it stands for.
+    Placeholder,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -239,6 +242,13 @@ pub(super) enum Prop {
     Paged(&'static str),
     /// A breadcrumb's `steps`, `max_shown` or `separator`.
     Crumbs(&'static str),
+    /// A skeleton's `shape`, `lines` or `look`.
+    Skeleton(&'static str),
+    /// A placeholder's `loading` or `label`.
+    Loading(&'static str),
+    /// A banner's or an empty state's `title`, `message`, `tone`, `glyph`,
+    /// `action` or `dismissible`.
+    Notice(&'static str),
     /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
@@ -2868,6 +2878,187 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a skeleton as a block of a quiet colour, a circle, or lines
+    /// of text the last one short, that a band of light sweeps or that
+    /// fades and comes back; it is hidden from assistive technology. An
+    /// axis it fits takes its shape's own length there.
+    fn skeleton(
+        &mut self,
+        node: &UiNode,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-skeleton".to_owned());
+        el.attr("aria-hidden", "true");
+        let (width, height) = extents(node);
+        if width == LengthIr::Fit {
+            el.attr("data-fit-width", "");
+        }
+        if height == LengthIr::Fit {
+            el.attr("data-fit-height", "");
+        }
+        let mut int = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::Skeleton(name), what, at)
+                .map(|f| f.int())
+        };
+        let shape = int(self, control.value, "shape", "the shape");
+        let lines = int(self, control.max, "lines", "the lines");
+        let look = int(self, control.fit, "look", "the look");
+        if let Some(shape) = shape {
+            el.attr("data-shape", skeleton_shape(shape.unwrap_or(0)));
+        } else if control.value.is_none() {
+            el.attr("data-shape", "rect");
+        }
+        if let Some(Some(1)) = look {
+            el.attr("data-look", "pulse");
+        }
+        let lines = lines.map(|n| n.unwrap_or(3).max(1));
+        if let Some(lines) = lines {
+            el.attr("data-lines", &lines.to_string());
+        }
+        if let (Some(Some(2)), Some(lines)) = (shape, lines.or(control.max.is_none().then_some(3)))
+        {
+            el.markup = Some("<span class=\"vx-skel-line\"></span>".repeat(lines as usize));
+        }
+    }
+
+    /// Writes a placeholder as a stack of its skeleton and its content, the
+    /// one its `loading` names shown, the skeleton announced as progress.
+    fn placeholder(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-placeholder".to_owned());
+        wires.push(Wire::Placeholder);
+        if self
+            .bind(
+                wires,
+                control.value,
+                Prop::Loading("loading"),
+                "whether it loads",
+                at,
+            )
+            .is_some_and(|f| f.truth())
+        {
+            el.attr("data-loading", "true");
+            el.attr("aria-busy", "true");
+        }
+        if let Some(label) = self
+            .bind(
+                wires,
+                control.caption,
+                Prop::Loading("label"),
+                "the label",
+                at,
+            )
+            .map(|f| f.text())
+            .filter(|l| !l.is_empty())
+        {
+            el.attr("data-label", &label);
+        }
+    }
+
+    /// Writes a banner as a tinted status strip of its title and message,
+    /// its action and its close button, or an empty state as a column of its
+    /// glyph, title, message and action.
+    fn notice(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        let banner = control.kind == ControlKind::Banner;
+        let mut text = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::Notice(name), what, at)
+                .map(|f| f.text())
+        };
+        let title = text(self, control.caption, "title", "the title");
+        let message = text(self, control.empty_text, "message", "the message");
+        let action = text(self, control.placeholder, "action", "the action");
+        let glyph = if banner {
+            None
+        } else {
+            text(self, control.chord, "glyph", "the glyph")
+        };
+        let (tone, dismissible) = if banner {
+            let tone = self
+                .bind(wires, control.value, Prop::Notice("tone"), "the tone", at)
+                .and_then(|f| f.int());
+            let dismissible = self
+                .bind(
+                    wires,
+                    control.removable,
+                    Prop::Notice("dismissible"),
+                    "whether it closes",
+                    at,
+                )
+                .is_some_and(|f| f.truth());
+            (tone, dismissible)
+        } else {
+            (None, false)
+        };
+        if banner {
+            el.classes.push("vx-banner".to_owned());
+            let tone = notice_tone(tone.unwrap_or(0));
+            el.attr("data-tone", tone);
+            el.attr("role", "status");
+            el.attr(
+                "aria-live",
+                if matches!(tone, "warning" | "error") {
+                    "assertive"
+                } else {
+                    "polite"
+                },
+            );
+        } else {
+            el.classes.push("vx-empty-state".to_owned());
+            el.attr("role", "group");
+        }
+        if control.semantics.label.is_none()
+            && let Some(title) = title.as_deref()
+        {
+            el.attr("aria-label", title);
+        }
+        let mut markup = String::new();
+        let part = |class: &str, text: Option<&str>, out: &mut String| {
+            let Some(text) = text.filter(|t| !t.is_empty()) else {
+                return;
+            };
+            out.push_str(&format!("<span class=\"{class}\""));
+            if class == "vx-notice-glyph" {
+                out.push_str(" aria-hidden=\"true\"");
+            }
+            out.push('>');
+            escape_text(text, out);
+            out.push_str("</span>");
+        };
+        if banner {
+            markup.push_str("<span class=\"vx-notice-text\">");
+            part("vx-notice-title", title.as_deref(), &mut markup);
+            part("vx-notice-message", message.as_deref(), &mut markup);
+            markup.push_str("</span>");
+        } else {
+            part("vx-notice-glyph", glyph.as_deref(), &mut markup);
+            part("vx-notice-title", title.as_deref(), &mut markup);
+            part("vx-notice-message", message.as_deref(), &mut markup);
+        }
+        if let Some(action) = action.as_deref().filter(|a| !a.is_empty()) {
+            markup.push_str("<button type=\"button\" class=\"vx-notice-action\">");
+            escape_text(action, &mut markup);
+            markup.push_str("</button>");
+        }
+        if dismissible {
+            markup.push_str("<button type=\"button\" class=\"vx-notice-close\" aria-label=\"Dismiss\">×</button>");
+        }
+        el.markup = Some(markup);
+    }
+
     /// Writes a wheel picker as a slider holding a column of its options
     /// that scrolls and snaps under a band.
     fn wheel(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
@@ -3945,6 +4136,11 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::Rating => self.rating(control, el, decls, wires, at),
             ControlKind::Pagination => self.pagination(control, el, wires, at),
             ControlKind::Breadcrumb => self.breadcrumb(control, el, wires, at),
+            ControlKind::Skeleton => self.skeleton(node, control, el, wires, at),
+            ControlKind::Placeholder => self.placeholder(control, el, wires, at),
+            ControlKind::Banner | ControlKind::EmptyState => {
+                self.notice(control, el, wires, at);
+            }
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [
@@ -5970,6 +6166,25 @@ pub(super) fn write_html(nodes: &[Piece], regions: &[Region], out: &mut String) 
                 out.push_str("</template>");
             }
         }
+    }
+}
+
+/// A skeleton shape's name, as the page's `data-shape` holds it.
+fn skeleton_shape(shape: i64) -> &'static str {
+    match shape {
+        1 => "circle",
+        2 => "text",
+        _ => "rect",
+    }
+}
+
+/// A banner tone's name, as the page's `data-tone` holds it.
+fn notice_tone(tone: i64) -> &'static str {
+    match tone {
+        1 => "success",
+        2 => "warning",
+        3 => "error",
+        _ => "info",
     }
 }
 

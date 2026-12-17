@@ -229,6 +229,23 @@ pub fn caption_leaf(cx: &mut BuildCx<'_>, request: TextRequest) -> Handle {
     leaf
 }
 
+/// A leaf filling the width, `request`'s text wrapped in it, read as a
+/// label of it.
+pub fn paragraph(cx: &mut BuildCx<'_>, mut request: TextRequest) -> Handle {
+    let leaf = cx.leaf(LeafStyle {
+        size: Sizing {
+            width: Length::fill(),
+            height: Length::Fit,
+        },
+        style: BoxStyle::NONE,
+    });
+    request.soft_wrap = true;
+    let text = request.text.clone();
+    cx.text_request(leaf, request);
+    cx.semantics(leaf, Semantics::role(Role::Label).with_label(text));
+    leaf
+}
+
 /// A text request for one unwrapped line of `text`.
 pub fn line(text: &str, size: f32, ink: Rgba) -> TextRequest {
     TextRequest {

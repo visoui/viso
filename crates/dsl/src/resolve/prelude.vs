@@ -330,6 +330,13 @@ export enum CameraFacing { front; back; external }
 // How much of a `QrCode` may be lost and it still reads: about 7%, 15%,
 // 25% or 30%.
 export enum QrEcc { low; medium; quartile; high }
+// What a `Banner` tells: something to know, something that went well,
+// something that needs care, something that went wrong.
+export enum Tone { info; success; warning; error }
+// What a `Skeleton` stands for: a block, a circle, or lines of text.
+export enum SkeletonShape { rect; circle; text }
+// How a `Skeleton` moves: a band of light sweeping across, or a fade.
+export enum ShimmerLook { wave; pulse }
 
 // The layout schema: an axis's sizing (a length stands for `fixed` of it),
 // a grid's tracks and a box's border.

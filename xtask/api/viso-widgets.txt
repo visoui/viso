@@ -28,9 +28,6 @@ impl Badge :: pub fn ink(mut self, ink: Rgba) -> Self
 impl Badge :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Badge :: pub fn max(mut self, max: i64) -> Self
 impl Badge :: pub fn tint(mut self, fill: Rgba) -> Self
-impl Banner :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
-impl Banner :: pub fn dismissible(mut self, on_dismiss: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
-impl Banner :: pub fn message(mut self, message: impl Into<String>) -> Self
 impl BuildOut :: pub fn empty(cx: &mut BuildCx<'_>) -> Self
 impl Button :: pub fn background(mut self, background: BoxStyle) -> Self
 impl Button :: pub fn hover(mut self, hover: BoxStyle) -> Self
@@ -264,9 +261,6 @@ impl DropZone :: pub fn on_enter(self, handler: impl FnMut(&mut EventCx<'_>, &Dr
 impl DropZone :: pub fn on_leave(self, handler: impl FnMut(&mut EventCx<'_>, &DropEvent) + 'static) -> Self
 impl DropZone :: pub fn operation(mut self, operation: DropOperation) -> Self
 impl DropZone :: pub fn style(mut self, style: DropZoneStyle) -> Self
-impl EmptyState :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
-impl EmptyState :: pub fn glyph(mut self, glyph: impl Into<String>) -> Self
-impl EmptyState :: pub fn message(mut self, message: impl Into<String>) -> Self
 impl FieldValue<'_> :: pub fn is_empty(&self) -> bool
 impl FieldValue<'_> :: pub fn number(&self) -> Option<f64>
 impl FieldValue<'_> :: pub fn text(&self) -> Option<&str>
@@ -442,9 +436,6 @@ impl NumberField :: pub fn value(mut self, value: f64) -> Self
 impl Pager :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Pager :: pub fn on_page( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize) + 'static, ) -> Self
 impl Pager :: pub fn pages( mut self, count: usize, page: impl FnMut(usize, &mut BuildCx<'_>) + 'static, ) -> Self
-impl Placeholder :: pub fn content(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
-impl Placeholder :: pub fn label(mut self, label: impl Into<String>) -> Self
-impl Placeholder :: pub fn skeleton(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl Popup :: pub fn anchor(mut self, anchor: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl Popup :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> PopupHandle
 impl Popup :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
@@ -588,8 +579,6 @@ impl ShownDialog :: pub fn is_closing(&self) -> bool
 impl ShownDialog :: pub fn present(&self, store: &mut NodeStore)
 impl ShownDialog :: pub fn root(&self) -> NodeId
 impl ShownDialog :: pub fn update(&mut self, store: &mut NodeStore) -> bool
-impl Skeleton :: pub fn look(mut self, look: ShimmerLook) -> Self
-impl Skeleton :: pub fn style(mut self, style: SkeletonStyle) -> Self
 impl Slider :: pub fn bind(mut self, cell: StateId) -> Self
 impl Slider :: pub fn default_value(mut self, value: f32) -> Self
 impl Slider :: pub fn marks(mut self, marks: bool) -> Self
@@ -702,7 +691,6 @@ impl Toggle :: pub fn on(mut self, on: bool) -> Self
 impl Toggle :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, bool) + 'static) -> Self
 impl Toggle :: pub fn size(mut self, size: Sizing) -> Self
 impl Toggle :: pub fn style(mut self, style: ToggleStyle) -> Self
-impl Tone :: pub fn accent(self) -> Rgba
 impl Toolbar :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> ToolbarHandle
 impl Toolbar :: pub fn handle(mut self, handle: ToolbarHandle) -> Self
 impl Toolbar :: pub fn item(mut self, item: ToolbarItem) -> Self
@@ -864,17 +852,11 @@ pub enum ToastEdge :: Bottom
 pub enum ToastEdge :: Leading
 pub enum ToastEdge :: Top
 pub enum ToastEdge :: Trailing
-pub enum Tone
-pub enum Tone :: Error
-pub enum Tone :: Info
-pub enum Tone :: Success
-pub enum Tone :: Warning
 pub fn accordion() -> Accordion
 pub fn adaptive_navigation() -> AdaptiveNavigation
 pub fn adaptive_split() -> AdaptiveSplit
 pub fn avatar(name: impl Into<String>) -> Avatar
 pub fn badge(count: i64) -> Badge
-pub fn banner(tone: Tone, title: impl Into<String>) -> Banner
 pub fn blur_view(style: ViewStyle) -> View
 pub fn button(label: impl Into<String>) -> Button
 pub fn camera_view(camera: impl Into<Camera>) -> CameraView
@@ -894,7 +876,6 @@ pub fn dock(tree: DockTree) -> Dock
 pub fn dot_badge() -> Badge
 pub fn draggable(data: DragData) -> Draggable
 pub fn drop_zone(accepts: impl IntoIterator<Item = DragAccept>) -> DropZone
-pub fn empty_state(title: impl Into<String>) -> EmptyState
 pub fn field<C: FormControl>(caption: impl Into<String>, control: C) -> Field<C>
 pub fn fieldset( legend: impl Into<String>, content: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Fieldset
 pub fn file_tree(roots: Vec<TreeNode>) -> FileTree
@@ -923,7 +904,6 @@ pub fn navigation_stack() -> NavigationStack
 pub fn needle_meter(value: f32) -> NeedleMeter
 pub fn number_field(label: impl Into<String>) -> NumberField
 pub fn pager(style: PagerStyle) -> Pager
-pub fn placeholder(loading: StateId) -> Placeholder
 pub fn platform_reserved() -> Vec<(Shortcut, &'static str)>
 pub fn popover() -> Popup
 pub fn popup() -> Popup
@@ -944,9 +924,6 @@ pub fn select_option(label: impl Into<String>) -> SelectOption
 pub fn separator() -> MenuEntry
 pub fn sheet() -> Sheet
 pub fn shortcut_of(ev: &KeyEvent) -> Option<Shortcut>
-pub fn skeleton_circle(diameter: f32) -> Skeleton
-pub fn skeleton_rect(size: Sizing) -> Skeleton
-pub fn skeleton_text(lines: u32) -> Skeleton
 pub fn slider(label: impl Into<String>) -> Slider
 pub fn speed_dial(label: impl Into<String>) -> SpeedDial
 pub fn spinner() -> Spinner
@@ -1029,7 +1006,6 @@ pub struct AdaptiveSplitStyle :: pub size: Sizing
 pub struct AdaptiveSplitStyle :: pub transition: PageTransition
 pub struct Avatar
 pub struct Badge
-pub struct Banner
 pub struct Button
 pub struct ButtonStyle
 pub struct ButtonStyle :: pub background: BoxStyle
@@ -1149,7 +1125,6 @@ pub struct DropZone
 pub struct DropZoneStyle
 pub struct DropZoneStyle :: pub background: BoxStyle
 pub struct DropZoneStyle :: pub size: Sizing
-pub struct EmptyState
 pub struct Field<C>
 pub struct Fieldset
 pub struct FileTree
@@ -1259,7 +1234,6 @@ pub struct PagerStyle :: pub background: BoxStyle
 pub struct PagerStyle :: pub dots: Option<PageDotsStyle>
 pub struct PagerStyle :: pub size: Sizing
 pub struct PanelKey(pub u32)
-pub struct Placeholder
 pub struct Popup
 pub struct PopupArrow
 pub struct PopupArrow :: pub color: Rgba
@@ -1331,14 +1305,6 @@ pub struct Shortcut
 pub struct Shortcut :: pub key: Key
 pub struct Shortcut :: pub modifiers: Modifiers
 pub struct ShownDialog
-pub struct Skeleton
-pub struct SkeletonStyle
-pub struct SkeletonStyle :: pub base: Rgba
-pub struct SkeletonStyle :: pub highlight: Rgba
-pub struct SkeletonStyle :: pub last_line: f32
-pub struct SkeletonStyle :: pub line_gap: f32
-pub struct SkeletonStyle :: pub line_height: f32
-pub struct SkeletonStyle :: pub radius: f32
 pub struct Slider
 pub struct SpeedDial
 pub struct Spinner
@@ -1544,6 +1510,7 @@ pub use tree::
 pub use tree_select::
 pub use video::
 pub use viso_ui::
+pub use viso_ui::banner::
 pub use viso_ui::breadcrumb::
 pub use viso_ui::calendar::
 pub use viso_ui::code_field::CodeFieldStyle
@@ -1555,6 +1522,7 @@ pub use viso_ui::range_slider::
 pub use viso_ui::rating::
 pub use viso_ui::search_field::SearchFieldStyle
 pub use viso_ui::select::
+pub use viso_ui::skeleton::
 pub use viso_ui::slider::SliderStyle
 pub use viso_ui::tooltip::
 pub use viso_ui::wheel_picker::

@@ -8,7 +8,7 @@ mod panes;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
-use content::{GlyphsSample, HtmlSample, MarkdownSample, SkeletonSample};
+use content::{GlyphsSample, HtmlSample, MarkdownSample};
 use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
     SplitterSample,
@@ -21,7 +21,6 @@ kit::rust_widgets!(
     FileTreeSample,
     MarkdownSample,
     HtmlSample,
-    SkeletonSample,
     AdaptiveSplitSample,
     AdaptiveNavigationSample,
     GlyphsSample,
@@ -57,10 +56,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
         new: || Box::<HtmlSample>::default(),
     },
     WidgetImpl {
-        name: "SkeletonSample",
-        new: || Box::<SkeletonSample>::default(),
-    },
-    WidgetImpl {
         name: "AdaptiveSplitSample",
         new: || Box::<AdaptiveSplitSample>::default(),
     },
@@ -93,7 +88,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
         NativeWidget::rust("FileTreeSample").properties(&[&panes::TREE_PROPS]),
         NativeWidget::rust("MarkdownSample").properties(&[&content::SOURCE_PROPS]),
         NativeWidget::rust("HtmlSample").properties(&[&content::SOURCE_PROPS]),
-        NativeWidget::rust("SkeletonSample").properties(&[&content::SKELETON_PROPS]),
         NativeWidget::rust("AdaptiveSplitSample"),
         NativeWidget::rust("AdaptiveNavigationSample"),
         NativeWidget::rust("GlyphsSample").properties(&[&content::GLYPH_PROPS]),
@@ -151,11 +145,6 @@ mod tests {
                 "html",
                 Box::<super::HtmlSample>::default(),
                 vec![Value::str("<p>Hello <b>there</b></p>")],
-            ),
-            (
-                "skeleton",
-                Box::<super::SkeletonSample>::default(),
-                vec![Value::Int(0)],
             ),
             (
                 "adaptive split",

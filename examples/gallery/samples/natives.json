@@ -12,7 +12,6 @@
         {"name":"FileTreeSample","properties":[{"name":"project","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false},
         {"name":"MarkdownSample","properties":[{"name":"source","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false},
         {"name":"HtmlSample","properties":[{"name":"source","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false},
-        {"name":"SkeletonSample","properties":[{"name":"loading","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false},
         {"name":"AdaptiveSplitSample","properties":[],"events":[],"interactive":false},
         {"name":"AdaptiveNavigationSample","properties":[],"events":[],"interactive":false},
         {"name":"GlyphsSample","properties":[{"name":"size","ty":"F64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[],"interactive":false}

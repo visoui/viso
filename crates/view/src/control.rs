@@ -94,6 +94,10 @@ impl Drive for Control {
             | ControlKind::Rating
             | ControlKind::Pagination
             | ControlKind::Breadcrumb
+            | ControlKind::Skeleton
+            | ControlKind::Placeholder
+            | ControlKind::Banner
+            | ControlKind::EmptyState
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

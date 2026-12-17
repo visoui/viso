@@ -245,6 +245,9 @@ class Store {
   paging(el) {
     paging(el);
   }
+  placeholding(el) {
+    placeholding(el);
+  }
   crumbing(el) {
     crumbing(el);
   }
@@ -365,6 +368,9 @@ export const show = {
   rated: P.rated,
   paged: P.paged,
   crumbs: P.crumbs,
+  skeleton: P.skeleton,
+  loading: P.loading,
+  notice: P.notice,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),

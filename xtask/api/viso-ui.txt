@@ -53,6 +53,11 @@ impl BackRequest :: pub fn prevent_default(&mut self)
 impl Backdrop :: pub const CLEAR: Backdrop = Backdrop
 impl Backdrop :: pub const GLASS: Backdrop = Backdrop
 impl Backdrop :: pub const REGULAR: Backdrop = Backdrop
+impl Banner :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
+impl Banner :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> NodeId
+impl Banner :: pub fn dismiss_button(mut self, on_dismiss: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Banner :: pub fn dismissible(mut self, on_dismiss: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl Banner :: pub fn message(mut self, message: impl Into<String>) -> Self
 impl BarState :: pub fn activate(&self, ev: &mut EventCx<'_>)
 impl BarState :: pub fn bar_key(&self, ev: &mut EventCx<'_>)
 impl BarState :: pub fn closed(&self, ev: &mut EventCx<'_>, index: usize)
@@ -314,6 +319,10 @@ impl ElevationToken :: pub const ALL: [ElevationToken; ElevationToken::COUNT] = 
 impl ElevationToken :: pub const COUNT: usize = ElevationToken::High as usize + 1
 impl ElevationToken :: pub const fn shadow(self) -> Shadow
 impl ElevationToken :: pub fn of(shadow: &Shadow) -> Option<ElevationToken>
+impl EmptyState :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
+impl EmptyState :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> NodeId
+impl EmptyState :: pub fn glyph(mut self, glyph: impl Into<String>) -> Self
+impl EmptyState :: pub fn message(mut self, message: impl Into<String>) -> Self
 impl Environment :: pub fn content_constraints(&self) -> LocalConstraints
 impl Environment :: pub fn orientation(&self) -> Orientation
 impl FieldMarks :: pub fn clamped(&self, scroll: Vec2, view: Vec2) -> Vec2
@@ -1187,6 +1196,9 @@ impl Palette :: pub fn get(&self, token: ColorToken) -> Rgba
 impl Palette :: pub fn least_contrast( &self, pairs: &[(ColorToken, ColorToken)], ) -> Option<(f32, (ColorToken, ColorToken))>
 impl Palette :: pub fn light() -> Palette
 impl Palette :: pub fn resolve(&self, color: Rgba) -> Rgba
+impl Placeholder :: pub fn content(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Placeholder :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Placeholder :: pub fn skeleton(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl PlotView :: pub const FULL: PlotView = PlotView
 impl PlotView :: pub fn across(&self, x: f32) -> f32
 impl PlotView :: pub fn is_full(&self) -> bool
@@ -1372,6 +1384,8 @@ impl Sizing :: pub const fn fill() -> Self
 impl Sizing :: pub const fn fixed(w: f32, h: f32) -> Self
 impl Sizing :: pub fn cross(self, axis: Axis) -> Length
 impl Sizing :: pub fn on(self, axis: Axis) -> Length
+impl Skeleton :: pub fn look(mut self, look: ShimmerLook) -> Self
+impl Skeleton :: pub fn style(mut self, style: SkeletonStyle) -> Self
 impl Slider :: pub fn bounded(&self, thumb: Thumb, f: f32) -> f32
 impl Slider :: pub fn held(&self) -> Option<Thumb>
 impl Slider :: pub fn new(shape: SliderShape, track: Rgba, fill: Rgba, thumb: Rgba, value: f32) -> Slider
@@ -1539,6 +1553,7 @@ impl Timing :: pub const fn reduced(self, reduced: ReducedMotion) -> Self
 impl Timing :: pub const fn spring(spring: Spring) -> Self
 impl Timing :: pub fn is_instant(&self) -> bool
 impl TitleLook :: pub fn with_menu(self, menu: Rc<MenuState>) -> Title
+impl Tone :: pub fn accent(self) -> Rgba
 impl TooltipParts :: pub fn bubble(&self) -> NodeId
 impl TooltipParts :: pub fn build( cx: &mut BuildCx<'_>, body: NodeId, text: &str, style: &TooltipStyle, ) -> TooltipParts
 impl TooltipParts :: pub fn key(&self, ev: &mut EventCx<'_>)
@@ -2515,6 +2530,11 @@ pub enum TimelineControl :: Seek(Duration)
 pub enum TimelineEnd
 pub enum TimelineEnd :: End
 pub enum TimelineEnd :: Start
+pub enum Tone
+pub enum Tone :: Error
+pub enum Tone :: Info
+pub enum Tone :: Success
+pub enum Tone :: Warning
 pub enum TouchEdit
 pub enum TouchEdit :: End
 pub enum TouchEdit :: Follow
@@ -2583,6 +2603,7 @@ pub fn announce_expanded(cx: &mut BuildCx<'_>, node: NodeId, open: crate::StateI
 pub fn ask(ask: Ask) -> Asking
 pub fn attach_list( store: &mut NodeStore, lists: &mut VirtualLists, viewport: NodeId, shape: ListShape, item_count: usize, builder: ItemBuilder, key_of: Option<KeyOf>, ) -> Option<Box<VirtualListState>>
 pub fn avatar_fill(name: &str) -> Rgba
+pub fn banner(tone: Tone, title: impl Into<String>) -> Banner
 pub fn beside(style: &MenuStyle) -> Anchoring
 pub fn blank_drawing(light: Rgba) -> Drawing
 pub fn blur_node(store: &mut NodeStore, node: NodeId) -> bool
@@ -2615,6 +2636,7 @@ pub fn deliver_long_presses( store: &mut NodeStore, states: &mut StateStore, bin
 pub fn deliver_notices( store: &mut NodeStore, lists: &VirtualLists, states: &mut StateStore, ) -> u32
 pub fn deliver_pinch_ends( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, ) -> bool
 pub fn dot(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
+pub fn empty_state(title: impl Into<String>) -> EmptyState
 pub fn end_run()
 pub fn field_input(cx: &mut EventCx<'_>, multiline: bool) -> Option<FieldEvent>
 pub fn field_key(k: &KeyEvent, multiline: bool) -> Option<FieldKey>
@@ -2661,9 +2683,11 @@ pub fn paint_tree(store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>)
 pub fn paint_with_transforms( store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>, table: &mut TransformTable, )
 pub fn panel_look(style: &MenuStyle) -> FlexStyle
 pub fn panel_strut(cx: &mut BuildCx<'_>, style: &MenuStyle) -> Handle
+pub fn paragraph(cx: &mut BuildCx<'_>, mut request: TextRequest) -> Handle
 pub fn park_focus(store: &mut NodeStore, attached: NodeId) -> ParkedFocus
 pub fn parse_hex(text: &str) -> Option<Rgba>
 pub fn place( anchor: Rect, natural: Vec2, bounds: Rect, how: &Anchoring, rtl: bool, ) -> AnchorPlacement
+pub fn placeholder(loading: StateId) -> Placeholder
 pub fn plane_input(ev: &mut EventCx<'_>, node: NodeId, focus: PlanePart) -> Option<PlaneInput>
 pub fn pressed_key(ev: &EventCx<'_>) -> Option<Key>
 pub fn range_calendar(label: impl Into<String>) -> RangeCalendar
@@ -2698,6 +2722,11 @@ pub fn set_sticky_of(lists: &mut VirtualLists, viewport: NodeId, sticky_of: Opti
 pub fn settle_adaptive( store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, computeds: &mut ComputedStore, projectors: &mut SemanticProjector, effects: &mut EffectStore, lists: &mut VirtualLists, changed: &mut Vec<StateId>, mut laid_out: bool, mut relayout: impl FnMut(&mut NodeStore) -> bool, ) -> Result<u32, Unsettled>
 pub fn settle_states( store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, computeds: &mut ComputedStore, projectors: &mut SemanticProjector, effects: &mut EffectStore, lists: &mut VirtualLists, changed: &mut Vec<StateId>, ) -> Result<u32, ReactiveCycle>
 pub fn shortcut_text(modifiers: Modifiers, key: &str) -> String
+pub fn show_loading( s: &mut StructureCx<'_>, on: bool, skeleton: NodeId, content: NodeId, fade: bool, )
+pub fn skeleton_circle(diameter: f32) -> Skeleton
+pub fn skeleton_lines(lines: u32, width: Length) -> Skeleton
+pub fn skeleton_rect(size: Sizing) -> Skeleton
+pub fn skeleton_text(lines: u32) -> Skeleton
 pub fn slider_input(ev: &mut EventCx<'_>, node: NodeId, focus: Thumb) -> Option<SliderInput>
 pub fn slots(total: u32, current: u32, siblings: u32) -> Vec<Slot>
 pub fn snapshot_ui( store: &NodeStore, root: NodeId, batches: InspectBatches, stats: FrameStats, ) -> InspectSnapshot
@@ -2733,6 +2762,7 @@ pub mod aot
 pub mod asset
 pub mod backdrop
 pub mod background
+pub mod banner
 pub mod binding
 pub mod border
 pub mod breadcrumb
@@ -2823,6 +2853,7 @@ pub mod shared_state
 pub mod sheet
 pub mod shimmer
 pub mod shortcut
+pub mod skeleton
 pub mod slider
 pub mod snap
 pub mod spinner
@@ -2926,6 +2957,7 @@ pub struct Backdrop :: pub noise: f32
 pub struct Backdrop :: pub refraction: f32
 pub struct Backdrop :: pub saturation: f32
 pub struct Backdrop :: pub tint: Rgba
+pub struct Banner
 pub struct BarState
 pub struct Basis
 pub struct Basis :: pub height: bool
@@ -3201,6 +3233,7 @@ pub struct ElevationScale
 pub struct ElevationScale :: pub high: Shadow
 pub struct ElevationScale :: pub low: Shadow
 pub struct ElevationScale :: pub medium: Shadow
+pub struct EmptyState
 pub struct Environment
 pub struct Environment :: pub color_scheme: ColorScheme
 pub struct Environment :: pub display_features: Vec<DisplayFeature>
@@ -3583,6 +3616,7 @@ pub struct PinchSample :: pub rotation: f32
 pub struct PinchSample :: pub rotation_delta: f32
 pub struct PinchSample :: pub scale: f32
 pub struct PinchSample :: pub scale_delta: f32
+pub struct Placeholder
 pub struct Playback
 pub struct Playback :: pub looping: bool
 pub struct Playback :: pub muted: bool
@@ -3897,6 +3931,14 @@ pub struct SizeClassPolicy :: pub medium: f32
 pub struct Sizing
 pub struct Sizing :: pub height: Length
 pub struct Sizing :: pub width: Length
+pub struct Skeleton
+pub struct SkeletonStyle
+pub struct SkeletonStyle :: pub base: Rgba
+pub struct SkeletonStyle :: pub highlight: Rgba
+pub struct SkeletonStyle :: pub last_line: f32
+pub struct SkeletonStyle :: pub line_gap: f32
+pub struct SkeletonStyle :: pub line_height: f32
+pub struct SkeletonStyle :: pub radius: f32
 pub struct Slider
 pub struct Slider :: pub drag: Option<Drag>
 pub struct Slider :: pub fill: Rgba

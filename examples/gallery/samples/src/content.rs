@@ -1,5 +1,4 @@
-//! Content: Markdown and HTML documents, a skeleton standing in for a card
-//! while it loads, and the glyphs the controls draw.
+//! Content: Markdown and HTML documents, and the glyphs the controls draw.
 
 use viso::native::{Value, WidgetProperty};
 use viso::ui::glyphs::{
@@ -7,16 +6,11 @@ use viso::ui::glyphs::{
     chevrons_up_down, clear, cross, dot, glyph_slot, magnifier,
 };
 use viso::ui::{
-    Axis, BuildCx, ColorToken, Component, Handle, Length, NodeId, Role, Semantics, Sizing, StateId,
-    StateValue, StructureCx,
+    BuildCx, ColorToken, Component, Handle, Length, NodeId, Role, Semantics, Sizing, StructureCx,
 };
-use viso::widgets::{
-    Document, DocumentText, html, markdown, placeholder, skeleton_circle, skeleton_text,
-};
+use viso::widgets::{Document, DocumentText, html, markdown};
 
-use crate::kit::{
-    Events, Sample, boolean, boxed, filled, float, rebuild, string, strong, text, token,
-};
+use crate::kit::{Events, Sample, boxed, float, rebuild, string, text, token};
 
 pub static SOURCE_PROPS: [WidgetProperty; 1] = [WidgetProperty::new("source", "String")];
 
@@ -126,82 +120,6 @@ impl Sample for HtmlSample {
 
     fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
         self.0.set(cx, property, value);
-    }
-}
-
-pub static SKELETON_PROPS: [WidgetProperty; 1] = [WidgetProperty::new("loading", "Bool")];
-
-/// A profile card, its skeleton shimmering in its place while it loads.
-#[derive(Default)]
-pub struct SkeletonSample {
-    loading: Option<StateId>,
-}
-
-impl Sample for SkeletonSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, _node: NodeId, _events: Events) {
-        let loading = cx.state(StateValue::Bool(true));
-        self.loading = Some(loading);
-        let card = boxed(ColorToken::Surface, 12.0, Some(ColorToken::Outline));
-        let row = move |cx: &mut BuildCx<'_>, build: &dyn Fn(&mut BuildCx<'_>)| {
-            cx.flex(
-                viso::ui::FlexStyle {
-                    size: Sizing {
-                        width: Length::fill(),
-                        height: Length::Fit,
-                    },
-                    align: viso::ui::Align::Center,
-                    ..filled(Axis::Row, 14.0, 16.0, card)
-                },
-                |cx| build(cx),
-            );
-        };
-        placeholder(loading)
-            .label("Loading profile")
-            .skeleton(move |cx| {
-                row(cx, &|cx| {
-                    skeleton_circle(48.0).build(cx);
-                    skeleton_text(3).build(cx);
-                });
-            })
-            .content(move |cx| {
-                row(cx, &|cx| {
-                    cx.flex(
-                        viso::ui::FlexStyle {
-                            size: Sizing::fixed(48.0, 48.0),
-                            ..crate::kit::centered(boxed(ColorToken::Primary, 24.0, None))
-                        },
-                        |cx| text(cx, "AL", 16.0, ColorToken::OnPrimary),
-                    );
-                    cx.flex(
-                        viso::ui::FlexStyle {
-                            size: Sizing {
-                                width: Length::fill(),
-                                height: Length::Fit,
-                            },
-                            ..filled(Axis::Column, 4.0, 0.0, viso::ui::BoxStyle::NONE)
-                        },
-                        |cx| {
-                            strong(cx, "Ada Lovelace", 15.0);
-                            text(cx, "Analyst · London", 12.0, ColorToken::Muted);
-                            text(
-                                cx,
-                                "Wrote the first program, 1843.",
-                                13.0,
-                                ColorToken::Foreground,
-                            );
-                        },
-                    );
-                });
-            })
-            .build(cx);
-    }
-
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
-        if property == 0
-            && let Some(loading) = self.loading
-        {
-            cx.states.set(loading, StateValue::Bool(boolean(value)));
-        }
     }
 }
 

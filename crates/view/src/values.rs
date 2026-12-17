@@ -35,6 +35,7 @@ use viso_behavior::{Fault, FaultKind, Value};
 use viso_schema::view::route::EventRoute;
 use viso_ui::backdrop::Backdrop;
 use viso_ui::background::FillLayer;
+use viso_ui::banner::{Tone, banner, empty_state};
 use viso_ui::breadcrumb::{BreadcrumbStyle, breadcrumb};
 use viso_ui::calendar::{
     Date, DateRange, NO_DATE, NO_TIME, Time, calendar as month_calendar, date_picker,
@@ -58,6 +59,7 @@ use viso_ui::search_field::{Report as SearchReport, SearchParts, SearchSpec};
 use viso_ui::segments::Segments;
 use viso_ui::select::{Change as SelectChange, SelectOption, SelectParts, SelectSpec};
 use viso_ui::shader::BrushProgram;
+use viso_ui::skeleton::{show_loading, skeleton_circle, skeleton_lines, skeleton_rect};
 use viso_ui::slider::{Slider as SliderMark, SliderRange, SliderShape, SliderStyle};
 use viso_ui::tag_field::{TagFieldParts, TagFieldSpec, TagsChange};
 use viso_ui::text_shadow::TextShadow;
@@ -2323,6 +2325,162 @@ pub(crate) fn breadcrumb_parts(d: &mut Delivery<'_, '_>) {
     let path = path.on_select(move |ev, at| fire(ev, Value::Int(at as i64)));
     let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
     let root = path.build_parts(&mut build);
+    *d.parts = Some(Parts::Built(root));
+}
+
+/// What fires the node's `route` signal, which carries nothing.
+fn signalling(
+    d: &Delivery<'_, '_>,
+    route: EventRoute,
+) -> impl Fn(&mut viso_ui::EventCx<'_>) + 'static {
+    let (this, node) = (d.host.this.clone(), d.node);
+    move |ev| {
+        let Some(host) = this.upgrade() else { return };
+        let Ok(mut host) = host.try_borrow_mut() else {
+            return;
+        };
+        host.fire(node, route, Value::Nil, ev);
+    }
+}
+
+/// The size the node asks for, `Fit` on an axis it does not size.
+fn own_size(d: &Delivery<'_, '_>) -> Sizing {
+    d.cx.store.size_request(d.node).unwrap_or(Sizing {
+        width: Length::Fit,
+        height: Length::Fit,
+    })
+}
+
+/// `l`, or `fit` where it fits its content: parts filling an axis the node
+/// sizes, and taking their own length on one it fits.
+fn sized_or(l: Length, fit: f32) -> Length {
+    match l {
+        Length::Fit => Length::Fixed(fit),
+        _ => Length::fill(),
+    }
+}
+
+/// A skeleton's block, circle or lines, shimmering; built again as its
+/// shape changes.
+pub(crate) fn skeleton_parts(d: &mut Delivery<'_, '_>) {
+    let [shape, lines, look] = shown!(d.showing, Value, Max, Fit);
+    let from = [ControlInput::Value, ControlInput::Max, ControlInput::Fit];
+    if kept(d, &from) {
+        return;
+    }
+    let own = own_size(d);
+    let block = match shape.as_int() {
+        Some(1) => {
+            let side = match own.width {
+                Length::Fixed(side) => side,
+                _ => 40.0,
+            };
+            skeleton_circle(side)
+        }
+        Some(2) => skeleton_lines(count(lines, 3).max(1), sized_or(own.width, 200.0)),
+        _ => skeleton_rect(Sizing {
+            width: sized_or(own.width, 120.0),
+            height: sized_or(own.height, 16.0),
+        }),
+    };
+    let block = block.look(match look.as_int() {
+        Some(1) => viso_ui::ShimmerLook::Pulse,
+        _ => viso_ui::ShimmerLook::Wave,
+    });
+    clear(d);
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    viso_ui::Component::build(&block, &mut build);
+    let root = d.cx.store.arena().children(d.node).next();
+    *d.parts = root.map(Parts::Built);
+}
+
+/// A placeholder shows its first child, the skeleton, named by its label
+/// while it loads, and its second, the content, fading in once loaded.
+pub(crate) fn placeholder(d: &mut Delivery<'_, '_>) {
+    let [loading, caption] = shown!(d.showing, Value, Caption);
+    let mut kids = d.cx.store.arena().children(d.node);
+    let (Some(skeleton), Some(content)) = (kids.next(), kids.next()) else {
+        return;
+    };
+    let on = truth(loading, false);
+    show_loading(d.cx, on, skeleton, content, !d.showing.first);
+    if d.showing.first || d.showing.changed(at(ControlInput::Caption)) {
+        let label = caption
+            .as_str()
+            .filter(|l| !l.is_empty())
+            .unwrap_or("Loading");
+        let semantics =
+            viso_ui::Semantics::role(viso_ui::Role::ProgressIndicator).with_label(label);
+        d.cx.store.set_semantics(skeleton, semantics);
+    }
+}
+
+/// A banner's strip, built again as what it shows changes; its action and
+/// its close button are reported.
+pub(crate) fn banner_parts(d: &mut Delivery<'_, '_>) {
+    let [title, message, tone, action, dismissible] =
+        shown!(d.showing, Caption, EmptyText, Value, Placeholder, Removable);
+    let from = [
+        ControlInput::Caption,
+        ControlInput::EmptyText,
+        ControlInput::Value,
+        ControlInput::Placeholder,
+        ControlInput::Removable,
+    ];
+    if kept(d, &from) {
+        return;
+    }
+    let tone = match tone.as_int() {
+        Some(1) => Tone::Success,
+        Some(2) => Tone::Warning,
+        Some(3) => Tone::Error,
+        _ => Tone::Info,
+    };
+    let mut strip = banner(tone, title.as_str().unwrap_or_default());
+    if let Some(message) = message.as_str().filter(|m| !m.is_empty()) {
+        strip = strip.message(message);
+    }
+    clear(d);
+    if let Some(action) = action.as_str().filter(|a| !a.is_empty()) {
+        let fire = signalling(d, EventRoute::Triggered);
+        strip = strip.action(action, move |ev| fire(ev));
+    }
+    if truth(dismissible, false) {
+        let fire = signalling(d, EventRoute::Removed);
+        strip = strip.dismiss_button(move |ev| fire(ev));
+    }
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let root = strip.build_parts(&mut build);
+    *d.parts = Some(Parts::Built(root));
+}
+
+/// An empty state's column, built again as what it shows changes; its
+/// action is reported.
+pub(crate) fn empty_state_parts(d: &mut Delivery<'_, '_>) {
+    let [title, message, glyph, action] = shown!(d.showing, Caption, EmptyText, Chord, Placeholder);
+    let from = [
+        ControlInput::Caption,
+        ControlInput::EmptyText,
+        ControlInput::Chord,
+        ControlInput::Placeholder,
+    ];
+    if kept(d, &from) {
+        return;
+    }
+    let mut empty = empty_state(title.as_str().unwrap_or_default());
+    if let Some(message) = message.as_str().filter(|m| !m.is_empty()) {
+        empty = empty.message(message);
+    }
+    if let Some(glyph) = glyph.as_str().filter(|g| !g.is_empty()) {
+        empty = empty.glyph(glyph);
+    }
+    clear(d);
+    if let Some(action) = action.as_str().filter(|a| !a.is_empty()) {
+        let fire = signalling(d, EventRoute::Triggered);
+        empty = empty.action(action, move |ev| fire(ev));
+    }
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let root = empty.build_parts(&mut build);
     *d.parts = Some(Parts::Built(root));
 }
 

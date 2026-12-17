@@ -1,5 +1,6 @@
-// Toasts and tooltips: a notice that shows for a moment at the bottom, and
-// labels that show under the pointer.
+// Notices: a toast that shows for a moment at the bottom, banners in the
+// page's flow, an empty view's state, and labels that show under the
+// pointer.
 
 import gallery::Route
 import viso::time
@@ -10,6 +11,8 @@ export component NoticesPage {
     state showing = false
     state undone = 0
     state shown = 0
+    state update_open = true
+    state installs = 0
 
     task wait() -> I64 {
         await time::sleep(3000ms)
@@ -62,6 +65,66 @@ export component NoticesPage {
                         Tooltip("Italic (⌘I)") { Button("I") {} }
                         Tooltip("Underline (⌘U)") { Button("U") {} }
                         Tooltip("Insert a link") { Button("Link") {} }
+                    }
+                }
+                Sample {
+                    title: "Banner"
+                    caption: "A Banner is a strip in the page's flow, tinted by its tone: a title, a message, an action and a close button. It is announced as status, at once when it warns or reports an error. Its close button reports removed, and the page takes it away."
+                    if update_open {
+                        Banner("Update available") {
+                            width: fill
+                            height: fit
+                            message: "Version 2.4 is ready to install."
+                            action: "Install"
+                            dismissible: true
+                            on triggered { installs += 1; notify("Installing the update") }
+                            on removed { update_open = false }
+                        }
+                    }
+                    Banner("Backup complete") {
+                        width: fill
+                        height: fit
+                        message: "All 1,204 files were copied."
+                        tone: success
+                    }
+                    Banner("Storage almost full") {
+                        width: fill
+                        height: fit
+                        message: "Less than 1 GB is left on this disk."
+                        tone: warning
+                    }
+                    Banner("Payment failed") {
+                        width: fill
+                        height: fit
+                        message: "The card was declined."
+                        tone: error
+                        action: "Retry"
+                        on triggered { notify("Trying the card again") }
+                    }
+                    Wrap {
+                        gap: 10dp
+                        row_gap: 10dp
+                        align: center
+                        Button("Show the update again") { styles: [Outlined]; on click { update_open = true } }
+                        Readout { label: "installs"; value: "{installs}" }
+                    }
+                }
+                Sample {
+                    title: "Empty state"
+                    caption: "An EmptyState fills a view that has nothing to show: a large glyph, a title, a line on why, and the action that fills it."
+                    Column {
+                        width: fill
+                        height: 280dp
+                        corner_radius: 12dp
+                        border: { width: 1dp, color: theme.colors.outline }
+                        EmptyState("No messages") {
+                            width: fill
+                            height: fill
+                            glyph: "@"
+                            message: "Messages you receive show up here."
+                            action: "Write one"
+                            on triggered { notify("A new message") }
+                        }
                     }
                 }
             }

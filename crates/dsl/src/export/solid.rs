@@ -754,6 +754,15 @@ impl Jsx<'_> {
                         Prop::Crumbs(name) => refs.push(format!(
                             "st.effect(() => show.crumbs(el, {v}, \"{name}\"));"
                         )),
+                        Prop::Skeleton(name) => refs.push(format!(
+                            "st.effect(() => show.skeleton(el, {v}, \"{name}\"));"
+                        )),
+                        Prop::Loading(name) => refs.push(format!(
+                            "st.effect(() => show.loading(el, {v}, \"{name}\"));"
+                        )),
+                        Prop::Notice(name) => refs.push(format!(
+                            "st.effect(() => show.notice(el, {v}, \"{name}\"));"
+                        )),
                         Prop::Menu(name) => {
                             refs.push(format!("st.effect(() => show.menu(el, {v}, \"{name}\"));"))
                         }
@@ -924,6 +933,7 @@ impl Jsx<'_> {
                 Wire::Rating => refs.push("st.rating(el);".to_owned()),
                 Wire::Pagination => refs.push("st.paging(el);".to_owned()),
                 Wire::Breadcrumb => refs.push("st.crumbing(el);".to_owned()),
+                Wire::Placeholder => refs.push("st.placeholding(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),
                 Wire::Camera => refs.push("st.camera(el);".to_owned()),

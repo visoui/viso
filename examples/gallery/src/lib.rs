@@ -181,7 +181,7 @@ pub const SECTIONS: &[(&str, &[(&str, Route)])] = &[
         &[
             ("Menus", Route::Menus),
             ("Dialogs & sheets", Route::Dialogs),
-            ("Toasts & tooltips", Route::Notices),
+            ("Notices", Route::Notices),
             ("Windows", Route::Windows),
         ],
     ),

@@ -275,11 +275,24 @@ pub enum ControlKind {
     /// the last a link back to it; parts the framework builds inside it.
     /// Reports each earlier step chosen.
     Breadcrumb = 67,
+    /// `Skeleton`: a block of a quiet colour holding the place of content on
+    /// its way, shimmering; parts the framework builds inside it.
+    Skeleton = 68,
+    /// `Placeholder`: its first child, a skeleton, shows while `loading`,
+    /// its second, the content, once loaded.
+    Placeholder = 69,
+    /// `Banner`: a tinted strip telling the user something, with an action
+    /// and a close button; parts the framework builds inside it. Reports
+    /// the action and the close.
+    Banner = 70,
+    /// `EmptyState`: what an empty view shows instead of nothing, with an
+    /// action; parts the framework builds inside it. Reports the action.
+    EmptyState = 71,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 68] = [
+    pub const ALL: [ControlKind; 72] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -348,6 +361,10 @@ impl ControlKind {
         ControlKind::Rating,
         ControlKind::Pagination,
         ControlKind::Breadcrumb,
+        ControlKind::Skeleton,
+        ControlKind::Placeholder,
+        ControlKind::Banner,
+        ControlKind::EmptyState,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -407,6 +424,10 @@ impl ControlKind {
             "Rating" => ControlKind::Rating,
             "Pagination" => ControlKind::Pagination,
             "Breadcrumb" => ControlKind::Breadcrumb,
+            "Skeleton" => ControlKind::Skeleton,
+            "Placeholder" => ControlKind::Placeholder,
+            "Banner" => ControlKind::Banner,
+            "EmptyState" => ControlKind::EmptyState,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -474,6 +495,8 @@ impl ControlKind {
                 | ControlKind::Rating
                 | ControlKind::Pagination
                 | ControlKind::Breadcrumb
+                | ControlKind::Banner
+                | ControlKind::EmptyState
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -526,6 +549,9 @@ impl ControlKind {
                 | ControlKind::Rating
                 | ControlKind::Pagination
                 | ControlKind::Breadcrumb
+                | ControlKind::Skeleton
+                | ControlKind::Banner
+                | ControlKind::EmptyState
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -563,6 +589,10 @@ impl ControlKind {
                     | ControlKind::Rating
                     | ControlKind::Pagination
                     | ControlKind::Breadcrumb
+                    | ControlKind::Skeleton
+                    | ControlKind::Placeholder
+                    | ControlKind::Banner
+                    | ControlKind::EmptyState
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -626,10 +656,13 @@ impl ControlKind {
                 EventRoute::CurrentChanged
             ) | (ControlKind::Sheet, EventRoute::DetentChanged)
                 | (ControlKind::Button | ControlKind::Chip, EventRoute::Click)
-                | (ControlKind::Chip, EventRoute::Removed)
+                | (ControlKind::Chip | ControlKind::Banner, EventRoute::Removed)
                 | (ControlKind::Router, EventRoute::BackRequested)
                 | (
-                    ControlKind::Shortcut | ControlKind::MenuItem,
+                    ControlKind::Shortcut
+                        | ControlKind::MenuItem
+                        | ControlKind::Banner
+                        | ControlKind::EmptyState,
                     EventRoute::Triggered
                 )
         )
@@ -999,7 +1032,19 @@ impl ControlKind {
             (ControlKind::Rating, "clearable") => ControlInput::Wrap,
             (ControlKind::Rating, "read_only") => ControlInput::FreeText,
             (ControlKind::Pagination, "siblings") => ControlInput::Step,
-            (ControlKind::Breadcrumb, "separator") => ControlInput::Chord,
+            (ControlKind::Breadcrumb, "separator") | (ControlKind::EmptyState, "glyph") => {
+                ControlInput::Chord
+            }
+            (ControlKind::Skeleton, "shape")
+            | (ControlKind::Placeholder, "loading")
+            | (ControlKind::Banner, "tone") => ControlInput::Value,
+            (ControlKind::Skeleton, "lines") => ControlInput::Max,
+            (ControlKind::Skeleton, "look") => ControlInput::Fit,
+            (ControlKind::Placeholder, "label")
+            | (ControlKind::Banner | ControlKind::EmptyState, "title") => ControlInput::Caption,
+            (ControlKind::Banner | ControlKind::EmptyState, "message") => ControlInput::EmptyText,
+            (ControlKind::Banner | ControlKind::EmptyState, "action") => ControlInput::Placeholder,
+            (ControlKind::Banner, "dismissible") => ControlInput::Removable,
             (ControlKind::Number, "precision") => ControlInput::Precision,
             (ControlKind::Asset | ControlKind::Video | ControlKind::Camera, "fit") => {
                 ControlInput::Fit
@@ -1118,6 +1163,10 @@ impl ControlKind {
             ControlKind::Rating => "Rating",
             ControlKind::Pagination => "Pagination",
             ControlKind::Breadcrumb => "Breadcrumb",
+            ControlKind::Skeleton => "Skeleton",
+            ControlKind::Placeholder => "Placeholder",
+            ControlKind::Banner => "Banner",
+            ControlKind::EmptyState => "EmptyState",
         }
     }
 
@@ -1490,7 +1539,7 @@ pub enum ControlInput {
     Max,
     /// A slider's step.
     Step,
-    /// An image's `fit`.
+    /// An image's `fit`; a skeleton's `look`.
     Fit,
     /// An image's `tint`; a popup's `arrow`: the colour of the arrow from
     /// its content to its anchor.
@@ -1621,7 +1670,8 @@ pub enum ControlInput {
     Overflow,
     /// A text's `align`.
     TextAlign,
-    /// A text field's `placeholder`: what it shows while empty.
+    /// A text field's `placeholder`: what it shows while empty; a banner's
+    /// or an empty state's `action` caption.
     Placeholder,
     /// A text field's `secure`: whether it masks its text.
     Secure,
@@ -1636,7 +1686,7 @@ pub enum ControlInput {
     /// A number field's `precision`: the decimal places it shows.
     Precision,
     /// A check's `label`: the caption it shows and is named by; a menu
-    /// item's `text`.
+    /// item's `text`; a banner's or an empty state's `title`.
     Caption,
     /// A navigation stack's `page_transition`: how its pages trade places.
     PageTransition,
@@ -1644,7 +1694,8 @@ pub enum ControlInput {
     PanMargin,
     /// A link label's `url`: where its text leads.
     Url,
-    /// A chip's `removable`: whether it draws a cross that removes it.
+    /// A chip's `removable`: whether it draws a cross that removes it; a
+    /// banner's `dismissible`.
     Removable,
     /// A stepper's `wrap`: whether a step past a bound comes round to the
     /// other; a focus scope's `restore_focus`; a popup's `dismissible`; a
@@ -1670,7 +1721,8 @@ pub enum ControlInput {
     /// `match_anchor`: whether its content is as wide as its anchor; a
     /// rating's `read_only`.
     FreeText,
-    /// A combo box's `empty_text`: what its list says when nothing matches.
+    /// A combo box's `empty_text`: what its list says when nothing matches;
+    /// a banner's or an empty state's `message`.
     EmptyText,
     /// A search field's `debounce`: how long the typing rests before the
     /// query is reported; a tooltip's `delay`: how long the pointer rests
@@ -1698,7 +1750,8 @@ pub enum ControlInput {
     /// A text field's `invalid`: whether the value it holds is refused.
     Invalid,
     /// A key shortcut's `chord`: the key press it hears; a menu item's
-    /// `shortcut`, which it shows; a breadcrumb's `separator`.
+    /// `shortcut`, which it shows; a breadcrumb's `separator`; an empty
+    /// state's `glyph`.
     Chord,
     /// The node's `backdrop`: how its box treats what lies behind it.
     Backdrop,

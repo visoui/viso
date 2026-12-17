@@ -25,7 +25,7 @@ kinds! {
     Knob, RangeSlider, Rating, Pagination, Breadcrumb, ComboBox, Select, MultiSelect, TagField, Calendar, DatePicker, TimePicker, WheelPicker,
     RangeCalendar, DateRangePicker,
     SearchField, CodeField, ColorPicker, RouterView, Image, Svg, Video, CameraView,
-    ProgressBar, ProgressRing, Spinner, Badge, Avatar, LevelMeter, NeedleMeter, QrCode, ShaderView, Tabs,
+    ProgressBar, ProgressRing, Spinner, Skeleton, Placeholder, Banner, EmptyState, Badge, Avatar, LevelMeter, NeedleMeter, QrCode, ShaderView, Tabs,
     NavigationStack, Disclosure, Modal, Sheet, Toast, Popup, Tooltip, Menu, ContextMenu, MenuItem,
     Separator, MenuBar, RadioGroup, SegmentedControl, FocusScope,
     KeyShortcut, SystemButtonsRoom, WindowDragArea, VirtualList,

@@ -524,6 +524,41 @@ const QR_CODE: &[WidgetProperty] = &[
 ];
 
 /// A `Spinner`'s `tint` and the `label` it is named by.
+/// A `Skeleton`'s `shape`, the `lines` of text it stands for and how it
+/// moves (`look`).
+const SKELETON: &[WidgetProperty] = &[
+    prop("shape", "SkeletonShape"),
+    prop("lines", "U32"),
+    prop("look", "ShimmerLook"),
+];
+
+/// Whether a `Placeholder` is `loading`, its skeleton showing, and the
+/// `label` that names the skeleton meanwhile.
+const PLACEHOLDER: &[WidgetProperty] = &[
+    prop("loading", "Bool"),
+    prop("label", "String").localizable(),
+];
+
+/// A `Banner`'s `title`, its `message`, its `tone`, the caption of its
+/// action (`action`, none when empty) and whether it has a close button
+/// (`dismissible`).
+const BANNER: &[WidgetProperty] = &[
+    prop("title", "String").localizable().primary(),
+    prop("message", "String").localizable(),
+    prop("tone", "Tone"),
+    prop("action", "String").localizable(),
+    prop("dismissible", "Bool"),
+];
+
+/// An `EmptyState`'s `title`, its `message`, the large `glyph` above them
+/// and the caption of its action (`action`, none when empty).
+const EMPTY_STATE: &[WidgetProperty] = &[
+    prop("title", "String").localizable().primary(),
+    prop("message", "String").localizable(),
+    prop("glyph", "String"),
+    prop("action", "String").localizable(),
+];
+
 const SPINNER: &[WidgetProperty] = &[
     look("tint", "Option<Color>"),
     prop("label", "String").localizable(),
@@ -812,6 +847,13 @@ const VIRTUAL_LIST_EVENTS: &[WidgetEvent] = &[
 const REORDER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("reordered", "ReorderEvent")];
 const SWIPE_ROW_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("full_swiped", "FullSwipeEvent")];
 const KEY_SHORTCUT_EVENTS: &[WidgetEvent] = &[WidgetEvent::signal("triggered")];
+/// An empty state's: its action was pressed.
+const ACTION_EVENTS: &[WidgetEvent] = &[WidgetEvent::signal("triggered")];
+/// A banner's: its action was pressed, or its close button.
+const NOTICE_EVENTS: &[WidgetEvent] = &[
+    WidgetEvent::signal("triggered"),
+    WidgetEvent::signal("removed"),
+];
 /// A menu item's: it was picked, and a check or radio item's new state.
 const MENU_ITEM_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::signal("triggered"),
@@ -1184,6 +1226,22 @@ pub const STANDARD: &[NativeWidget] = &[
         WidgetNode::Leaf,
         &[SPINNER, LAYOUT, TRANSFORM, FOCUS],
     ),
+    layout("Skeleton", COLUMN, &[SKELETON, LAYOUT, TRANSFORM]),
+    layout(
+        "Placeholder",
+        WidgetNode::Stack,
+        &[PLACEHOLDER, LAYOUT, TRANSFORM],
+    )
+    .events(&[STANDARD_EVENTS])
+    .slots(CHILDREN),
+    layout("Banner", COLUMN, &[BANNER, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[NOTICE_EVENTS, STANDARD_EVENTS]),
+    layout(
+        "EmptyState",
+        COLUMN,
+        &[EMPTY_STATE, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[ACTION_EVENTS, STANDARD_EVENTS]),
     layout(
         "Badge",
         WidgetNode::Leaf,

@@ -3917,3 +3917,99 @@ fn a_rating_a_pagination_and_a_breadcrumb_export_as_stars_page_buttons_and_a_pat
         "{dom}"
     );
 }
+
+const NOTICES: &str = r#"
+export component Notices {
+    state loading = true
+    state warn = false
+    state shown = true
+    state acted = 0
+    state closed = 0
+    state tried = 0
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            Placeholder {
+                loading: loading
+                label: "Loading profile"
+                Skeleton { shape: text; lines: 2; width: fit; height: fit }
+                Text("Ada Lovelace")
+            }
+            Skeleton { shape: circle; width: 40dp; height: 40dp; look: pulse }
+            Skeleton { width: fit; height: fit; look: if warn { ShimmerLook::pulse } else { ShimmerLook::wave } }
+            if shown {
+                Banner("Saved") {
+                    message: "Changed {acted} times"
+                    tone: if warn { Tone::warning } else { Tone::success }
+                    action: "Undo"
+                    dismissible: true
+                    on triggered { acted += 1 }
+                    on removed { closed += 1; shown = false }
+                }
+            }
+            EmptyState("No mail") { glyph: "@"; message: "Nothing yet"; action: "Refresh"; on triggered { tried += 1 } }
+            Button("Load") { on click { loading = false; warn = true } }
+            Text("acted={acted} closed={closed} tried={tried}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn skeletons_a_placeholder_a_banner_and_an_empty_state_export_as_shimmering_blocks_and_notices() {
+    let page = export(NOTICES, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-placeholder",
+        "data-label=\"Loading profile\"",
+        "vx-skeleton",
+        "data-shape=\"text\"",
+        "data-fit-width",
+        "<span class=\"vx-skel-line\"></span><span class=\"vx-skel-line\"></span>",
+        "data-shape=\"circle\"",
+        "data-look=\"pulse\"",
+        "vx-empty-state",
+        "role=\"group\"",
+        "aria-label=\"No mail\"",
+        "<span class=\"vx-notice-glyph\" aria-hidden=\"true\">@</span>",
+        "<span class=\"vx-notice-title\">No mail</span>",
+        "<button type=\"button\" class=\"vx-notice-action\">Refresh</button>",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["placeholding(", "P.loading(", "P.notice(", "P.skeleton("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const holder = document.querySelector(\".vx-placeholder\");\n\
+         const [skeleton, content] = holder.children;\n\
+         const [, circle, block] = document.querySelectorAll(\".vx-skeleton\");\n\
+         const banner = () => document.querySelector(\".vx-banner\");\n\
+         const empty = document.querySelector(\".vx-empty-state\");\n\
+         const load = [...document.querySelectorAll(\"button\")].find((b) => b.textContent === \"Load\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const size = (n) => {{ const r = n.getBoundingClientRect(); return `${{r.width}}x${{r.height}}`; }};\n\
+         const shows = (n) => getComputedStyle(n).display !== \"none\";\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(skeleton.getAttribute(\"role\"), skeleton.getAttribute(\"aria-label\"), shows(skeleton), shows(content), [...skeleton.children].map(size).join(\" \"), size(circle), size(block), block.dataset.look ?? \"wave\", banner().dataset.tone, banner().getAttribute(\"aria-live\"), banner().querySelector(\".vx-notice-message\").textContent); banner().querySelector(\".vx-notice-action\").click(); }});\n\
+         at(200, () => {{ log.push(said(), banner().querySelector(\".vx-notice-message\").textContent); load.click(); }});\n\
+         at(300, () => {{ log.push(shows(skeleton), shows(content), holder.getAttribute(\"aria-busy\"), block.dataset.look, banner().dataset.tone, banner().getAttribute(\"aria-live\")); banner().querySelector(\".vx-notice-close\").click(); }});\n\
+         at(400, () => {{ log.push(said(), banner() === null); empty.querySelector(\".vx-notice-action\").click(); }});\n\
+         at(500, () => {{ log.push(said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-notices", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"progressbar/Loading profile/true/false/200x12 120x12/40x40/120x16/wave/success/polite/Changed 0 times/acted=1 closed=0 tried=0/Changed 1 times/false/true//pulse/warning/assertive/acted=1 closed=1 tried=0/true/acted=1 closed=1 tried=1\""
+        ),
+        "{dom}"
+    );
+}

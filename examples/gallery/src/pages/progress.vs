@@ -9,6 +9,10 @@ export component ProgressPage {
     state done: F32 = 0.35
     state working = false
     state loading = true
+    state pulse = false
+
+    // How the skeletons move: a band of light sweeping them, or a fade.
+    computed shimmer: ShimmerLook = if pulse { ShimmerLook::pulse } else { ShimmerLook::wave }
     state steps = 0
 
     task tick() -> I64 {
@@ -72,9 +76,65 @@ export component ProgressPage {
             }
             Sample {
                 title: "Skeleton"
-                caption: "Placeholders in the shape of the content, shimmering until it arrives."
-                CheckBox("Loading") { bind checked <=> loading }
-                SkeletonSample { width: fill; loading: loading }
+                caption: "A Placeholder shows its first child, Skeleton blocks in the shape of the content, until loading turns false; then the content fades in. The blocks shimmer or pulse together, and the skeleton is announced as progress meanwhile."
+                Row {
+                    gap: 20dp
+                    align: center
+                    CheckBox("Still loading") { bind checked <=> loading }
+                    CheckBox("Pulse") { bind checked <=> pulse }
+                }
+                Placeholder {
+                    width: fill
+                    height: fit
+                    loading: loading
+                    label: "Loading profile"
+                    Row {
+                        width: fill
+                        height: fit
+                        gap: 14dp
+                        padding: 16dp
+                        align: center
+                        corner_radius: 12dp
+                        background: theme.colors.surface
+                        border: { width: 1dp, color: theme.colors.outline }
+                        Skeleton { shape: circle; look: shimmer; width: 48dp; height: 48dp }
+                        Skeleton { shape: text; lines: 3; look: shimmer; width: fill; height: fit }
+                    }
+                    Row {
+                        width: fill
+                        height: fit
+                        gap: 14dp
+                        padding: 16dp
+                        align: center
+                        corner_radius: 12dp
+                        background: theme.colors.surface
+                        border: { width: 1dp, color: theme.colors.outline }
+                        Column {
+                            width: 48dp
+                            height: 48dp
+                            align: center
+                            justify: center
+                            corner_radius: 24dp
+                            background: theme.colors.primary
+                            Text("AL") { font_size: 16sp; color: theme.colors.on_primary }
+                        }
+                        Column {
+                            width: fill
+                            height: fit
+                            gap: 4dp
+                            Text("Ada Lovelace") { font_size: 15sp; font_weight: semibold }
+                            Text("Analyst · London") { font_size: 12sp; color: theme.colors.muted }
+                            Text("Wrote the first program, 1843.") { font_size: 13sp }
+                        }
+                    }
+                }
+                Row {
+                    gap: 12dp
+                    align: center
+                    Skeleton { look: shimmer; width: 96dp; height: 64dp }
+                    Skeleton { look: shimmer; width: 160dp; height: 12dp }
+                    Skeleton { shape: circle; look: shimmer; width: 24dp; height: 24dp }
+                }
             }
         }
     }

@@ -221,7 +221,7 @@ const PAGES_SHOWN: &[(&str, &str, &str)] = &[
     ("drag_drop", "Drag & drop", "Between baskets"),
     ("menus", "Menus", "Menu button"),
     ("dialogs", "Dialogs & sheets", "In a line"),
-    ("notices", "Toasts & tooltips", "Toast"),
+    ("notices", "Notices", "Toast"),
     ("windows", "Windows", "Mini programs"),
     ("typography", "Typography", "Sizes"),
     ("rich_text", "Rich text & links", "Spans"),
@@ -755,6 +755,37 @@ fn a_toolbar_button_says_what_it_does_after_a_rest() {
     let app = drive(&script);
     shoot(&app, "tooltip");
     assert!(shows(&app, tip), "the bubble after the rest");
+}
+
+/// The update banner's action reports in a toast, and its close button
+/// takes it away.
+#[test]
+fn the_update_banner_acts_and_closes() {
+    let mut script = opened("notices", 1180, 1600);
+    assert!(shows(&drive(&script), "Update available"));
+    then_click(&mut script, "Install");
+    let app = drive(&script);
+    shoot(&app, "banners");
+    assert!(shows(&app, "Installing the update"), "the action reported");
+    then_click(&mut script, "Dismiss");
+    assert!(!shows(&drive(&script), "Update available"), "closed");
+    then_click(&mut script, "Show the update again");
+    assert!(shows(&drive(&script), "Update available"));
+}
+
+/// The progress page's placeholder shows its skeleton until loading is
+/// turned off, then the profile it stood for.
+#[test]
+fn the_placeholder_shows_the_profile_once_loaded() {
+    let mut script = opened("progress", 1180, 1400);
+    let app = drive(&script);
+    assert!(shows(&app, "Loading profile"), "the skeleton, as progress");
+    assert!(!shows(&app, "Ada Lovelace"));
+    then_click(&mut script, "Still loading");
+    let app = drive(&script);
+    shoot(&app, "placeholder");
+    assert!(shows(&app, "Ada Lovelace"));
+    assert!(!shows(&app, "Loading profile"));
 }
 
 /// The theme page's switch draws the window dark and back.

@@ -1294,6 +1294,55 @@ const crumbing = (el) => {
     } else if (b.dataset.at) el.dispatchEvent(new CustomEvent("viso-step", { detail: Number(b.dataset.at) }));
   });
 };
+// A placeholder announces its first child, the skeleton, as the progress
+// it stands for, named by its label.
+const placeholding = (el) => {
+  const skeleton = el.firstElementChild;
+  if (!skeleton) return;
+  skeleton.setAttribute("role", "progressbar");
+  skeleton.setAttribute("aria-label", el.dataset.label || "Loading");
+  skeleton.removeAttribute("aria-hidden");
+};
+// A skeleton's lines, as many as `data-lines` asks (three by default)
+// while it is text, none while it is a block.
+const skeletonLines = (el) => {
+  const n = el.dataset.shape === "text" ? Math.max(1, Number(el.dataset.lines || 3)) : 0;
+  el.replaceChildren(...Array.from({ length: n }, () => Object.assign(document.createElement("span"), { className: "vx-skel-line" })));
+};
+const SKELETON_SHAPES = ["rect", "circle", "text"];
+const NOTICE_TONES = ["info", "success", "warning", "error"];
+// A banner's or an empty state's parts drawn again from what it holds:
+// its glyph, title and message, its action, its close button.
+const noticeParts = (el) => {
+  const part = (cls) => el.querySelector("." + cls)?.textContent ?? "";
+  el.$notice ??= {
+    title: part("vx-notice-title"),
+    message: part("vx-notice-message"),
+    glyph: part("vx-notice-glyph"),
+    action: part("vx-notice-action"),
+    dismissible: !!el.querySelector(":scope > .vx-notice-close"),
+  };
+  const n = el.$notice;
+  const span = (cls, s) => (s ? Object.assign(document.createElement("span"), { className: cls, textContent: s }) : null);
+  const banner = el.classList.contains("vx-banner");
+  const out = [];
+  if (banner) {
+    const words = Object.assign(document.createElement("span"), { className: "vx-notice-text" });
+    words.append(...[span("vx-notice-title", n.title), span("vx-notice-message", n.message)].filter(Boolean));
+    out.push(words);
+  } else {
+    const glyph = span("vx-notice-glyph", n.glyph);
+    glyph?.setAttribute("aria-hidden", "true");
+    out.push(...[glyph, span("vx-notice-title", n.title), span("vx-notice-message", n.message)].filter(Boolean));
+  }
+  if (n.action) out.push(Object.assign(document.createElement("button"), { type: "button", className: "vx-notice-action", textContent: n.action }));
+  if (banner && n.dismissible) {
+    const close = Object.assign(document.createElement("button"), { type: "button", className: "vx-notice-close", textContent: "×" });
+    close.setAttribute("aria-label", "Dismiss");
+    out.push(close);
+  }
+  el.replaceChildren(...out);
+};
 // The text a shortcut's chord, as `data-chord` holds it, shows: Apple's
 // modifier signs and key signs there, else the modifiers' names each
 // followed by `+`.
@@ -2052,6 +2101,38 @@ const P = {
     if (name === "steps") el.$steps = Array.isArray(v) ? v.map(String) : [];
     el.$steps ??= [...el.querySelectorAll(":scope > .vx-crumb, :scope > .vx-crumb-current")].map((n) => n.textContent);
     el.$render(el.$steps);
+  },
+  // A skeleton's shape, its lines or its look.
+  skeleton(el, v, name) {
+    if (name === "look") return attr(el, "data-look", Number(v ?? 0) === 1 ? "pulse" : null);
+    if (name === "shape") el.dataset.shape = SKELETON_SHAPES[Number(v ?? 0)] || "rect";
+    else el.dataset.lines = String(Math.max(1, Number(v ?? 3)));
+    skeletonLines(el);
+  },
+  // Whether a placeholder loads, showing its skeleton, or its content
+  // fading in once it has; or the skeleton's name.
+  loading(el, v, name) {
+    if (name === "label") {
+      attr(el, "data-label", v === null || v === "" ? null : String(v));
+      return placeholding(el);
+    }
+    const on = truth(v), was = el.dataset.loading === "true";
+    attr(el, "data-loading", on ? "true" : null);
+    attr(el, "aria-busy", on ? "true" : null);
+    if (was && !on && !reduced.matches) el.children[1]?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: "ease-out" });
+  },
+  // A banner's or an empty state's title, message, glyph, action, tone or
+  // close button.
+  notice(el, v, name) {
+    if (name === "tone") {
+      const tone = NOTICE_TONES[Number(v ?? 0)] || "info";
+      el.dataset.tone = tone;
+      return attr(el, "aria-live", tone === "warning" || tone === "error" ? "assertive" : "polite");
+    }
+    noticeParts(el);
+    el.$notice[name] = name === "dismissible" ? truth(v) : text(v);
+    if (name === "title") attr(el, "aria-label", text(v) || null);
+    noticeParts(el);
   },
   // A menu's placement, or a menu item's or title's label or mark.
   menu(el, v, name) {
@@ -3670,6 +3751,10 @@ const listen = (el, route, capture, control, fire) => {
     window.addEventListener("hashchange", () => fire(rec([location.href])));
   } else if (route === 46 || route === 47) {
     // A page is opened with no file, and offers no shortcut.
+  } else if (route === 43 && (control === CONTROL.Banner || control === CONTROL.EmptyState)) {
+    el.addEventListener("click", live((e) => { if (e.target.closest?.(".vx-notice-action")) fire(null); }), capture);
+  } else if (route === 35 && control === CONTROL.Banner) {
+    el.addEventListener("click", live((e) => { if (e.target.closest?.(".vx-notice-close")) fire(null); }), capture);
   } else if (route === 43 && control === CONTROL.MenuItem) {
     el.addEventListener("viso-triggered", () => fire(null), capture);
   } else if (route === 43) {

@@ -435,6 +435,11 @@ fn mount(
                         Prop::Rated(name) => format!("P.rated({el}, {value}, \"{name}\")"),
                         Prop::Paged(name) => format!("P.paged({el}, {value}, \"{name}\")"),
                         Prop::Crumbs(name) => format!("P.crumbs({el}, {value}, \"{name}\")"),
+                        Prop::Skeleton(name) => {
+                            format!("P.skeleton({el}, {value}, \"{name}\")")
+                        }
+                        Prop::Loading(name) => format!("P.loading({el}, {value}, \"{name}\")"),
+                        Prop::Notice(name) => format!("P.notice({el}, {value}, \"{name}\")"),
                         Prop::Code(name) => format!("P.code({el}, {value}, \"{name}\")"),
                         Prop::Popup(name) => format!("P.popup({el}, {value}, \"{name}\")"),
                         Prop::Menu(name) => format!("P.menu({el}, {value}, \"{name}\")"),
@@ -575,6 +580,9 @@ fn mount(
                 }
                 Wire::Breadcrumb => {
                     let _ = writeln!(out, "  crumbing({el});");
+                }
+                Wire::Placeholder => {
+                    let _ = writeln!(out, "  placeholding({el});");
                 }
                 Wire::Sheet => {
                     let _ = writeln!(out, "  sheet({el});");
@@ -736,6 +744,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::Rating
                     | Wire::Pagination
                     | Wire::Breadcrumb
+                    | Wire::Placeholder
                     | Wire::Sheet
                     | Wire::DragDrop
                     | Wire::Camera => {}
