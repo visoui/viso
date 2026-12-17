@@ -398,6 +398,7 @@ fn semantics_role(role: Role, named: bool) -> SemanticsRole {
         Role::TabPanel => SemanticsRole::TabPanel,
         Role::Grid => SemanticsRole::Grid,
         Role::GridCell => SemanticsRole::GridCell,
+        Role::AlertDialog => SemanticsRole::AlertDialog,
         Role::Tab => SemanticsRole::Tab,
         Role::TabList => SemanticsRole::TabList,
         Role::Navigation => SemanticsRole::Navigation,

@@ -176,11 +176,15 @@ pub enum Role {
     Grid,
     /// A cell of a [`Grid`](Role::Grid) (WAI-ARIA `role=gridcell`).
     GridCell,
+    /// A [`Dialog`](Role::Dialog) that interrupts to ask or tell something
+    /// (WAI-ARIA `role=alertdialog`): an assistive technology reads its
+    /// message as it opens. The one-line alerts and confirmations carry it.
+    AlertDialog,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 42] = [
+    pub const ALL: [Role; 43] = [
         Role::Group,
         Role::Button,
         Role::CheckBox,
@@ -223,6 +227,7 @@ impl Role {
         Role::TabPanel,
         Role::Grid,
         Role::GridCell,
+        Role::AlertDialog,
     ];
 
     /// The role whose [`label`](Self::label) is `label`.
@@ -277,6 +282,7 @@ impl Role {
             Role::TabPanel => "tabpanel",
             Role::Grid => "grid",
             Role::GridCell => "gridcell",
+            Role::AlertDialog => "alertdialog",
         }
     }
 }

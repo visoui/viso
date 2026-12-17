@@ -614,7 +614,14 @@ fn build_card(
                 }
             };
             hold_presses(cx, card);
-            let mut semantics = Semantics::role(Role::Dialog).with_label(title);
+            // An alert or a confirmation interrupts, and is read as it
+            // opens; an action sheet offers.
+            let role = if sheet {
+                Role::Dialog
+            } else {
+                Role::AlertDialog
+            };
+            let mut semantics = Semantics::role(role).with_label(title);
             if !message.is_empty() {
                 semantics = semantics.with_hint(message);
             }

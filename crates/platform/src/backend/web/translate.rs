@@ -388,6 +388,7 @@ pub(crate) fn aria_role(role: SemanticsRole) -> Option<&'static str> {
         R::ColumnHeader => "columnheader",
         R::Grid => "grid",
         R::GridCell => "gridcell",
+        R::AlertDialog => "alertdialog",
         R::ProgressIndicator => "progressbar",
         R::SearchField => "searchbox",
         R::TabPanel => "tabpanel",

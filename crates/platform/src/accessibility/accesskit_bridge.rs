@@ -207,6 +207,7 @@ fn role(role: SemanticsRole) -> Role {
         SemanticsRole::TabPanel => Role::TabPanel,
         SemanticsRole::Grid => Role::Grid,
         SemanticsRole::GridCell => Role::GridCell,
+        SemanticsRole::AlertDialog => Role::AlertDialog,
         SemanticsRole::Tab => Role::Tab,
         SemanticsRole::TabList => Role::TabList,
         SemanticsRole::Navigation => Role::Navigation,

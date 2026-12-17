@@ -308,6 +308,7 @@ pub async fn decode_image(bytes: &[u8], mime: &str) -> Result<DecodedImage, Stri
 pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String>
 pub async fn sleep(millis: i32)
 pub const ACTIVE: u32 = 1
+pub const ALERT: u32 = 2
 pub const ANNOUNCED: &[(u32, &str)] = &[ (CHECKED, "checked"), (EXPANDED, "expanded"), (SELECTED, "selected"), (ENABLED, "enabled"), (SENSITIVE, "sensitive"), (PRESSED, "pressed"), (INDETERMINATE, "indeterminate"), (REQUIRED, "required"), (INVALID_ENTRY, "invalid-entry"), ]
 pub const APPLICATION: u32 = 75
 pub const BUTTON: u32 = 43
@@ -774,6 +775,7 @@ pub enum SemanticsLive :: Assertive
 pub enum SemanticsLive :: Off
 pub enum SemanticsLive :: Polite
 pub enum SemanticsRole
+pub enum SemanticsRole :: AlertDialog
 pub enum SemanticsRole :: Button
 pub enum SemanticsRole :: Cell
 pub enum SemanticsRole :: CheckBox

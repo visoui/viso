@@ -375,6 +375,7 @@ fn body(kind: &str, detail1: i32, detail2: i32, any: Value) -> Vec<Value> {
 
 /// AT-SPI's roles, by number.
 mod role {
+    pub const ALERT: u32 = 2;
     pub const CHECK_BOX: u32 = 7;
     pub const CHECK_MENU_ITEM: u32 = 8;
     pub const COLUMN_HEADER: u32 = 10;
@@ -439,6 +440,7 @@ fn role_of(role: SemanticsRole) -> u32 {
         R::TabList => role::PAGE_TAB_LIST,
         R::Navigation => role::LANDMARK,
         R::Dialog => role::DIALOG,
+        R::AlertDialog => role::ALERT,
         R::Status => role::STATUS_BAR,
         R::Tree => role::TREE,
         R::TreeItem => role::TREE_ITEM,

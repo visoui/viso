@@ -859,6 +859,7 @@ pub fn source_role(variant: &str) -> Option<Role> {
         "tab_panel" => Role::TabPanel,
         "grid" => Role::Grid,
         "grid_cell" => Role::GridCell,
+        "alert_dialog" => Role::AlertDialog,
         _ => return None,
     })
 }
@@ -869,7 +870,7 @@ pub fn source_name(role: Role) -> &'static str {
 }
 
 /// Every variant [`source_role`] takes, in the order of [`Role::ALL`].
-pub const SOURCE_ROLES: [&str; 42] = [
+pub const SOURCE_ROLES: [&str; 43] = [
     "group",
     "button",
     "check_box",
@@ -912,6 +913,7 @@ pub const SOURCE_ROLES: [&str; 42] = [
     "tab_panel",
     "grid",
     "grid_cell",
+    "alert_dialog",
 ];
 
 /// A layout property a node's value sets as the view's values change: one

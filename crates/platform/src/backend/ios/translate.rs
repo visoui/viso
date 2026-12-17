@@ -307,6 +307,7 @@ pub(crate) fn announced(role: SemanticsRole) -> bool {
             | R::TabPanel
             | R::Tree
             | R::Dialog
+            | R::AlertDialog
             | R::Menu
             | R::MenuBar
             | R::List

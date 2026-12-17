@@ -94,6 +94,9 @@ pub enum SemanticsRole {
     Grid,
     /// A cell of a grid.
     GridCell,
+    /// A dialog that interrupts to ask or tell something, its message read
+    /// as it opens.
+    AlertDialog,
 }
 
 /// How an assistive technology announces a change to a node's content.

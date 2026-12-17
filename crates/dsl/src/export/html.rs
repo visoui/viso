@@ -4476,6 +4476,7 @@ fn aria_role(role: Role, tag: &str, widget: &str) -> Option<&'static str> {
         (Role::GridCell, ..) => "gridcell",
         (Role::Navigation, ..) => "navigation",
         (Role::Dialog, ..) => "dialog",
+        (Role::AlertDialog, ..) => "alertdialog",
         (Role::Status, ..) => "status",
         (Role::Region, ..) => "region",
         (Role::Tree, ..) => "tree",

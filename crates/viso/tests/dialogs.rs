@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use viso::__test_support::{DrivenApp, drive_accessible};
 use viso::dialog::{action_sheet, alert, confirm};
-use viso::platform::{KeyCode, Modifiers, RawEvent, RawKey};
+use viso::platform::{KeyCode, Modifiers, RawEvent, RawKey, SemanticsRole};
 use viso::prelude::*;
 use viso::ui::{Axis, FlexStyle};
 use viso::widgets::{button, label};
@@ -98,6 +98,16 @@ fn a_confirmation_shows_over_the_window_and_answers_its_task() {
     app.step([], 20);
     assert!(app.says("Delete the album?"), "{:?}", app.published());
     assert!(app.labelled("Delete").is_some() && app.labelled("Cancel").is_some());
+    // Read as it opens: an alert dialog named by its title, its message the
+    // description.
+    let published = app.published().unwrap();
+    let card = published
+        .iter()
+        .find(|n| {
+            n.label.as_deref() == Some("Delete the album?") && n.role == SemanticsRole::AlertDialog
+        })
+        .unwrap_or_else(|| panic!("{published:?}"));
+    assert_eq!(card.description.as_deref(), Some("Its photos go with it."));
 
     assert!(app.click("Delete"));
     app.step([], 30);
