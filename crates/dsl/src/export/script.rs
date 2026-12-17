@@ -426,6 +426,7 @@ fn mount(
                         Prop::Stepper(name) => format!("P.stepper({el}, {value}, \"{name}\")"),
                         Prop::Picker(name) => format!("P.picker({el}, {value}, \"{name}\")"),
                         Prop::Listed(name) => format!("P.listed({el}, {value}, \"{name}\")"),
+                        Prop::Choice(name) => format!("P.choice({el}, {value}, \"{name}\")"),
                         Prop::Code(name) => format!("P.code({el}, {value}, \"{name}\")"),
                         Prop::Popup(name) => format!("P.popup({el}, {value}, \"{name}\")"),
                         Prop::Menu(name) => format!("P.menu({el}, {value}, \"{name}\")"),

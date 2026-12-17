@@ -81,6 +81,7 @@ impl Drive for Control {
             // Its parts respond, and report through the host.
             ControlKind::ColorPicker
             | ControlKind::ComboBox
+            | ControlKind::SelectField
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

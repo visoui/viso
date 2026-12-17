@@ -727,6 +727,9 @@ impl Jsx<'_> {
                         Prop::Popup(name) => {
                             refs.push(format!("st.effect(() => show.popup(el, {v}, \"{name}\"));"))
                         }
+                        Prop::Choice(name) => refs.push(format!(
+                            "st.effect(() => show.choice(el, {v}, \"{name}\"));"
+                        )),
                         Prop::Menu(name) => {
                             refs.push(format!("st.effect(() => show.menu(el, {v}, \"{name}\"));"))
                         }

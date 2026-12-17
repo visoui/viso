@@ -1172,9 +1172,14 @@ impl<'a> InferCx<'a> {
             let site = rhs
                 .as_ref()
                 .is_some_and(|e| crate::ast::is_shorthand_site(e.syntax()));
+            // An option compared with one made in place types its payload as
+            // the option's: `chosen == Option::Some(2)`.
+            let some = rhs.as_ref().is_some_and(|e| is_some_call(e.syntax()));
             let want = if rhs_bare {
                 numeric(&lty).cloned()
-            } else if equality && site && self.expected_enum(Some(&lty)).is_some() {
+            } else if equality && site && self.expected_enum(Some(&lty)).is_some()
+                || equality && some && matches!(lty, Ty::Option(_))
+            {
                 Some(lty.clone())
             } else {
                 None
@@ -1908,6 +1913,19 @@ fn numeric(ty: &Ty) -> Option<&Ty> {
     is_numeric_ty(ty).then_some(ty)
 }
 
+/// Whether `node` makes an option in place: a call of `Option::Some`, or
+/// of `Some` alone.
+fn is_some_call(node: &SyntaxNode) -> bool {
+    node.kind() == SyntaxKind::CallExpr
+        && node.first_child().is_some_and(|callee| {
+            callee.kind() == SyntaxKind::PathExpr && {
+                let path = callee.text().to_string();
+                let path = path.trim();
+                path == "Some" || path == "Option::Some"
+            }
+        })
+}
+
 /// Whether `expr` is a bare number: an unsuffixed literal, or `-`, parentheses or
 /// arithmetic over bare numbers. Such a value has no type of its own until context
 /// instantiates it.
@@ -2497,6 +2515,18 @@ mod tests {
     fn comparison_yields_bool() {
         assert_eq!(infer_bare("1 < 2").0, Ty::Bool);
         assert_eq!(infer_bare("true && false").0, Ty::Bool);
+    }
+
+    #[test]
+    fn an_option_compared_with_one_made_in_place_types_its_payload() {
+        for src in [
+            "Option::Some(2 as U32) == Option::Some(2)",
+            "Option::Some(2 as U32) != Some(2)",
+        ] {
+            let (ty, diags) = infer_bare(src);
+            assert_eq!(ty, Ty::Bool, "{src}");
+            assert!(diags.is_empty(), "{src}: {diags:?}");
+        }
     }
 
     #[test]

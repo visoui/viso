@@ -186,6 +186,10 @@ pub(super) enum Prop {
     /// `debounce`: its input's text, placeholder or name, the labels its
     /// list offers, whether it takes any text, or how long it waits.
     Listed(&'static str),
+    /// A select's `selected`, `options`, `placeholder` or `label`: the
+    /// `<select>`'s chosen option, the options after its placeholder's, the
+    /// placeholder's text and its name.
+    Choice(&'static str),
     /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
@@ -816,6 +820,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ("Disclosure", _) => "details",
             ("Modal" | "Sheet", _) => "dialog",
             ("Button" | "Chip", _) => "button",
+            ("Select", _) => "select",
             ("TextInput", _) if lines => "textarea",
             ("TextInput" | "NumberField" | "Toggle" | "CheckBox" | "Slider" | "Knob", _) => "input",
             ("Image" | "Svg", _) if !masked && !tiled => "img",
@@ -2020,6 +2025,81 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         }
     }
 
+    /// Writes a select as the page's `<select>`: a placeholder option its
+    /// `placeholder` names, shown while no option is chosen and never
+    /// offered, then an option for each of its `options`.
+    fn select_field(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-select".to_owned());
+        let options = match self.bind(
+            wires,
+            control.options,
+            Prop::Choice("options"),
+            "the options",
+            at,
+        ) {
+            Some(Fixed::Value(Value::List(items))) => items.iter().map(text_of).collect(),
+            _ => Vec::new(),
+        };
+        let placeholder = self
+            .bind(
+                wires,
+                control.placeholder,
+                Prop::Choice("placeholder"),
+                "the placeholder",
+                at,
+            )
+            .map(|f| f.text())
+            .unwrap_or_default();
+        let chosen = self
+            .bind(
+                wires,
+                control.value,
+                Prop::Choice("selected"),
+                "the chosen option",
+                at,
+            )
+            .and_then(|f| f.int())
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|&i| i < options.len());
+        if control.semantics.label.is_none()
+            && let Some(label) = self
+                .bind(
+                    wires,
+                    control.caption,
+                    Prop::Choice("label"),
+                    "the label",
+                    at,
+                )
+                .map(|f| f.text())
+                .filter(|l| !l.is_empty())
+        {
+            el.attr("aria-label", &label);
+        }
+        let mut markup = String::from("<option value=\"\" disabled hidden");
+        if chosen.is_none() {
+            markup.push_str(" selected");
+        }
+        markup.push('>');
+        escape_text(&placeholder, &mut markup);
+        markup.push_str("</option>");
+        for (i, label) in options.iter().enumerate() {
+            markup.push_str("<option");
+            if chosen == Some(i) {
+                markup.push_str(" selected");
+            }
+            markup.push('>');
+            escape_text(label, &mut markup);
+            markup.push_str("</option>");
+        }
+        el.markup = Some(markup);
+    }
+
     /// Writes a menu, a context menu or a menu bar as its kind in
     /// `data-menu`, a menu's placement in `data-placement`, for the script
     /// that opens its panels.
@@ -3041,6 +3121,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 self.menu_item(node, control, el, wires, at);
             }
             ControlKind::Separator => el.classes.push("vx-menu-rule".to_owned()),
+            ControlKind::SelectField => self.select_field(control, el, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [

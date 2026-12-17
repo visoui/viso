@@ -1207,6 +1207,23 @@ const P = {
     else if (name === "dismissible") attr(el, "data-dismissible", truth(v) ? null : "false");
     else { attr(el, "data-match", truth(v) ? "true" : null); el.$place(); }
   },
+  // A select's chosen option, its options, its placeholder or its name:
+  // the `<select>`'s first option is the placeholder, chosen while none is.
+  choice(el, v, name) {
+    if (name === "label") return attr(el, "aria-label", v === null || v === "" ? null : String(v));
+    const [first] = el.options;
+    if (name === "placeholder") { if (first) first.textContent = v === null ? "" : String(v); return; }
+    if (name === "options") {
+      const labels = Array.isArray(v) ? v : [];
+      el.replaceChildren(first, ...labels.map((label) => {
+        const o = document.createElement("option");
+        o.textContent = String(label);
+        return o;
+      }));
+    } else el.$chosen = v === null ? -1 : Number(v);
+    const at = el.$chosen ?? el.selectedIndex - 1;
+    el.selectedIndex = at >= 0 && at < el.options.length - 1 ? at + 1 : 0;
+  },
   // A menu's placement, or a menu item's or title's label or mark.
   menu(el, v, name) {
     if (name === "placement") attr(el, "data-placement", v === null ? null : String(v));
@@ -2680,6 +2697,12 @@ const listen = (el, route, capture, control, fire) => {
     el.addEventListener("keydown", live((e) => {
       if (e.key === "Enter" && !e.repeat && !e.isComposing) fire(null);
     }), capture);
+  } else if (route === 11 && control === CONTROL.SelectField) {
+    // A choice of the select's, past its placeholder's option.
+    el.addEventListener("change", () => {
+      const at = el.selectedIndex - 1;
+      if (at >= 0) fire(rec([BigInt(at)]));
+    }, capture);
   } else if (route === 12) {
     el.addEventListener("scroll", () => fire(rec([
       rec([mixed(el.scrollLeft), mixed(el.scrollTop)]),

@@ -227,11 +227,15 @@ pub enum ControlKind {
     /// `MenuBar`: a row of titles, each opening its menu below it; Alt alone
     /// or F10 takes the keyboard to it.
     MenuBar = 54,
+    /// `Select`: a field showing the `selected` one of its `options`, or its
+    /// `placeholder`, and the list it opens to choose another; parts the
+    /// framework builds inside it. Reports each choice.
+    SelectField = 55,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 55] = [
+    pub const ALL: [ControlKind; 56] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -287,6 +291,7 @@ impl ControlKind {
         ControlKind::MenuTitle,
         ControlKind::Separator,
         ControlKind::MenuBar,
+        ControlKind::SelectField,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -333,6 +338,7 @@ impl ControlKind {
             "MenuItem" => ControlKind::MenuItem,
             "Separator" => ControlKind::Separator,
             "MenuBar" => ControlKind::MenuBar,
+            "Select" => ControlKind::SelectField,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -387,6 +393,7 @@ impl ControlKind {
                 | ControlKind::Avatar
                 | ControlKind::ColorPicker
                 | ControlKind::ComboBox
+                | ControlKind::SelectField
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -426,6 +433,7 @@ impl ControlKind {
             self,
             ControlKind::ColorPicker
                 | ControlKind::ComboBox
+                | ControlKind::SelectField
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -450,6 +458,7 @@ impl ControlKind {
                     | ControlKind::Avatar
                     | ControlKind::ColorPicker
                     | ControlKind::ComboBox
+                    | ControlKind::SelectField
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -493,7 +502,7 @@ impl ControlKind {
                 ControlKind::TextInput | ControlKind::SearchField | ControlKind::CodeField,
                 EventRoute::Submitted
             ) | (
-                ControlKind::Select | ControlKind::Segmented,
+                ControlKind::Select | ControlKind::Segmented | ControlKind::SelectField,
                 EventRoute::SelectedChanged
             ) | (ControlKind::Pages, EventRoute::CurrentChanged)
                 | (ControlKind::Sheet, EventRoute::DetentChanged)
@@ -666,7 +675,10 @@ impl ControlKind {
             | (ControlKind::Tooltip, "text")
             | (ControlKind::MenuItem, "checked")
             | (ControlKind::Slider | ControlKind::Knob | ControlKind::ColorPicker, "value")
-            | (ControlKind::Select | ControlKind::Segmented, "selected")
+            | (
+                ControlKind::Select | ControlKind::Segmented | ControlKind::SelectField,
+                "selected",
+            )
             | (ControlKind::Pages, "current")
             | (
                 ControlKind::TextInput
@@ -680,12 +692,14 @@ impl ControlKind {
             | (ControlKind::Asset | ControlKind::Video, "source")
             | (ControlKind::Shader, "shader") => ControlInput::Value,
             (
-                ControlKind::TextInput | ControlKind::ComboBox | ControlKind::SearchField,
+                ControlKind::TextInput
+                | ControlKind::ComboBox
+                | ControlKind::SearchField
+                | ControlKind::SelectField,
                 "placeholder",
             ) => ControlInput::Placeholder,
-            (ControlKind::ComboBox, "options") | (ControlKind::SearchField, "suggestions") => {
-                ControlInput::Options
-            }
+            (ControlKind::ComboBox | ControlKind::SelectField, "options")
+            | (ControlKind::SearchField, "suggestions") => ControlInput::Options,
             (ControlKind::ComboBox, "free_text") => ControlInput::FreeText,
             (ControlKind::ComboBox, "empty_text") => ControlInput::EmptyText,
             (ControlKind::SearchField, "debounce") => ControlInput::Debounce,
@@ -754,6 +768,7 @@ impl ControlKind {
                 | ControlKind::Stepper
                 | ControlKind::ColorPicker
                 | ControlKind::ComboBox
+                | ControlKind::SelectField
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Meter
@@ -895,6 +910,7 @@ impl ControlKind {
             ControlKind::MenuTitle => "MenuTitle",
             ControlKind::Separator => "Separator",
             ControlKind::MenuBar => "MenuBar",
+            ControlKind::SelectField => "SelectField",
         }
     }
 

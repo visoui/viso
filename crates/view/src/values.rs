@@ -47,6 +47,7 @@ use viso_ui::plate::{BADGE_FILL, BADGE_INK, avatar_fill, badge_count, initials};
 use viso_ui::resource::{ResourceId, ResourceRevision};
 use viso_ui::search_field::{Report as SearchReport, SearchParts, SearchSpec};
 use viso_ui::segments::Segments;
+use viso_ui::select::{Change as SelectChange, SelectOption, SelectParts, SelectSpec};
 use viso_ui::shader::BrushProgram;
 use viso_ui::slider::{Slider as SliderMark, SliderRange, SliderShape};
 use viso_ui::text_shadow::TextShadow;
@@ -1581,6 +1582,61 @@ pub(crate) fn combo_parts(d: &mut Delivery<'_, '_>) {
     show_combo(d.parts, d.node, d.cx, d.host, spec, stale, value);
 }
 
+/// A select builds its parts inside its node from its `options`,
+/// `placeholder` and `label` the first time it shows, once they are gone, or
+/// again when one of those changes, and shows its `selected` option unless
+/// it shows it already. Each choice runs the node's `selected_changed`
+/// routes with the option's index.
+pub(crate) fn select_parts(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [value, options, placeholder, caption] = shown!(s, Value, Options, Placeholder, Caption);
+    let stale = [
+        ControlInput::Options,
+        ControlInput::Placeholder,
+        ControlInput::Caption,
+    ]
+    .into_iter()
+    .any(|input| s.changed(at(input)));
+    let chosen = value.as_int().and_then(|i| usize::try_from(i).ok());
+    let built = match d
+        .parts
+        .as_ref()
+        .filter(|p| !stale && p.live(d.node, d.cx.store))
+    {
+        Some(Parts::Select(built)) => built.clone(),
+        _ => {
+            unbuild(d.parts, d.node, d.cx);
+            d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+            let (this, node) = (d.host.this.clone(), d.node);
+            let change: SelectChange = Rc::new(RefCell::new(
+                move |ev: &mut viso_ui::EventCx<'_>, at: usize| {
+                    let Some(host) = this.upgrade() else { return };
+                    let Ok(mut host) = host.try_borrow_mut() else {
+                        return;
+                    };
+                    let at = Value::Int(at as i64);
+                    host.fire(node, EventRoute::SelectedChanged, field(at), ev);
+                },
+            ));
+            let spec = SelectSpec {
+                options: labels(options).into_iter().map(SelectOption::new).collect(),
+                selected: chosen,
+                placeholder: placeholder.as_str().map(str::to_owned),
+                label: caption.as_str().map(str::to_owned),
+                size: parts_size(d.cx.store, d.node),
+                ..SelectSpec::default()
+            };
+            let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+            let built = SelectParts::build(&mut build, &spec, None, Some(change));
+            *d.parts = Some(Parts::Select(built));
+            return;
+        }
+    };
+    if built.selected() != chosen {
+        built.select(d.cx, chosen);
+    }
+}
+
 pub(crate) fn router_parts(d: &mut Delivery<'_, '_>) {
     let [value] = shown!(d.showing, Value);
     show_router(d.parts, d.node, d.cx, d.host, value);
@@ -2823,6 +2879,7 @@ fn show_router(
 enum Parts {
     Picker(ColorPickerParts),
     Combo(ComboParts),
+    Select(SelectParts),
     Search(SearchParts),
     Code(CodeParts),
     Tip(TooltipParts),
@@ -2844,6 +2901,7 @@ impl Parts {
         match self {
             Parts::Picker(parts) => Some(parts.column().id()),
             Parts::Combo(parts) => Some(parts.root().id()),
+            Parts::Select(parts) => Some(parts.root()),
             Parts::Search(parts) => Some(parts.root().id()),
             Parts::Code(parts) => Some(parts.root().id()),
             Parts::Tip(parts) => Some(parts.bubble()),

@@ -910,6 +910,66 @@ fn menus_export_as_popover_panels_their_script_opens_and_picks_in() {
     );
 }
 
+const CHOSEN: &str = r#"
+export component Chosen {
+    state fruit: Option<U32> = Option::None;
+    state more = false;
+    view {
+        Column {
+            padding: 20dp;
+            gap: 20dp;
+            Select {
+                label: "Fruit";
+                placeholder: "Pick one";
+                options: if more { ["Apple", "Pear", "Plum"] } else { ["Apple", "Pear"] };
+                bind selected <=> fruit;
+            }
+            Button("More") { on click { more = true; } }
+            Button("Plum") { on click { fruit = Option::Some(2); } }
+            Text("fruit={fruit ?? 9}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_select_exports_as_the_pages_select_its_placeholder_never_offered() {
+    let page = export(CHOSEN, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "<select class=\"",
+        "vx-select",
+        "aria-label=\"Fruit\"",
+        "<option value=\"\" disabled hidden selected>Pick one</option>",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("P.choice("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const select = document.querySelector(\"select\");\n\
+         const [more, plum] = document.querySelectorAll(\"button\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const pick = (i) => {{ select.selectedIndex = i; select.dispatchEvent(new Event(\"change\", {{ bubbles: true }})); }};\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(select.value === \"\", said()); pick(2); }});\n\
+         at(200, () => {{ log.push(said(), select.selectedIndex); more.click(); }});\n\
+         at(300, () => {{ log.push(select.options.length, select.selectedIndex); plum.click(); }});\n\
+         at(400, () => {{ log.push(said(), select.selectedIndex); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-select", &[], chrome);
+    assert!(
+        dom.contains("data-log=\"true/fruit=9/fruit=1/2/4/2/fruit=2/3\""),
+        "{dom}"
+    );
+}
+
 const PULSED: &str = r#"
 export component Pulsed {
     state scaled = false;

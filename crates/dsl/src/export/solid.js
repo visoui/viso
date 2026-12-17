@@ -332,6 +332,7 @@ export const show = {
   code: P.code,
   popup: P.popup,
   menu: P.menu,
+  choice: P.choice,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),

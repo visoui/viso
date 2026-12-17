@@ -287,6 +287,15 @@ const COMBO_BOX: &[WidgetProperty] = &[
     prop("label", "String").localizable(),
 ];
 
+/// A `Select`'s `selected` option — its index among `options`, or none —
+/// what it shows while none is, and the `label` that names it.
+const SELECT: &[WidgetProperty] = &[
+    two_way("selected", "Option<U32>"),
+    prop("options", "List<String>"),
+    prop("placeholder", "String").localizable(),
+    prop("label", "String").localizable(),
+];
+
 /// A `SearchField`'s `value` — its query — the `suggestions` it shows, how
 /// long the typing rests before the query is reported (`debounce`), what it
 /// shows while empty, and the `label` that names it.
@@ -636,6 +645,7 @@ const TEXT_INPUT_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::signal("submitted"),
 ];
 const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "SelectionChanged")];
+const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
 const CURRENT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("current_changed", "SelectionChanged")];
 const SHEET_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ToggleChanged"),
@@ -900,6 +910,9 @@ pub const STANDARD: &[NativeWidget] = &[
     // Their parts are the framework's: they take no children.
     layout("ComboBox", COLUMN, &[COMBO_BOX, LAYOUT, TRANSFORM, FOCUS])
         .events(&[TEXT_EVENTS, STANDARD_EVENTS])
+        .interactive(),
+    layout("Select", COLUMN, &[SELECT, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[CHOICE_EVENTS, STANDARD_EVENTS])
         .interactive(),
     layout(
         "SearchField",

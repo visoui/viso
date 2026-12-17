@@ -605,6 +605,8 @@ dialog.vx-layer:not([open]), .vx-layer[hidden] { display: none; }
 .vx-code.vx-shake .vx-code-cells { animation: vx-shake 0.42s; }
 @keyframes vx-shake { 14% { transform: translateX(-10px); } 28% { transform: translateX(9px); } 42% { transform: translateX(-7px); } 56% { transform: translateX(5px); } 70% { transform: translateX(-3px); } 85% { transform: translateX(1.5px); } }
 @media (prefers-reduced-motion: reduce) { .vx-code.vx-shake .vx-code-cells { animation: none; } }
+select.vx-select { display: block; box-sizing: border-box; min-width: 120px; margin: 0; padding: 5px 8px; font: inherit; color: inherit; border: 1px solid #c4c7cf; border-radius: 6px; background-color: var(--colors-background, #fff); }
+select.vx-select:focus-visible { outline: 2px solid #417ed9; outline-offset: 1px; }
 .vx-combo, .vx-search { display: inline-flex; flex-direction: column; min-width: 160px; }
 .vx-search { min-width: 200px; }
 .vx-listed-value { box-sizing: border-box; width: 100%; font: inherit; padding: 6px 10px; border: 1px solid #c4c7cf; border-radius: 6px; background: #fff; color: inherit; }
