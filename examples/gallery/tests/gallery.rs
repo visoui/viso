@@ -439,6 +439,68 @@ fn the_sharing_popover_opens_below_its_button_and_done_closes_it() {
     assert!(!shows(&drive(&script), card), "closed again");
 }
 
+/// What the page's readout of the last pick shows.
+fn last_picked(app: &DrivenApp<Gallery>) -> String {
+    fn walk(store: &NodeStore, id: NodeId) -> Option<String> {
+        let label = |id| store.semantics(id).and_then(|s| s.label.clone());
+        let kids: Vec<NodeId> = store.arena().children(id).collect();
+        if let [name, value] = kids[..]
+            && label(name).as_deref() == Some("last picked")
+        {
+            return label(value);
+        }
+        kids.into_iter().find_map(|kid| walk(store, kid))
+    }
+    walk(app.store(), app.root().expect("mounted")).unwrap_or_default()
+}
+
+/// The edit menu opens below its anchor and reports its picks, its check
+/// item turning over; the context menu opens at a secondary press; the
+/// menu bar's titles open their menus.
+#[test]
+fn the_menus_open_and_report_what_was_picked() {
+    let mut script = opened("menus", 1180, 1400);
+    assert!(!shows(&drive(&script), "Copy"), "closed at first");
+    then_click(&mut script, "Edit");
+    let app = drive(&script);
+    shoot(&app, "menu");
+    assert!(shows(&app, "Copy") && shows(&app, "Show ruler"), "opened");
+    let (_, anchor) = center_of(&app, "Edit");
+    let (_, cut) = center_of(&app, "Cut");
+    assert!(cut > anchor + 10.0, "below its anchor: {cut} vs {anchor}");
+    then_click(&mut script, "Copy");
+    let app = drive(&script);
+    assert!(last_picked(&app).ends_with("Copy"), "{}", last_picked(&app));
+    assert!(!shows(&app, "Show ruler"), "closed by the pick");
+    then_click(&mut script, "Edit");
+    then_click(&mut script, "Show ruler");
+    let app = drive(&script);
+    assert!(
+        last_picked(&app).ends_with("Show ruler: on"),
+        "{}",
+        last_picked(&app)
+    );
+
+    let at = center_of(&drive(&script), "Context menu area");
+    script.push(mouse(at, PointerButtons::NONE, PointerPhase::Moved));
+    script.push(mouse(at, PointerButtons::SECONDARY, PointerPhase::Down));
+    script.push(redraw());
+    script.push(mouse(at, PointerButtons::NONE, PointerPhase::Up));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "context-menu");
+    assert!(shows(&app, "Rename"), "opened at the press");
+    then_click(&mut script, "Rename");
+    assert!(last_picked(&drive(&script)).ends_with("Rename"));
+
+    then_click(&mut script, "File");
+    let app = drive(&script);
+    shoot(&app, "menu-bar");
+    assert!(shows(&app, "Open Recent"), "the File menu");
+    then_click(&mut script, "Save");
+    assert!(last_picked(&drive(&script)).ends_with("Save"));
+}
+
 /// A rest on a toolbar button shows what it does in a bubble.
 #[test]
 fn a_toolbar_button_says_what_it_does_after_a_rest() {

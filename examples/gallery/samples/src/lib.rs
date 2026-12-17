@@ -4,14 +4,12 @@
 mod kit;
 
 mod content;
-mod menus;
 mod panes;
 mod pickers;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
 use content::{GlyphsSample, HtmlSample, MarkdownSample, SkeletonSample};
-use menus::{ContextMenuSample, MenuBarSample, MenuButtonSample};
 use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
     SplitterSample,
@@ -26,9 +24,6 @@ kit::rust_widgets!(
     TimePickerSample,
     SelectSample,
     RangeSliderSample,
-    MenuButtonSample,
-    ContextMenuSample,
-    MenuBarSample,
     SplitterSample,
     DockSample,
     DataGridSample,
@@ -65,18 +60,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
     WidgetImpl {
         name: "RangeSliderSample",
         new: || Box::<RangeSliderSample>::default(),
-    },
-    WidgetImpl {
-        name: "MenuButtonSample",
-        new: || Box::<MenuButtonSample>::default(),
-    },
-    WidgetImpl {
-        name: "ContextMenuSample",
-        new: || Box::<ContextMenuSample>::default(),
-    },
-    WidgetImpl {
-        name: "MenuBarSample",
-        new: || Box::<MenuBarSample>::default(),
     },
     WidgetImpl {
         name: "SplitterSample",
@@ -144,11 +127,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
         NativeWidget::rust("RangeSliderSample")
             .properties(&[&pickers::RANGE_PROPS])
             .events(&[&pickers::RANGE_EVENTS]),
-        NativeWidget::rust("MenuButtonSample")
-            .properties(&[&menus::LABEL_PROPS])
-            .events(&[&menus::CHOSEN_EVENTS]),
-        NativeWidget::rust("ContextMenuSample").events(&[&menus::CHOSEN_EVENTS]),
-        NativeWidget::rust("MenuBarSample").events(&[&menus::CHOSEN_EVENTS]),
         NativeWidget::rust("SplitterSample")
             .properties(&[&panes::SPLITTER_PROPS])
             .events(&[&panes::SPLITTER_EVENTS]),
@@ -231,17 +209,6 @@ mod tests {
                     Value::Float(5.0),
                 ],
             ),
-            (
-                "menu button",
-                Box::<super::MenuButtonSample>::default(),
-                vec![Value::str("Actions")],
-            ),
-            (
-                "context menu",
-                Box::<super::ContextMenuSample>::default(),
-                vec![],
-            ),
-            ("menu bar", Box::<super::MenuBarSample>::default(), vec![]),
             (
                 "splitter",
                 Box::<super::SplitterSample>::default(),
