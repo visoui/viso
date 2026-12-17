@@ -302,11 +302,15 @@ pub enum ControlKind {
     /// above it; parts the framework builds inside it. Reports the action
     /// picked, by its index.
     SpeedDial = 75,
+    /// `Toolbar`: a row of tools that fold by priority into a more list as
+    /// room runs short; parts the framework builds inside it. Reports the
+    /// tool pressed, by its index.
+    Toolbar = 76,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 76] = [
+    pub const ALL: [ControlKind; 77] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -383,6 +387,7 @@ impl ControlKind {
         ControlKind::Icon,
         ControlKind::SplitButton,
         ControlKind::SpeedDial,
+        ControlKind::Toolbar,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -450,6 +455,7 @@ impl ControlKind {
             "Icon" => ControlKind::Icon,
             "SplitButton" => ControlKind::SplitButton,
             "SpeedDial" => ControlKind::SpeedDial,
+            "Toolbar" => ControlKind::Toolbar,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -519,6 +525,7 @@ impl ControlKind {
                 | ControlKind::Breadcrumb
                 | ControlKind::SplitButton
                 | ControlKind::SpeedDial
+                | ControlKind::Toolbar
                 | ControlKind::Banner
                 | ControlKind::EmptyState
                 | ControlKind::SearchField
@@ -575,6 +582,7 @@ impl ControlKind {
                 | ControlKind::Breadcrumb
                 | ControlKind::SplitButton
                 | ControlKind::SpeedDial
+                | ControlKind::Toolbar
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
@@ -618,6 +626,7 @@ impl ControlKind {
                     | ControlKind::Breadcrumb
                     | ControlKind::SplitButton
                     | ControlKind::SpeedDial
+                    | ControlKind::Toolbar
                     | ControlKind::Skeleton
                     | ControlKind::Placeholder
                     | ControlKind::Banner
@@ -681,7 +690,8 @@ impl ControlKind {
                     | ControlKind::SelectField
                     | ControlKind::WheelPicker
                     | ControlKind::Breadcrumb
-                    | ControlKind::SpeedDial,
+                    | ControlKind::SpeedDial
+                    | ControlKind::Toolbar,
                 EventRoute::SelectedChanged
             ) | (
                 ControlKind::Pages | ControlKind::Pagination,
@@ -1060,7 +1070,8 @@ impl ControlKind {
             (ControlKind::RangeSlider, "thumb_labels")
             | (ControlKind::Breadcrumb, "steps")
             | (ControlKind::Timeline, "events")
-            | (ControlKind::SpeedDial, "actions") => ControlInput::Options,
+            | (ControlKind::SpeedDial, "actions")
+            | (ControlKind::Toolbar, "tools") => ControlInput::Options,
             (ControlKind::Rating, "max")
             | (ControlKind::Pagination, "count")
             | (ControlKind::Breadcrumb, "max_shown") => ControlInput::Max,
@@ -1079,7 +1090,8 @@ impl ControlKind {
             (ControlKind::Placeholder, "label")
             | (ControlKind::Banner | ControlKind::EmptyState, "title") => ControlInput::Caption,
             (ControlKind::Banner | ControlKind::EmptyState, "message") => ControlInput::EmptyText,
-            (ControlKind::Banner | ControlKind::EmptyState, "action") => ControlInput::Placeholder,
+            (ControlKind::Banner | ControlKind::EmptyState, "action")
+            | (ControlKind::Toolbar, "more_label") => ControlInput::Placeholder,
             (ControlKind::Banner, "dismissible") => ControlInput::Removable,
             (ControlKind::Number, "precision") => ControlInput::Precision,
             (ControlKind::Asset | ControlKind::Video | ControlKind::Camera, "fit") => {
@@ -1122,7 +1134,7 @@ impl ControlKind {
             (ControlKind::Tooltip, "delay") => ControlInput::Debounce,
             (ControlKind::Menu, "placement") => ControlInput::Axis,
             (ControlKind::MenuItem | ControlKind::MenuTitle | ControlKind::SplitButton, "text")
-            | (ControlKind::SpeedDial, "label") => ControlInput::Caption,
+            | (ControlKind::SpeedDial | ControlKind::Toolbar, "label") => ControlInput::Caption,
             (ControlKind::MenuItem, "shortcut") => ControlInput::Chord,
             (ControlKind::MenuItem, "radio") => ControlInput::Wrap,
             _ => return None,
@@ -1208,6 +1220,7 @@ impl ControlKind {
             ControlKind::Icon => "Icon",
             ControlKind::SplitButton => "SplitButton",
             ControlKind::SpeedDial => "SpeedDial",
+            ControlKind::Toolbar => "Toolbar",
         }
     }
 
@@ -1712,7 +1725,7 @@ pub enum ControlInput {
     /// A text's `align`.
     TextAlign,
     /// A text field's `placeholder`: what it shows while empty; a banner's
-    /// or an empty state's `action` caption.
+    /// or an empty state's `action` caption; a toolbar's `more_label`.
     Placeholder,
     /// A text field's `secure`: whether it masks its text.
     Secure,
@@ -1728,7 +1741,7 @@ pub enum ControlInput {
     Precision,
     /// A check's `label`: the caption it shows and is named by; a menu
     /// item's or a split button's `text`; a banner's or an empty state's
-    /// `title`; a speed dial's `label`.
+    /// `title`; a speed dial's or a toolbar's `label`.
     Caption,
     /// A navigation stack's `page_transition`: how its pages trade places.
     PageTransition,
@@ -1758,7 +1771,7 @@ pub enum ControlInput {
     /// A combo box's `options` or a search field's `suggestions`: the
     /// labels its list shows; a range slider's `thumb_labels`; a
     /// breadcrumb's `steps`; a timeline's `events`; a speed dial's
-    /// `actions`.
+    /// `actions`; a toolbar's `tools`.
     Options,
     /// A combo box's `free_text`: whether it takes any text; a popup's
     /// `match_anchor`: whether its content is as wide as its anchor; a

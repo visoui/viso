@@ -39,6 +39,22 @@ fn dial_action(at: U32) -> String {
     if at == 0 { "Photo" } else if at == 1 { "Note" } else { "Reminder" }
 }
 
+fn format_tool(at: U32) -> String {
+    if at == 0 {
+        "Bold"
+    } else if at == 1 {
+        "Italic"
+    } else if at == 2 {
+        "Underline"
+    } else if at == 3 {
+        "Link"
+    } else if at == 4 {
+        "Quote"
+    } else {
+        "Code"
+    }
+}
+
 export component ButtonsPage {
     state last = "nothing yet"
     state presses = 0
@@ -187,6 +203,24 @@ export component ButtonsPage {
                         actions: ["Photo", "Note", "Reminder"]
                         on selected_changed(e) { pressed(dial_action(e.value)) }
                     }
+                }
+                Readout { label: "Last pressed"; value: last }
+            }
+            Sample {
+                title: "Toolbar"
+                caption: "A Toolbar lays its tools out in a row and, as its width runs short, folds the least important into the list its more button opens; the tool pressed, in the row or the list, is reported by its index."
+                Toolbar {
+                    width: 300dp
+                    label: "Format"
+                    tools: [
+                        ToolbarTool { label: "Bold", priority: 5 },
+                        ToolbarTool { label: "Italic", priority: 4 },
+                        ToolbarTool { label: "Underline", priority: 3 },
+                        ToolbarTool { label: "Link", priority: 2 },
+                        ToolbarTool { label: "Quote", priority: 1, enabled: false },
+                        ToolbarTool { label: "Code" },
+                    ]
+                    on selected_changed(e) { pressed(format_tool(e.value)) }
                 }
                 Readout { label: "Last pressed"; value: last }
             }

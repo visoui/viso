@@ -227,7 +227,7 @@ fn the_picker_names_its_range_and_picks_another_in_its_panel() {
         Some("Thursday, November 12, 2026 to Wednesday, November 18, 2026")
     );
     let open = click(middle(&app, Some(Role::ComboBox), "Trip"));
-    let app = run(&[open.clone()]);
+    let app = run(std::slice::from_ref(&open));
     let panel = find(&app, Some(Role::Dialog), "Trip");
     let day = |label: &str| {
         middle_of(

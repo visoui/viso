@@ -102,6 +102,7 @@ impl Drive for Control {
             | ControlKind::Icon
             | ControlKind::SplitButton
             | ControlKind::SpeedDial
+            | ControlKind::Toolbar
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

@@ -184,6 +184,13 @@ const TEXT_STYLE: &[WidgetProperty] = &[
 
 const TEXT: &[WidgetProperty] = &[prop("text", "String").localizable().primary()];
 
+/// A `Toolbar`'s `tools`, its `label` and what its more button is named.
+const TOOLBAR: &[WidgetProperty] = &[
+    prop("tools", "List<ToolbarTool>"),
+    prop("label", "String").localizable(),
+    prop("more_label", "String").localizable(),
+];
+
 /// A `SpeedDial`'s `label`, what its main button is named, and the
 /// `actions` it opens above it, top to bottom.
 const SPEED_DIAL: &[WidgetProperty] = &[
@@ -1081,6 +1088,9 @@ pub const STANDARD: &[NativeWidget] = &[
     .slots(CHILDREN)
     .interactive(),
     layout("SpeedDial", COLUMN, &[SPEED_DIAL, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
+        .interactive(),
+    layout("Toolbar", COLUMN, &[TOOLBAR, LAYOUT, TRANSFORM, FOCUS])
         .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
         .interactive(),
     layout(

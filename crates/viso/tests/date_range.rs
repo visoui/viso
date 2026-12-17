@@ -299,7 +299,7 @@ fn the_picker_names_its_range_and_closes_on_one_picked() {
     );
     let r = app.store().world(field);
     let open = click((r.x + r.w * 0.5, r.y + r.h * 0.5));
-    let app = run(&[open.clone()]);
+    let app = run(std::slice::from_ref(&open));
     let panel = find(&app, Some(Role::Dialog), "Trip");
     let in_panel = |app: &DrivenApp<RangeApp>, d: u32| {
         let names = viso::ui::calendar::DateNames::default();

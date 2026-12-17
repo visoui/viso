@@ -1,8 +1,10 @@
-//! A view's `SplitButton` and `SpeedDial`: the framework builds their
-//! parts inside them. A split button's main half reports `triggered`, and
-//! its chevron opens the menu its items gather into, an item picked
+//! A view's `SplitButton`, `SpeedDial` and `Toolbar`: the framework builds
+//! their parts inside them. A split button's main half reports `triggered`,
+//! and its chevron opens the menu its items gather into, an item picked
 //! running its own handler; a speed dial's main button opens its actions,
-//! and the one pressed is reported by its index.
+//! and the one pressed is reported by its index; a narrow toolbar folds its
+//! least important tools into its more list, and a tool pressed in either
+//! is reported by its index.
 #![cfg(feature = "headless")]
 
 use std::time::Duration;
@@ -23,6 +25,7 @@ viso::component! {
         state saved = 0
         state picked = 0
         state made = 9
+        state used = -1
         view {
             Column {
                 width: 900dp
@@ -34,6 +37,8 @@ viso::component! {
                     Text { width: 20dp; height: 20dp; visible: saved == 1 }
                     Text { width: 20dp; height: 20dp; visible: picked == 2 }
                     Text { width: 20dp; height: 20dp; visible: made == 1 }
+                    Text { width: 20dp; height: 20dp; visible: used == 0 }
+                    Text { width: 20dp; height: 20dp; visible: used == 5 }
                 }
                 SplitButton("Save") {
                     on triggered { saved += 1 }
@@ -44,6 +49,19 @@ viso::component! {
                 SpeedDial("Create") {
                     actions: ["Photo", "Note"]
                     on selected_changed(e) { made = e.value as I64 }
+                }
+                Toolbar {
+                    width: 220dp
+                    label: "Edit"
+                    tools: [
+                        ToolbarTool { label: "Undo", priority: 5 },
+                        ToolbarTool { label: "Redo", priority: 4 },
+                        ToolbarTool { label: "Cut", priority: 1 },
+                        ToolbarTool { label: "Copy", priority: 2 },
+                        ToolbarTool { label: "Paste", priority: 3, enabled: false },
+                        ToolbarTool { label: "Share" },
+                    ]
+                    on selected_changed(e) { used = e.value as I64 }
                 }
             }
         }
@@ -218,4 +236,35 @@ fn the_dial_opens_its_actions_and_reports_the_one_pressed() {
     let app = run(&[click(create), click(note)]);
     assert!(marked(&app, 2), "the action's index");
     assert!(!shows(&app, Role::Button, "Note"), "the pick shuts it");
+}
+
+#[test]
+fn a_narrow_toolbar_folds_its_least_important_tools_and_reports_the_one_pressed() {
+    let app = run(&[]);
+    assert!(shows(&app, Role::Group, "Edit"));
+    assert!(
+        shows(&app, Role::Button, "Undo"),
+        "the most important stays"
+    );
+    assert!(!shows(&app, Role::Button, "Share"), "the least folds");
+    assert!(shows(&app, Role::Button, "More"), "the more button shows");
+    let undo = middle(&app, Role::Button, "Undo");
+    let more = middle(&app, Role::Button, "More");
+    assert_eq!(expanded(&app, Role::Button, "More"), Some(false));
+    let app = run(&[click(undo)]);
+    assert!(marked(&app, 3), "Undo, at 0");
+    let app = run(&[click(more)]);
+    assert_eq!(expanded(&app, Role::Button, "More"), Some(true));
+    assert!(
+        shows(&app, Role::MenuItem, "Share"),
+        "the list shows what folded"
+    );
+    assert!(!shows(&app, Role::MenuItem, "Undo"), "and not what stayed");
+    let share = middle(&app, Role::MenuItem, "Share");
+    let app = run(&[click(more), click(share)]);
+    assert!(marked(&app, 4), "Share, at 5");
+    assert!(
+        !shows(&app, Role::MenuItem, "Share"),
+        "the pick closes the list"
+    );
 }

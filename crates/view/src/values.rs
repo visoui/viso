@@ -66,6 +66,7 @@ use viso_ui::slider::{Slider as SliderMark, SliderRange, SliderShape, SliderStyl
 use viso_ui::speed_dial::speed_dial;
 use viso_ui::tag_field::{TagFieldParts, TagFieldSpec, TagsChange};
 use viso_ui::text_shadow::TextShadow;
+use viso_ui::toolbar::{toolbar, toolbar_item};
 use viso_ui::tooltip::{TooltipParts, TooltipStyle};
 use viso_ui::video_controls::{VideoControls, VideoControlsStyle, VideoLabels};
 use viso_ui::wheel_picker::{WheelParts, wheel_picker};
@@ -2346,6 +2347,51 @@ pub(crate) fn speed_dial_parts(d: &mut Delivery<'_, '_>) {
     }
     let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
     let root = dial.build_parts(&mut build);
+    *d.parts = Some(Parts::Built(root));
+}
+
+/// A toolbar's tools, built again as its tools or names change, as wide as
+/// the node; the tool pressed, in the row or the more list, is reported by
+/// its index.
+pub(crate) fn toolbar_parts(d: &mut Delivery<'_, '_>) {
+    let [tools, label, more] = shown!(d.showing, Options, Caption, Placeholder);
+    let from = [
+        ControlInput::Options,
+        ControlInput::Caption,
+        ControlInput::Placeholder,
+    ];
+    if kept(d, &from) {
+        return;
+    }
+    clear(d);
+    let mut bar = toolbar().size(parts_size(d.cx.store, d.node));
+    if let Some(label) = label.as_str().filter(|l| !l.is_empty()) {
+        bar = bar.label(label);
+    }
+    if let Some(more) = more.as_str().filter(|l| !l.is_empty()) {
+        bar = bar.more_label(more);
+    }
+    if let Value::List(tools) = tools {
+        for (at, tool) in tools.iter().enumerate() {
+            let Value::Agg(tool) = tool else { continue };
+            let label = tool
+                .fields
+                .first()
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let priority = tool.fields.get(1).and_then(Value::as_int).unwrap_or(0);
+            let fire = firing(d, EventRoute::SelectedChanged);
+            let mut item = toolbar_item(label)
+                .priority(i32::try_from(priority).unwrap_or(0))
+                .on_press(move |ev| fire(ev, Value::Int(at as i64)));
+            if !truth(tool.fields.get(2).unwrap_or(&Value::Nil), true) {
+                item = item.disabled();
+            }
+            bar = bar.item(item);
+        }
+    }
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let root = bar.build_parts(&mut build);
     *d.parts = Some(Parts::Built(root));
 }
 

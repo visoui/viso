@@ -4085,6 +4085,80 @@ fn a_timeline_and_icons_export_as_a_list_on_a_rail_and_inline_svgs() {
     );
 }
 
+const TOOLS: &str = r#"
+export component Tools {
+    state used = -1
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            Toolbar {
+                width: 220dp
+                label: "Edit"
+                tools: [
+                    ToolbarTool { label: "Undo", priority: 5 },
+                    ToolbarTool { label: "Redo", priority: 4 },
+                    ToolbarTool { label: "Cut", priority: 1 },
+                    ToolbarTool { label: "Copy", priority: 2 },
+                    ToolbarTool { label: "Paste", priority: 3, enabled: false },
+                    ToolbarTool { label: "Share" },
+                ]
+                on selected_changed(e) { used = e.value as I64 }
+            }
+            Text("{used}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_toolbar_exports_as_a_row_of_tools_that_folds_into_its_more_list() {
+    let page = export(TOOLS, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-toolbar s1\"",
+        "role=\"toolbar\"",
+        "aria-label=\"Edit\"",
+        "class=\"vx-tool\" data-at=\"0\" data-priority=\"5\">Undo</button>",
+        "class=\"vx-tool\" data-at=\"4\" data-priority=\"3\" disabled>Paste</button>",
+        "class=\"vx-tool-more\" aria-haspopup=\"menu\" aria-expanded=\"false\" hidden aria-label=\"More\"",
+        "class=\"vx-tool-row\" data-at=\"5\" data-priority=\"0\" role=\"menuitem\" hidden>Share</button>",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("tooling("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const bar = document.querySelector(\".vx-toolbar\");\n\
+         const tool = (at) => bar.querySelector(`.vx-tool[data-at='${{at}}']`);\n\
+         const row = (at) => bar.querySelector(`.vx-tool-row[data-at='${{at}}']`);\n\
+         const more = bar.querySelector(\".vx-tool-more\");\n\
+         const panel = bar.querySelector(\".vx-tool-panel\");\n\
+         const said = () => document.querySelector(\".vx-text\").textContent;\n\
+         const shown = () => panel.matches(\":popover-open\");\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(tool(0).hidden, tool(5).hidden, more.hidden, row(5).hidden, row(0).hidden); tool(0).click(); }});\n\
+         at(200, () => {{ log.push(said(), shown()); more.click(); }});\n\
+         at(300, () => {{ log.push(shown(), more.getAttribute(\"aria-expanded\"), document.activeElement.classList.contains(\"vx-tool-row\")); row(5).click(); }});\n\
+         at(400, () => {{ log.push(said(), shown(), more.getAttribute(\"aria-expanded\"), document.activeElement === more); more.click(); }});\n\
+         at(500, () => {{ log.push(shown()); document.activeElement.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"Escape\", bubbles: true }})); }});\n\
+         at(600, () => {{ log.push(shown(), document.activeElement === more); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-tools", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"false/true/false/false/true/0/false/true/true/true/5/false/false/true/true/false/true\""
+        ),
+        "{dom}"
+    );
+}
+
 const DIAL: &str = r#"
 export component Dial {
     state saved = 0

@@ -1337,6 +1337,105 @@ const dialing = (el) => {
     main()?.focus({ preventScroll: true });
   });
 };
+// A toolbar: its tools fold, the least important first (the later of a tie
+// first), into the more list at its end as its width runs short, and come
+// back as it widens; the more button opens the list of what folded below
+// its end. A tool pressed, in the row or the list, is a `viso-step` of its
+// index; the list closes on a pick, a press outside it or Escape, the focus
+// back on the more button.
+const tooling = (el) => {
+  if (el.$tooling) return;
+  el.$tooling = true;
+  const tools = () => [...el.querySelectorAll(":scope > .vx-tool")];
+  const more = () => el.querySelector(":scope > .vx-tool-more");
+  const panel = () => el.querySelector(":scope > .vx-tool-panel");
+  const rows = () => [...(panel()?.children ?? [])];
+  const shown = () => panel()?.matches(":popover-open") ?? false;
+  // Each tool's natural width, once laid out.
+  const widths = [];
+  const close = (refocus) => {
+    if (!shown()) return;
+    panel().hidePopover();
+    attr(more(), "aria-expanded", "false");
+    if (refocus) more()?.focus({ preventScroll: true });
+  };
+  const open = (keyed) => {
+    const p = panel(), m = more();
+    if (!p || !m) return;
+    p.showPopover();
+    attr(m, "aria-expanded", "true");
+    const a = m.getBoundingClientRect(), r = p.getBoundingClientRect();
+    p.style.left = Math.max(8, a.right - r.width) + "px";
+    p.style.top = a.bottom + 4 + "px";
+    const first = rows().find((r) => !r.hidden && !r.disabled);
+    (keyed && first ? first : p).focus({ preventScroll: true });
+  };
+  const fit = () => {
+    const ts = tools(), m = more();
+    if (!m) return;
+    const style = getComputedStyle(el);
+    const gap = parseFloat(style.columnGap) || 0;
+    const room = el.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+    ts.forEach((t, i) => { if (!t.hidden && t.offsetWidth) widths[i] = t.offsetWidth; });
+    const w = ts.map((_, i) => widths[i] ?? 0);
+    const row = (folded) => {
+      let sum = 0, n = 0;
+      w.forEach((x, i) => { if (!folded[i]) { sum += x; n++; } });
+      return sum + gap * Math.max(n - 1, 0);
+    };
+    const folded = ts.map(() => false);
+    if (row(folded) > room + 0.01) {
+      const order = ts.map((_, i) => i).sort((a, b) => (Number(ts[a].dataset.priority) - Number(ts[b].dataset.priority)) || b - a);
+      const left = room - 32 - gap * 2;
+      for (const i of order) {
+        folded[i] = true;
+        if (row(folded) <= left + 0.01) break;
+      }
+    }
+    ts.forEach((t, i) => { t.hidden = folded[i]; });
+    rows().forEach((r, i) => { r.hidden = !folded[i]; });
+    m.hidden = !folded.includes(true);
+    if (m.hidden) close(false);
+  };
+  el.$render = (list) => {
+    const make = (cls, [label, priority, enabled], i) => {
+      const b = Object.assign(document.createElement("button"), { type: "button", className: cls, textContent: label, disabled: !enabled });
+      b.dataset.at = String(i);
+      b.dataset.priority = String(priority);
+      if (cls === "vx-tool-row") { b.setAttribute("role", "menuitem"); b.hidden = true; }
+      return b;
+    };
+    close(false);
+    tools().forEach((t) => t.remove());
+    const gap = el.querySelector(":scope > .vx-tool-gap");
+    list.forEach((t, i) => el.insertBefore(make("vx-tool", t, i), gap));
+    panel()?.replaceChildren(...list.map((t, i) => make("vx-tool-row", t, i)));
+    widths.length = 0;
+    fit();
+  };
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest?.("button");
+    if (!b || !el.contains(b) || b.disabled) return;
+    if (b.classList.contains("vx-tool-more")) {
+      if (shown()) close(true);
+      else open(e.detail === 0);
+    } else if (b.dataset.at !== undefined) {
+      if (b.classList.contains("vx-tool-row")) close(true);
+      el.dispatchEvent(new CustomEvent("viso-step", { detail: Number(b.dataset.at) }));
+    }
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !shown()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    close(true);
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (shown() && !panel().contains(e.target) && !more()?.contains(e.target)) close(false);
+  }, true);
+  new ResizeObserver(fit).observe(el);
+  fit();
+};
 // A placeholder announces its first child, the skeleton, as the progress
 // it stands for, named by its label.
 const placeholding = (el) => {
@@ -2159,6 +2258,21 @@ const P = {
     if (name === "steps") el.$steps = Array.isArray(v) ? v.map(String) : [];
     el.$steps ??= [...el.querySelectorAll(":scope > .vx-crumb, :scope > .vx-crumb-current")].map((n) => n.textContent);
     el.$render(el.$steps);
+  },
+  // A toolbar's tools, its name or its more button's.
+  tools(el, v, name) {
+    tooling(el);
+    const named = v === null || v === "" ? null : String(v);
+    if (name === "label") attr(el, "aria-label", named ?? "Toolbar");
+    else if (name === "more_label") {
+      const m = el.querySelector(":scope > .vx-tool-more");
+      if (m) attr(m, "aria-label", named ?? "More");
+    } else {
+      el.$render((Array.isArray(v) ? v : []).map((r) => {
+        const f = r?.f ?? [];
+        return [String(f[0] ?? ""), Number(f[1] ?? 0), f[2] === undefined || truth(f[2])];
+      }));
+    }
   },
   // A speed dial's label, its main button's name, or its actions.
   dial(el, v, name) {
@@ -3754,7 +3868,7 @@ const listen = (el, route, capture, control, fire) => {
       const at = el.selectedIndex - 1;
       if (at >= 0) fire(rec([BigInt(at)]));
     }, capture);
-  } else if (route === 11 && (control === CONTROL.Breadcrumb || control === CONTROL.SpeedDial)) {
+  } else if (route === 11 && (control === CONTROL.Breadcrumb || control === CONTROL.SpeedDial || control === CONTROL.Toolbar)) {
     crumbing(el);
     el.addEventListener("viso-step", (e) => fire(rec([BigInt(e.detail)])), capture);
   } else if (route === 11 && control === CONTROL.WheelPicker) {

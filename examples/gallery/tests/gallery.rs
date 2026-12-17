@@ -491,6 +491,36 @@ fn the_split_button_and_the_speed_dial_report_what_was_pressed() {
     );
 }
 
+/// The narrow toolbar keeps its most important tools in its row, folds the
+/// rest into the list its more button opens, and reports the tool pressed
+/// in either.
+#[test]
+fn the_toolbar_folds_its_least_important_tools_and_reports_the_one_pressed() {
+    let mut script = opened("buttons", 1180, 3000);
+    let app = drive(&script);
+    assert!(shows(&app, "Bold"), "the most important stays");
+    assert!(!shows(&app, "Code"), "the least folds");
+    then_click(&mut script, "Bold");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "Last pressed"), "Bold");
+    then_click(&mut script, "More");
+    let app = drive(&script);
+    shoot(&app, "toolbar");
+    let root = app.root().expect("mounted");
+    assert!(
+        find(app.store(), root, Some(Role::MenuItem), "Code").is_some(),
+        "the list shows what folded"
+    );
+    then_click(&mut script, "Code");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "Last pressed"), "Code");
+    let root = app.root().expect("mounted");
+    assert!(
+        find(app.store(), root, Some(Role::MenuItem), "Code").is_none(),
+        "the pick closes the list"
+    );
+}
+
 /// The edit menu opens below its anchor and reports its picks, its check
 /// item turning over; the context menu opens at a secondary press; the
 /// menu bar's titles open their menus.

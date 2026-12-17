@@ -126,6 +126,9 @@ pub(super) enum Wire {
     /// Makes the element a speed dial: its main button opens and shuts its
     /// actions, which report.
     SpeedDial,
+    /// Makes the element a toolbar: its tools fold by priority into its
+    /// more list as its width runs short, and report.
+    Toolbar,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -248,6 +251,8 @@ pub(super) enum Prop {
     Crumbs(&'static str),
     /// A speed dial's `label` or `actions`.
     Dial(&'static str),
+    /// A toolbar's `tools`, `label` or `more_label`.
+    Tools(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
     Skeleton(&'static str),
     /// A placeholder's `loading` or `label`.
@@ -2968,6 +2973,86 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a toolbar as a row of its tools, each a button carrying its
+    /// priority, and the more button at its end opening a popover list of
+    /// the same tools, which the script shows for the ones that fold.
+    fn toolbar(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-toolbar".to_owned());
+        el.attr("role", "toolbar");
+        wires.push(Wire::Toolbar);
+        let mut text = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::Tools(name), what, at)
+                .map(|f| f.text())
+                .filter(|t| !t.is_empty())
+        };
+        let label = text(self, control.caption, "label", "the label");
+        let more = text(
+            self,
+            control.placeholder,
+            "more_label",
+            "the more button's name",
+        );
+        if control.semantics.label.is_none() {
+            el.attr("aria-label", label.as_deref().unwrap_or("Toolbar"));
+        }
+        let tools: Vec<(String, i64, bool)> = match self.bind(
+            wires,
+            control.options,
+            Prop::Tools("tools"),
+            "the tools",
+            at,
+        ) {
+            Some(Fixed::Value(Value::List(items))) => items
+                .iter()
+                .filter_map(|item| {
+                    let Value::Agg(tool) = item else { return None };
+                    let label = tool.fields.first().map(text_of).unwrap_or_default();
+                    let priority = tool.fields.get(1).and_then(Value::as_int).unwrap_or(0);
+                    let enabled = tool.fields.get(2).and_then(Value::as_int) != Some(0);
+                    Some((label, priority, enabled))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let button = |class: &str,
+                      i: usize,
+                      (label, priority, enabled): &(String, i64, bool),
+                      out: &mut String| {
+            out.push_str(&format!(
+                "<button type=\"button\" class=\"{class}\" data-at=\"{i}\" data-priority=\"{priority}\""
+            ));
+            if class == "vx-tool-row" {
+                out.push_str(" role=\"menuitem\" hidden");
+            }
+            if !enabled {
+                out.push_str(" disabled");
+            }
+            out.push('>');
+            escape_text(label, out);
+            out.push_str("</button>");
+        };
+        let mut markup = String::new();
+        for (i, tool) in tools.iter().enumerate() {
+            button("vx-tool", i, tool, &mut markup);
+        }
+        markup.push_str("<span class=\"vx-tool-gap\"></span><button type=\"button\" class=\"vx-tool-more\" aria-haspopup=\"menu\" aria-expanded=\"false\" hidden aria-label=\"");
+        escape_attr(more.as_deref().unwrap_or("More"), &mut markup);
+        markup.push_str("\"><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\">");
+        markup.push_str(&icon_path(Glyph::More));
+        markup.push_str("</svg></button><div class=\"vx-tool-panel vx-popover\" popover=\"manual\" role=\"menu\" tabindex=\"-1\">");
+        for (i, tool) in tools.iter().enumerate() {
+            button("vx-tool-row", i, tool, &mut markup);
+        }
+        markup.push_str("</div>");
+        el.markup = Some(markup);
+    }
+
     /// Writes a skeleton as a block of a quiet colour, a circle, or lines
     /// of text the last one short, that a band of light sweeps or that
     /// fades and comes back; it is hidden from assistive technology. An
@@ -4313,6 +4398,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::Breadcrumb => self.breadcrumb(control, el, wires, at),
             ControlKind::SplitButton => self.split_button(control, el, wires, at),
             ControlKind::SpeedDial => self.speed_dial(control, el, wires, at),
+            ControlKind::Toolbar => self.toolbar(control, el, wires, at),
             ControlKind::Skeleton => self.skeleton(node, control, el, wires, at),
             ControlKind::Placeholder => self.placeholder(control, el, wires, at),
             ControlKind::Banner | ControlKind::EmptyState => {

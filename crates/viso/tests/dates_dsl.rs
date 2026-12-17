@@ -9,7 +9,7 @@ use std::time::Duration;
 use viso::__test_support::{DrivenApp, drive_scripted};
 use viso::platform::{
     KeyCode as Key, Modifiers as RawModifiers, PointerButtons as RawButtons,
-    PointerPhase as RawPhase, RawEvent, RawKey, RawPointer, RawText, WindowId,
+    PointerPhase as RawPhase, RawEvent, RawKey, RawPointer, WindowId,
 };
 use viso::prelude::*;
 use viso::ui::{NodeId, NodeStore, Role, WindowConfig};
@@ -106,17 +106,6 @@ fn click(at: (f32, f32)) -> Vec<RawEvent> {
     out.extend(mouse(at, RawButtons::NONE, RawPhase::Up));
     out.push(redraw());
     out
-}
-
-fn typed(text: &str) -> Vec<RawEvent> {
-    vec![
-        RawEvent::Text(RawText {
-            window: WIN,
-            text: text.to_owned(),
-        }),
-        redraw(),
-        redraw(),
-    ]
 }
 
 fn key(code: Key) -> Vec<RawEvent> {

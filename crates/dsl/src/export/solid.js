@@ -254,6 +254,9 @@ class Store {
   dialing(el) {
     dialing(el);
   }
+  tooling(el) {
+    tooling(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -372,6 +375,7 @@ export const show = {
   paged: P.paged,
   crumbs: P.crumbs,
   dial: P.dial,
+  tools: P.tools,
   skeleton: P.skeleton,
   loading: P.loading,
   notice: P.notice,

@@ -350,6 +350,13 @@ export record TimelineEntry {
     detail: String = ""
     state: TimelineState = TimelineState::pending
 }
+// A toolbar's tool: its label, how long it stays as room runs short
+// (higher stays longer), and whether it runs.
+export record ToolbarTool {
+    label: String
+    priority: I32 = 0
+    enabled: Bool = true
+}
 // How a `Skeleton` moves: a band of light sweeping across, or a fade.
 export enum ShimmerLook { wave; pulse }
 

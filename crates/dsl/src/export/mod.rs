@@ -622,6 +622,17 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-dial-caption { font-size: 13px; }
 .vx-dial-act { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; font-size: 18px; }
 .vx-dial-main { width: 56px; height: 56px; border-radius: 50%; font-size: 25px; }
+.vx-flex.vx-toolbar { flex-direction: row; align-items: center; gap: 4px; padding: 4px; box-sizing: border-box; overflow: hidden; }
+.vx-tool, .vx-tool-more, .vx-tool-row { flex: none; display: flex; align-items: center; height: 32px; font: inherit; font-size: 14px; color: var(--colors-on-surface, inherit); background: none; border: 0; margin: 0; padding: 0 10px; border-radius: 6px; white-space: nowrap; cursor: pointer; }
+.vx-tool[hidden], .vx-tool-more[hidden], .vx-tool-row[hidden] { display: none; }
+.vx-tool:disabled, .vx-tool-row:disabled { opacity: 0.4; cursor: default; }
+.vx-tool:hover:not(:disabled), .vx-tool-more:hover, .vx-tool-row:hover:not(:disabled), .vx-tool-row:focus-visible { background: color-mix(in srgb, currentColor 8%, transparent); }
+.vx-tool:active:not(:disabled), .vx-tool-more:active, .vx-tool-row:active:not(:disabled) { background: color-mix(in srgb, currentColor 16%, transparent); }
+.vx-tool-gap { flex: 1 1 0; min-width: 0; }
+.vx-tool-more { justify-content: center; width: 32px; padding: 0; }
+.vx-tool-more > svg { width: 16px; height: 16px; }
+.vx-tool-panel { flex-direction: column; padding: 4px; background: var(--colors-surface, #fff); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
+.vx-tool-panel:popover-open { display: flex; }
 .vx-flex.vx-timeline { list-style: none; margin: 0; padding: 0; align-items: stretch; --vx-rail: color-mix(in srgb, var(--colors-foreground, currentColor) 30%, transparent); }
 .vx-tl-entry { display: flex; gap: 12px; }
 .vx-tl-rail { display: flex; flex-direction: column; align-items: center; flex: none; }

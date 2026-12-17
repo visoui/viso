@@ -1570,6 +1570,19 @@ impl Timing :: pub const fn spring(spring: Spring) -> Self
 impl Timing :: pub fn is_instant(&self) -> bool
 impl TitleLook :: pub fn with_menu(self, menu: Rc<MenuState>) -> Title
 impl Tone :: pub fn accent(self) -> Rgba
+impl Toolbar :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> ToolbarHandle
+impl Toolbar :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> NodeId
+impl Toolbar :: pub fn handle(mut self, handle: ToolbarHandle) -> Self
+impl Toolbar :: pub fn item(mut self, item: ToolbarItem) -> Self
+impl Toolbar :: pub fn items(mut self, items: impl IntoIterator<Item = ToolbarItem>) -> Self
+impl Toolbar :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Toolbar :: pub fn more_label(mut self, label: impl Into<String>) -> Self
+impl Toolbar :: pub fn size(mut self, size: Sizing) -> Self
+impl Toolbar :: pub fn style(mut self, style: ToolbarStyle) -> Self
+impl ToolbarHandle :: pub fn folded(self, cx: &impl Controls) -> Vec<usize>
+impl ToolbarItem :: pub fn disabled(mut self) -> Self
+impl ToolbarItem :: pub fn on_press(mut self, f: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl ToolbarItem :: pub fn priority(mut self, priority: i32) -> Self
 impl TooltipParts :: pub fn bubble(&self) -> NodeId
 impl TooltipParts :: pub fn build( cx: &mut BuildCx<'_>, body: NodeId, text: &str, style: &TooltipStyle, ) -> TooltipParts
 impl TooltipParts :: pub fn key(&self, ev: &mut EventCx<'_>)
@@ -2673,6 +2686,7 @@ pub fn folded(len: usize, max: Option<usize>) -> Option<std::ops::Range<usize>>
 pub fn follow_reorders(store: &NodeStore, lists: &mut VirtualLists)
 pub fn format_bits(ecc: QrEcc, mask: u8) -> u32
 pub fn format_hex(color: Rgba, alpha: bool) -> String
+pub fn give_way(widths: &[f32], priorities: &[i32], room: f32, gap: f32, more: f32) -> Vec<bool>
 pub fn glyph(cx: &mut BuildCx<'_>, glyph: Glyph, ink: Rgba) -> Handle
 pub fn glyph_drawing(glyph: Glyph, ink: Rgba) -> Drawing
 pub fn glyph_slot(cx: &mut BuildCx<'_>, inner: impl FnOnce(&mut BuildCx<'_>)) -> Handle
@@ -2774,6 +2788,8 @@ pub fn threads() -> usize
 pub fn time_picker(label: impl Into<String>) -> TimePicker
 pub fn timeline() -> Timeline
 pub fn title(cx: &mut BuildCx<'_>, label: &str, enabled: bool, style: &MenuBarStyle) -> TitleLook
+pub fn toolbar() -> Toolbar
+pub fn toolbar_item(label: impl Into<String>) -> ToolbarItem
 pub fn unpark_focus(store: &mut NodeStore, parked: ParkedFocus)
 pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool
 pub fn version_bits(version: u8) -> u32
@@ -2905,6 +2921,7 @@ pub mod text_warp
 pub mod theme
 pub mod timeline
 pub mod timer
+pub mod toolbar
 pub mod tooltip
 pub mod transform
 pub mod typed_state
@@ -4190,6 +4207,20 @@ pub struct Title :: pub node: NodeId
 pub struct Title :: pub request: TextRequest
 pub struct TitleLook
 pub struct TitleLook :: pub node: Handle
+pub struct Toolbar
+pub struct ToolbarItem
+pub struct ToolbarStyle
+pub struct ToolbarStyle :: pub bar: BoxStyle
+pub struct ToolbarStyle :: pub disabled: f32
+pub struct ToolbarStyle :: pub font_size: f32
+pub struct ToolbarStyle :: pub gap: f32
+pub struct ToolbarStyle :: pub height: f32
+pub struct ToolbarStyle :: pub hover: BoxStyle
+pub struct ToolbarStyle :: pub more_width: f32
+pub struct ToolbarStyle :: pub padding: Inset
+pub struct ToolbarStyle :: pub panel: BoxStyle
+pub struct ToolbarStyle :: pub pressed: BoxStyle
+pub struct ToolbarStyle :: pub text: Rgba
 pub struct TooltipParts(Rc<TipState>)
 pub struct TooltipStyle
 pub struct TooltipStyle :: pub bubble: BoxStyle
