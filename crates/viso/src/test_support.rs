@@ -680,6 +680,12 @@ pub fn probe_frames(probe: Option<FrameProbe>) {
     FRAME_PROBE.with(|p| *p.borrow_mut() = probe);
 }
 
+/// Draws the dialogs of this thread's drives in `style`, every system's
+/// look on one host, or in the system's again with `None`.
+pub fn dialog_style(style: Option<viso_widgets::DialogStyle>) {
+    crate::dialog::STYLE.with(|s| s.set(style));
+}
+
 thread_local! {
     static LOSE_DEVICE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }

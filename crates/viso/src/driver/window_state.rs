@@ -1370,7 +1370,7 @@ impl WindowState {
             &mut self.bindings,
             &mut self.effects,
             root,
-            viso_widgets::DialogStyle::native(),
+            crate::dialog::style(),
             room,
         );
         self.dialogs.wants_frame()

@@ -49,6 +49,18 @@ use viso_ui::dialog::{Request, take_asked};
 use viso_ui::{BindingTable, BuildCx, DirtyClass, EffectStore, NodeId, NodeStore, StateStore};
 use viso_widgets::{DialogRoom, DialogStyle, ShownDialog};
 
+thread_local! {
+    /// The look the windows of this thread draw dialogs in, in place of the
+    /// system's: a test's.
+    pub(crate) static STYLE: std::cell::Cell<Option<DialogStyle>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The look this thread's windows draw dialogs in.
+pub(crate) fn style() -> DialogStyle {
+    STYLE.get().unwrap_or_else(DialogStyle::native)
+}
+
 /// The dialogs a window shows: the one showing and those waiting their
 /// turn.
 #[derive(Default)]
