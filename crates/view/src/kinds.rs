@@ -51,6 +51,9 @@ kinds! {
     RangeCalendar: Some(values::range_calendar_parts), None;
     DateRangePicker: Some(values::date_range_picker_parts), None;
     RangeSlider: Some(values::range_slider_parts), None;
+    Rating: Some(values::rating_parts), None;
+    Pagination: Some(values::pagination_parts), None;
+    Breadcrumb: Some(values::breadcrumb_parts), None;
     SearchField: Some(values::search_parts), None;
     CodeField: Some(values::code_parts), None;
     Tooltip: Some(values::tooltip_parts), None;

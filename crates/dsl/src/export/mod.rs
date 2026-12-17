@@ -561,6 +561,22 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-range-thumb::-moz-range-thumb { pointer-events: auto; width: 20px; height: 20px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.3); cursor: grab; }
 .vx-range-thumb:focus-visible::-webkit-slider-thumb { outline: 2px solid #417ed9; outline-offset: 1px; }
 .vx-range-thumb:focus-visible::-moz-range-thumb { outline: 2px solid #417ed9; outline-offset: 1px; }
+.vx-flex.vx-rating { flex-direction: row; gap: 4px; align-items: center; outline: none; border-radius: 4px; }
+.vx-rating:not([data-read-only]) { cursor: pointer; }
+.vx-rating:focus-visible { outline: 2px solid #417ed9; outline-offset: 2px; }
+.vx-star { width: 22px; height: 22px; flex: none; background: color-mix(in srgb, currentColor 30%, transparent); clip-path: polygon(50% 5%, 61.8% 40%, 98% 40%, 68.8% 61.5%, 79.4% 96%, 50% 75%, 20.6% 96%, 31.2% 61.5%, 2% 40%, 38.2% 40%); }
+.vx-star.vx-on { background: var(--vx-ink, #fabb21); }
+.vx-flex.vx-pagination, .vx-flex.vx-breadcrumb { flex-direction: row; align-items: center; gap: 2px; }
+.vx-pages { display: flex; align-items: center; gap: 2px; }
+.vx-page, .vx-page-step, .vx-crumb, .vx-crumb-more { font: inherit; font-size: 14px; color: inherit; background: none; border: 0; margin: 0; padding: 4px 8px; border-radius: 6px; cursor: pointer; }
+.vx-page:hover, .vx-page-step:hover:not(:disabled), .vx-crumb:hover, .vx-crumb-more:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.vx-page[aria-current] { color: var(--colors-primary); }
+.vx-page-step:disabled { opacity: 0.38; cursor: default; }
+.vx-page-gap { padding: 4px 8px; font-size: 14px; }
+.vx-crumb, .vx-crumb-more { color: var(--colors-primary); }
+.vx-crumb-sep { font-size: 14px; opacity: 0.45; padding: 0 2px; }
+.vx-crumb-current { font-size: 14px; font-weight: 600; padding: 4px 8px; }
+.vx-crumb[hidden], .vx-crumb-sep[hidden] { display: none; }
 .vx-image { display: block; object-fit: contain; }
 .vx-video { display: block; object-fit: contain; }
 .vx-layer { position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; color: inherit; z-index: 1; }

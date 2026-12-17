@@ -239,6 +239,15 @@ class Store {
   ranging(el) {
     ranging(el);
   }
+  rating(el) {
+    rating(el);
+  }
+  paging(el) {
+    paging(el);
+  }
+  crumbing(el) {
+    crumbing(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -353,6 +362,9 @@ export const show = {
   dated: P.dated,
   wheel: P.wheel,
   ranged: P.ranged,
+  rated: P.rated,
+  paged: P.paged,
+  crumbs: P.crumbs,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),

@@ -660,6 +660,89 @@ fn the_range_slider_s_thumbs_keep_their_gap() {
     assert!(shows(&app, "$70 to $80"), "ten short of the upper");
 }
 
+/// A press on the fifth star scores five, and the page reads it.
+#[test]
+fn the_rating_takes_a_score_from_a_star() {
+    let mut script = opened("sliders", 1180, 1900);
+    let app = drive(&script);
+    assert!(shows(&app, "3 of 5"), "the score it starts on");
+    let store = app.store();
+    let row = find(
+        store,
+        app.root().unwrap(),
+        Some(Role::Slider),
+        "Your rating",
+    )
+    .expect("the rating");
+    let five = store.arena().children(row).nth(4).expect("the fifth star");
+    let r = store.world(five);
+    script.extend(click((r.x + r.w * 0.5, r.y + r.h * 0.5)));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "rating");
+    assert!(shows(&app, "5 of 5"));
+}
+
+/// A press on a page number goes there, and the page reads it.
+#[test]
+fn the_pagination_goes_to_the_page_pressed() {
+    let mut script = opened("pager", 1180, 1400);
+    let at = {
+        let app = drive(&script);
+        assert!(shows(&app, "results 1 to 10"));
+        let store = app.store();
+        let five = find(store, app.root().unwrap(), Some(Role::Button), "Page 5").expect("page 5");
+        let r = store.world(five);
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    };
+    script.extend(click(at));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "pagination");
+    assert!(shows(&app, "results 41 to 50"));
+}
+
+/// The breadcrumb folds its middle, and a press on an earlier step cuts
+/// the path back to it.
+#[test]
+fn the_breadcrumb_goes_back_up_the_path() {
+    let mut script = opened("tabs", 1180, 1600);
+    let at = {
+        let app = drive(&script);
+        let store = app.store();
+        let nav = find(
+            store,
+            app.root().unwrap(),
+            Some(Role::Navigation),
+            "Breadcrumb",
+        )
+        .expect("the breadcrumb");
+        assert!(
+            find(store, nav, Some(Role::Link), "Documents").is_none(),
+            "folded"
+        );
+        let home = find(store, nav, Some(Role::Link), "Home").expect("the first step");
+        let r = store.world(home);
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    };
+    script.extend(click(at));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "breadcrumb");
+    let store = app.store();
+    let nav = find(
+        store,
+        app.root().unwrap(),
+        Some(Role::Navigation),
+        "Breadcrumb",
+    )
+    .unwrap();
+    assert!(
+        find(store, nav, Some(Role::Label), "Home").is_some(),
+        "home is the current place"
+    );
+}
+
 /// A rest on a toolbar button shows what it does in a bubble.
 #[test]
 fn a_toolbar_button_says_what_it_does_after_a_rest() {

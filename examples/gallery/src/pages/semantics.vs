@@ -6,7 +6,7 @@ import kit::{Page, Sample, Readout, Note, Filled, Outlined}
 
 // A star rating built from shapes: one adjustable slider to a screen
 // reader, its value read out.
-component Rating {
+component StarRow {
     input value: I64
     event changed(value: I64)
 
@@ -53,7 +53,7 @@ export component SemanticsPage {
                     gap: 14dp
                     row_gap: 14dp
                     align: center
-                    Rating { value: stars; on changed(e) { stars = e.value } }
+                    StarRow { value: stars; on changed(e) { stars = e.value } }
                     Readout { label: "value"; value: "{stars} of 5 stars" }
                 }
             }

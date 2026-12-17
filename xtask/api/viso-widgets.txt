@@ -31,9 +31,6 @@ impl Badge :: pub fn tint(mut self, fill: Rgba) -> Self
 impl Banner :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
 impl Banner :: pub fn dismissible(mut self, on_dismiss: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
 impl Banner :: pub fn message(mut self, message: impl Into<String>) -> Self
-impl Breadcrumb :: pub fn max_shown(mut self, max: usize) -> Self
-impl Breadcrumb :: pub fn on_select(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
-impl Breadcrumb :: pub fn style(mut self, style: BreadcrumbStyle) -> Self
 impl BuildOut :: pub fn empty(cx: &mut BuildCx<'_>) -> Self
 impl Button :: pub fn background(mut self, background: BoxStyle) -> Self
 impl Button :: pub fn hover(mut self, hover: BoxStyle) -> Self
@@ -445,11 +442,6 @@ impl NumberField :: pub fn value(mut self, value: f64) -> Self
 impl Pager :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Pager :: pub fn on_page( mut self, handler: impl FnMut(&mut EventCx<'_>, Handle, usize) + 'static, ) -> Self
 impl Pager :: pub fn pages( mut self, count: usize, page: impl FnMut(usize, &mut BuildCx<'_>) + 'static, ) -> Self
-impl Pagination :: pub fn bind(mut self, cell: StateId) -> Self
-impl Pagination :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, u32) + 'static) -> Self
-impl Pagination :: pub fn page(mut self, page: u32) -> Self
-impl Pagination :: pub fn siblings(mut self, siblings: u32) -> Self
-impl Pagination :: pub fn style(mut self, style: PaginationStyle) -> Self
 impl Placeholder :: pub fn content(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl Placeholder :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Placeholder :: pub fn skeleton(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
@@ -511,13 +503,6 @@ impl RadioGroup :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, 
 impl RadioGroup :: pub fn selected(mut self, index: usize) -> Self
 impl RadioGroup :: pub fn size(mut self, size: Sizing) -> Self
 impl RadioGroup :: pub fn style(mut self, style: RadioStyle) -> Self
-impl Rating :: pub fn bind(mut self, cell: StateId) -> Self
-impl Rating :: pub fn clearable(mut self, clearable: bool) -> Self
-impl Rating :: pub fn label(mut self, label: impl Into<String>) -> Self
-impl Rating :: pub fn max(mut self, max: u32) -> Self
-impl Rating :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, u32) + 'static) -> Self
-impl Rating :: pub fn read_only(mut self, read_only: bool) -> Self
-impl Rating :: pub fn style(mut self, style: RatingStyle) -> Self
 impl ReorderHandle :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl ReorderHandle :: pub fn style(mut self, style: ReorderHandleStyle) -> Self
 impl Scroll :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
@@ -891,7 +876,6 @@ pub fn avatar(name: impl Into<String>) -> Avatar
 pub fn badge(count: i64) -> Badge
 pub fn banner(tone: Tone, title: impl Into<String>) -> Banner
 pub fn blur_view(style: ViewStyle) -> View
-pub fn breadcrumb<S: Into<String>>(steps: impl IntoIterator<Item = S>) -> Breadcrumb
 pub fn button(label: impl Into<String>) -> Button
 pub fn camera_view(camera: impl Into<Camera>) -> CameraView
 pub fn caption_bar(title: impl Into<String>) -> CaptionBar
@@ -939,7 +923,6 @@ pub fn navigation_stack() -> NavigationStack
 pub fn needle_meter(value: f32) -> NeedleMeter
 pub fn number_field(label: impl Into<String>) -> NumberField
 pub fn pager(style: PagerStyle) -> Pager
-pub fn pagination(total: u32) -> Pagination
 pub fn placeholder(loading: StateId) -> Placeholder
 pub fn platform_reserved() -> Vec<(Shortcut, &'static str)>
 pub fn popover() -> Popup
@@ -951,7 +934,6 @@ pub fn qr_code(text: impl Into<String>) -> QrCodeView
 pub fn radial_item(label: impl Into<String>) -> RadialItem
 pub fn radial_menu() -> RadialMenu
 pub fn radio_group<I, S>(options: I) -> RadioGroup
-pub fn rating(value: u32) -> Rating
 pub fn reorder_handle() -> ReorderHandle
 pub fn rich_text<S: AsRef<str>>(pieces: impl IntoIterator<Item = (S, SpanStyle)>) -> Label
 pub fn scroll(style: ScrollViewStyle) -> Scroll
@@ -1048,13 +1030,6 @@ pub struct AdaptiveSplitStyle :: pub transition: PageTransition
 pub struct Avatar
 pub struct Badge
 pub struct Banner
-pub struct Breadcrumb
-pub struct BreadcrumbStyle
-pub struct BreadcrumbStyle :: pub current: Rgba
-pub struct BreadcrumbStyle :: pub font_size: f32
-pub struct BreadcrumbStyle :: pub link: Rgba
-pub struct BreadcrumbStyle :: pub separator: String
-pub struct BreadcrumbStyle :: pub separator_ink: Rgba
 pub struct Button
 pub struct ButtonStyle
 pub struct ButtonStyle :: pub background: BoxStyle
@@ -1283,11 +1258,6 @@ pub struct PagerStyle :: pub axis: Axis
 pub struct PagerStyle :: pub background: BoxStyle
 pub struct PagerStyle :: pub dots: Option<PageDotsStyle>
 pub struct PagerStyle :: pub size: Sizing
-pub struct Pagination
-pub struct PaginationStyle
-pub struct PaginationStyle :: pub current: Rgba
-pub struct PaginationStyle :: pub font_size: f32
-pub struct PaginationStyle :: pub ink: Rgba
 pub struct PanelKey(pub u32)
 pub struct Placeholder
 pub struct Popup
@@ -1324,12 +1294,6 @@ pub struct RadioGroup
 pub struct RadioStyle
 pub struct RadioStyle :: pub color: Rgba
 pub struct RadioStyle :: pub size: Sizing
-pub struct Rating
-pub struct RatingStyle
-pub struct RatingStyle :: pub gap: f32
-pub struct RatingStyle :: pub off: Rgba
-pub struct RatingStyle :: pub on: Rgba
-pub struct RatingStyle :: pub star: f32
 pub struct ReorderHandle
 pub struct ReorderHandleStyle
 pub struct ReorderHandleStyle :: pub bar: (f32, f32)
@@ -1580,12 +1544,15 @@ pub use tree::
 pub use tree_select::
 pub use video::
 pub use viso_ui::
+pub use viso_ui::breadcrumb::
 pub use viso_ui::calendar::
 pub use viso_ui::code_field::CodeFieldStyle
 pub use viso_ui::color_picker::
 pub use viso_ui::combo_box::ComboBoxStyle
 pub use viso_ui::menu::
+pub use viso_ui::pagination::
 pub use viso_ui::range_slider::
+pub use viso_ui::rating::
 pub use viso_ui::search_field::SearchFieldStyle
 pub use viso_ui::select::
 pub use viso_ui::slider::SliderStyle

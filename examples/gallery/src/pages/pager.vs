@@ -1,5 +1,5 @@
 // A pager and a carousel: full pages that snap one at a time with dots, and
-// cards that snap to the center.
+// cards that snap to the center; and page numbers.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note, tint}
@@ -21,6 +21,7 @@ fn slides() -> List<Slide> {
 export component PagerPage {
     state page_at: I64 = 0
     state card_at: I64 = 0
+    state result_page: U32 = 1
 
     view {
         Page {
@@ -82,6 +83,12 @@ export component PagerPage {
                     }
                 }
                 Readout { label: "centered"; value: "album {card_at + 1}" }
+            }
+            Sample {
+                title: "Pagination"
+                caption: "Pagination binds the current page of count: the first and last pages, the current one with its siblings either side, and an ellipsis for each run left out, so the row keeps one width. Left and Right step a page, Home and End go to the ends."
+                Pagination { count: 24; bind current <=> result_page }
+                Readout { label: "showing"; value: "results {(result_page - 1) * 10 + 1} to {result_page * 10}" }
             }
         }
     }

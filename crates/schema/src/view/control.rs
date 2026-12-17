@@ -264,11 +264,22 @@ pub enum ControlKind {
     /// `RangeSlider`: a stretch of `min..=max` picked between two thumbs on
     /// one track; parts the framework builds inside it. Reports each change.
     RangeSlider = 64,
+    /// `Rating`: a row of stars choosing the `value` score out of `max`;
+    /// parts the framework builds inside it. Reports each score.
+    Rating = 65,
+    /// `Pagination`: previous and next buttons round the page numbers, the
+    /// `current` page of `count`; parts the framework builds inside it.
+    /// Reports each page gone to.
+    Pagination = 66,
+    /// `Breadcrumb`: the path of `steps` to where the user is, each before
+    /// the last a link back to it; parts the framework builds inside it.
+    /// Reports each earlier step chosen.
+    Breadcrumb = 67,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 65] = [
+    pub const ALL: [ControlKind; 68] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -334,6 +345,9 @@ impl ControlKind {
         ControlKind::RangeCalendar,
         ControlKind::DateRangePicker,
         ControlKind::RangeSlider,
+        ControlKind::Rating,
+        ControlKind::Pagination,
+        ControlKind::Breadcrumb,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -390,6 +404,9 @@ impl ControlKind {
             "RangeCalendar" => ControlKind::RangeCalendar,
             "DateRangePicker" => ControlKind::DateRangePicker,
             "RangeSlider" => ControlKind::RangeSlider,
+            "Rating" => ControlKind::Rating,
+            "Pagination" => ControlKind::Pagination,
+            "Breadcrumb" => ControlKind::Breadcrumb,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -454,6 +471,9 @@ impl ControlKind {
                 | ControlKind::RangeCalendar
                 | ControlKind::DateRangePicker
                 | ControlKind::RangeSlider
+                | ControlKind::Rating
+                | ControlKind::Pagination
+                | ControlKind::Breadcrumb
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -503,6 +523,9 @@ impl ControlKind {
                 | ControlKind::RangeCalendar
                 | ControlKind::DateRangePicker
                 | ControlKind::RangeSlider
+                | ControlKind::Rating
+                | ControlKind::Pagination
+                | ControlKind::Breadcrumb
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -537,6 +560,9 @@ impl ControlKind {
                     | ControlKind::RangeCalendar
                     | ControlKind::DateRangePicker
                     | ControlKind::RangeSlider
+                    | ControlKind::Rating
+                    | ControlKind::Pagination
+                    | ControlKind::Breadcrumb
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -582,6 +608,7 @@ impl ControlKind {
                     | ControlKind::RangeCalendar
                     | ControlKind::DateRangePicker
                     | ControlKind::RangeSlider
+                    | ControlKind::Rating
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -591,10 +618,13 @@ impl ControlKind {
                 ControlKind::Select
                     | ControlKind::Segmented
                     | ControlKind::SelectField
-                    | ControlKind::WheelPicker,
+                    | ControlKind::WheelPicker
+                    | ControlKind::Breadcrumb,
                 EventRoute::SelectedChanged
-            ) | (ControlKind::Pages, EventRoute::CurrentChanged)
-                | (ControlKind::Sheet, EventRoute::DetentChanged)
+            ) | (
+                ControlKind::Pages | ControlKind::Pagination,
+                EventRoute::CurrentChanged
+            ) | (ControlKind::Sheet, EventRoute::DetentChanged)
                 | (ControlKind::Button | ControlKind::Chip, EventRoute::Click)
                 | (ControlKind::Chip, EventRoute::Removed)
                 | (ControlKind::Router, EventRoute::BackRequested)
@@ -768,7 +798,7 @@ impl ControlKind {
                 ControlKind::Select | ControlKind::Segmented | ControlKind::SelectField,
                 "selected",
             )
-            | (ControlKind::Pages, "current")
+            | (ControlKind::Pages | ControlKind::Pagination, "current")
             | (ControlKind::MultiSelect, "chosen")
             | (ControlKind::TagField, "tags")
             | (
@@ -777,7 +807,8 @@ impl ControlKind {
                 | ControlKind::TimePicker
                 | ControlKind::RangeCalendar
                 | ControlKind::DateRangePicker
-                | ControlKind::RangeSlider,
+                | ControlKind::RangeSlider
+                | ControlKind::Rating,
                 "value",
             )
             | (ControlKind::WheelPicker, "selected")
@@ -863,7 +894,8 @@ impl ControlKind {
                 | ControlKind::Segmented
                 | ControlKind::Slider
                 | ControlKind::Knob
-                | ControlKind::RangeSlider,
+                | ControlKind::RangeSlider
+                | ControlKind::Rating,
                 "tint",
             ) => ControlInput::Tint,
             (ControlKind::Badge, "count") | (ControlKind::Avatar, "image") => ControlInput::Value,
@@ -892,6 +924,7 @@ impl ControlKind {
                 | ControlKind::RangeCalendar
                 | ControlKind::DateRangePicker
                 | ControlKind::RangeSlider
+                | ControlKind::Rating
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Meter
@@ -957,7 +990,16 @@ impl ControlKind {
             (ControlKind::Slider | ControlKind::RangeSlider, "marks") => ControlInput::Marks,
             (ControlKind::Slider | ControlKind::RangeSlider, "axis") => ControlInput::Axis,
             (ControlKind::RangeSlider, "min_gap") => ControlInput::FillOrigin,
-            (ControlKind::RangeSlider, "thumb_labels") => ControlInput::Options,
+            (ControlKind::RangeSlider, "thumb_labels") | (ControlKind::Breadcrumb, "steps") => {
+                ControlInput::Options
+            }
+            (ControlKind::Rating, "max")
+            | (ControlKind::Pagination, "count")
+            | (ControlKind::Breadcrumb, "max_shown") => ControlInput::Max,
+            (ControlKind::Rating, "clearable") => ControlInput::Wrap,
+            (ControlKind::Rating, "read_only") => ControlInput::FreeText,
+            (ControlKind::Pagination, "siblings") => ControlInput::Step,
+            (ControlKind::Breadcrumb, "separator") => ControlInput::Chord,
             (ControlKind::Number, "precision") => ControlInput::Precision,
             (ControlKind::Asset | ControlKind::Video | ControlKind::Camera, "fit") => {
                 ControlInput::Fit
@@ -1073,6 +1115,9 @@ impl ControlKind {
             ControlKind::RangeCalendar => "RangeCalendar",
             ControlKind::DateRangePicker => "DateRangePicker",
             ControlKind::RangeSlider => "RangeSlider",
+            ControlKind::Rating => "Rating",
+            ControlKind::Pagination => "Pagination",
+            ControlKind::Breadcrumb => "Breadcrumb",
         }
     }
 
@@ -1090,7 +1135,7 @@ pub fn widget_role(widget: &str) -> Option<Role> {
         "Button" | "ReorderHandle" => Role::Button,
         "Toggle" | "CheckBox" | "Chip" => Role::CheckBox,
         "Slider" | "Knob" => Role::Slider,
-        "ColorPicker" | "RangeSlider" => Role::Group,
+        "ColorPicker" => Role::Group,
         "TextInput" => Role::TextField,
         "NumberField" | "Stepper" => Role::SpinButton,
         "Tabs" => Role::TabList,
@@ -1603,9 +1648,10 @@ pub enum ControlInput {
     Removable,
     /// A stepper's `wrap`: whether a step past a bound comes round to the
     /// other; a focus scope's `restore_focus`; a popup's `dismissible`; a
-    /// menu item's `radio`.
+    /// menu item's `radio`; a rating's `clearable`.
     Wrap,
-    /// A slider's `origin`: the value its fill runs from.
+    /// A slider's `origin`: the value its fill runs from; a range slider's
+    /// `min_gap`.
     FillOrigin,
     /// A slider's `marks`: whether it marks each step.
     Marks,
@@ -1617,10 +1663,12 @@ pub enum ControlInput {
     /// A colour picker's `wheel`: whether its hue goes round a ring.
     Wheel,
     /// A combo box's `options` or a search field's `suggestions`: the
-    /// labels its list shows.
+    /// labels its list shows; a range slider's `thumb_labels`; a
+    /// breadcrumb's `steps`.
     Options,
     /// A combo box's `free_text`: whether it takes any text; a popup's
-    /// `match_anchor`: whether its content is as wide as its anchor.
+    /// `match_anchor`: whether its content is as wide as its anchor; a
+    /// rating's `read_only`.
     FreeText,
     /// A combo box's `empty_text`: what its list says when nothing matches.
     EmptyText,
@@ -1650,7 +1698,7 @@ pub enum ControlInput {
     /// A text field's `invalid`: whether the value it holds is refused.
     Invalid,
     /// A key shortcut's `chord`: the key press it hears; a menu item's
-    /// `shortcut`, which it shows.
+    /// `shortcut`, which it shows; a breadcrumb's `separator`.
     Chord,
     /// The node's `backdrop`: how its box treats what lies behind it.
     Backdrop,

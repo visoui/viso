@@ -270,6 +270,36 @@ const RANGE_SLIDER: &[WidgetProperty] = &[
     look("tint", "Option<Color>"),
 ];
 
+/// A `Rating`'s score `value` out of `max` stars, whether a press on the
+/// score clears it (`clearable`), whether it only shows the score
+/// (`read_only`), the `label` that names it and the `tint` its filled stars
+/// take.
+const RATING: &[WidgetProperty] = &[
+    two_way("value", "U32"),
+    prop("max", "U32"),
+    prop("clearable", "Bool"),
+    prop("read_only", "Bool"),
+    prop("label", "String").localizable(),
+    look("tint", "Option<Color>"),
+];
+
+/// A `Pagination`'s `current` page of `count`, counted from one, and how
+/// many pages show either side of it (`siblings`).
+const PAGINATION: &[WidgetProperty] = &[
+    two_way("current", "U32"),
+    prop("count", "U32"),
+    prop("siblings", "U32"),
+];
+
+/// A `Breadcrumb`'s `steps`, the last the current place, how many show
+/// before the middle folds (`max_shown`, none when `0`) and what lies
+/// between them (`separator`).
+const BREADCRUMB: &[WidgetProperty] = &[
+    prop("steps", "List<String>"),
+    prop("max_shown", "U32"),
+    prop("separator", "String"),
+];
+
 /// A `Knob`'s `value` within `min..=max`, on a grid of `step` when it has
 /// one; the value its ring fills `origin` from and the `tint` it fills with.
 const KNOB: &[WidgetProperty] = &[
@@ -742,6 +772,7 @@ const CHIP_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::signal("removed"),
 ];
 const SLIDER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "SliderChanged")];
+const SELECTION_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "SelectionChanged")];
 const VALUE_RANGE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ValueRangeChanged")];
 const COLOR_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ColorChanged")];
 const ROUTER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("back_requested", "BackRequest")];
@@ -1026,6 +1057,23 @@ pub const STANDARD: &[NativeWidget] = &[
         &[RANGE_SLIDER, LAYOUT, TRANSFORM, FOCUS],
     )
     .events(&[VALUE_RANGE_EVENTS, STANDARD_EVENTS])
+    .interactive(),
+    layout("Rating", COLUMN, &[RATING, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[SELECTION_EVENTS, STANDARD_EVENTS])
+        .interactive(),
+    layout(
+        "Pagination",
+        COLUMN,
+        &[PAGINATION, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[CURRENT_EVENTS, STANDARD_EVENTS])
+    .interactive(),
+    layout(
+        "Breadcrumb",
+        COLUMN,
+        &[BREADCRUMB, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
     .interactive(),
     layout("ComboBox", COLUMN, &[COMBO_BOX, LAYOUT, TRANSFORM, FOCUS])
         .events(&[TEXT_EVENTS, STANDARD_EVENTS])

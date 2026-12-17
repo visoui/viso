@@ -91,6 +91,9 @@ impl Drive for Control {
             | ControlKind::RangeCalendar
             | ControlKind::DateRangePicker
             | ControlKind::RangeSlider
+            | ControlKind::Rating
+            | ControlKind::Pagination
+            | ControlKind::Breadcrumb
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

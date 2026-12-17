@@ -1,5 +1,5 @@
-// Sliders, a knob, steppers and a range slider: values dragged, stepped and
-// typed in with the keys.
+// Sliders, a knob, steppers, a range slider and a star rating: values
+// dragged, stepped and typed in with the keys.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Labelled, one_place, percent}
@@ -14,6 +14,7 @@ export component SlidersPage {
     state guests: F64 = 2.0
     state hour: F64 = 9.0
     state price = ValueRange { low: 20.0, high: 80.0 }
+    state stars: U32 = 3
 
     view {
         Page {
@@ -153,6 +154,17 @@ export component SlidersPage {
                     bind value <=> price
                 }
                 Readout { label: "price"; value: "${price.low as I64} to ${price.high as I64}" }
+            }
+            Sample {
+                title: "Rating"
+                caption: "Rating binds a score out of max stars: a press on a star scores it, and with clearable a press on the score clears it. It is one slider to a screen reader; the arrow keys step it, Home and End go to none and to all. read_only only shows a score."
+                Row {
+                    gap: 16dp
+                    align: center
+                    Rating { label: "Your rating"; clearable: true; bind value <=> stars }
+                    Readout { label: "stars"; value: "{stars} of 5" }
+                    Rating { label: "Average"; value: 4; read_only: true; tint: theme.colors.primary }
+                }
             }
         }
     }

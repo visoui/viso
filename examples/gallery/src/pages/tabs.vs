@@ -1,5 +1,5 @@
-// Tabs over their pages, sections that expand, and a navigation stack of
-// pages that slide over each other.
+// Tabs over their pages, sections that expand, a breadcrumb, and a
+// navigation stack of pages that slide over each other.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note, Block, Outlined, Filled}
@@ -19,11 +19,23 @@ component TabCaption {
     }
 }
 
+// The folders from the top down to folder `at`.
+fn path_to(at: U32) -> List<String> {
+    let mut out: List<String> = []
+    let mut i: U32 = 0
+    for step in ["Home", "Documents", "Projects", "Viso", "Gallery"] {
+        if i <= at { out.push(step) }
+        i += 1
+    }
+    out
+}
+
 export component TabsPage {
     state tab: U32 = 0
     state shipping = true
     state returns = false
     state step: U32 = 0
+    state folder: U32 = 4
 
     view {
         Page {
@@ -67,6 +79,16 @@ export component TabsPage {
                     Text("Returns") { font_weight: semibold }
                     Text("Return anything within thirty days for a full refund.") { width: fill; soft_wrap: true; color: theme.colors.muted }
                 }
+            }
+            Sample {
+                title: "Breadcrumb"
+                caption: "A Breadcrumb shows the path of steps, the last the current place; a press on an earlier one reports it by its index. Past max_shown steps the middle folds behind an ellipsis that unfolds it."
+                Breadcrumb {
+                    steps: path_to(folder)
+                    max_shown: 4
+                    on selected_changed(e) { folder = e.value }
+                }
+                Button("Open the gallery's folder") { styles: [Outlined]; on click { folder = 4 } }
             }
             Sample {
                 title: "Navigation stack"

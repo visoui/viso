@@ -745,6 +745,15 @@ impl Jsx<'_> {
                         Prop::Ranged(name) => refs.push(format!(
                             "st.effect(() => show.ranged(el, {v}, \"{name}\"));"
                         )),
+                        Prop::Rated(name) => {
+                            refs.push(format!("st.effect(() => show.rated(el, {v}, \"{name}\"));"))
+                        }
+                        Prop::Paged(name) => {
+                            refs.push(format!("st.effect(() => show.paged(el, {v}, \"{name}\"));"))
+                        }
+                        Prop::Crumbs(name) => refs.push(format!(
+                            "st.effect(() => show.crumbs(el, {v}, \"{name}\"));"
+                        )),
                         Prop::Menu(name) => {
                             refs.push(format!("st.effect(() => show.menu(el, {v}, \"{name}\"));"))
                         }
@@ -912,6 +921,9 @@ impl Jsx<'_> {
                 Wire::Calendar => refs.push("st.calendaring(el);".to_owned()),
                 Wire::WheelPicker => refs.push("st.wheeling(el);".to_owned()),
                 Wire::RangeSlider => refs.push("st.ranging(el);".to_owned()),
+                Wire::Rating => refs.push("st.rating(el);".to_owned()),
+                Wire::Pagination => refs.push("st.paging(el);".to_owned()),
+                Wire::Breadcrumb => refs.push("st.crumbing(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),
                 Wire::Camera => refs.push("st.camera(el);".to_owned()),

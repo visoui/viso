@@ -35,6 +35,7 @@ use viso_behavior::{Fault, FaultKind, Value};
 use viso_schema::view::route::EventRoute;
 use viso_ui::backdrop::Backdrop;
 use viso_ui::background::FillLayer;
+use viso_ui::breadcrumb::{BreadcrumbStyle, breadcrumb};
 use viso_ui::calendar::{
     Date, DateRange, NO_DATE, NO_TIME, Time, calendar as month_calendar, date_picker,
     date_range_picker, range_calendar, time_picker,
@@ -48,8 +49,10 @@ use viso_ui::combo_box::{ComboOption, ComboParts, ComboSpec, Commit, Pick};
 use viso_ui::content::Content;
 use viso_ui::meter::{Meter, MeterInk, MeterKind};
 use viso_ui::multi_select::{ChosenChange, MultiSelectParts, MultiSelectSpec};
+use viso_ui::pagination::{PaginationParts, pagination};
 use viso_ui::plate::{BADGE_FILL, BADGE_INK, avatar_fill, badge_count, initials};
 use viso_ui::range_slider::{RangeSliderParts, range_slider};
+use viso_ui::rating::{RatingParts, RatingStyle, rating};
 use viso_ui::resource::{ResourceId, ResourceRevision};
 use viso_ui::search_field::{Report as SearchReport, SearchParts, SearchSpec};
 use viso_ui::segments::Segments;
@@ -2185,6 +2188,144 @@ pub(crate) fn range_slider_parts(d: &mut Delivery<'_, '_>) {
     *d.parts = Some(Parts::Range(built));
 }
 
+/// A count a value holds: a non-negative int, `or` for any other.
+fn count(value: &Value, or: u32) -> u32 {
+    value
+        .as_int()
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(or)
+}
+
+/// Whether the parts inside the node may stay, none of the inputs they were
+/// built from having changed.
+fn kept(d: &Delivery<'_, '_>, built_from: &[ControlInput]) -> bool {
+    !built_from.iter().any(|&input| d.showing.changed(at(input)))
+        && d.parts.as_ref().is_some_and(|p| p.live(d.node, d.cx.store))
+}
+
+/// Takes down the parts inside the node, and the event sinks they held.
+fn clear(d: &mut Delivery<'_, '_>) {
+    unbuild(d.parts, d.node, d.cx);
+    d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+}
+
+/// What fires the node's `route` event with `value`.
+fn firing(
+    d: &Delivery<'_, '_>,
+    route: EventRoute,
+) -> impl Fn(&mut viso_ui::EventCx<'_>, Value) + 'static {
+    let (this, node) = (d.host.this.clone(), d.node);
+    move |ev, value| {
+        let Some(host) = this.upgrade() else { return };
+        let Ok(mut host) = host.try_borrow_mut() else {
+            return;
+        };
+        host.fire(node, route, field(value), ev);
+    }
+}
+
+/// A rating's stars, its score in a cell of its own; each score chosen is
+/// reported.
+pub(crate) fn rating_parts(d: &mut Delivery<'_, '_>) {
+    let [value, max, clearable, read_only, caption, tint] =
+        shown!(d.showing, Value, Max, Wrap, FreeText, Caption, Tint);
+    let score = count(value, 0);
+    let from = [
+        ControlInput::Max,
+        ControlInput::Wrap,
+        ControlInput::FreeText,
+        ControlInput::Caption,
+        ControlInput::Tint,
+    ];
+    if kept(d, &from)
+        && let Some(Parts::Rating(built)) = d.parts.as_ref()
+    {
+        let built = *built;
+        if built.score(&*d.cx) != score {
+            built.set_score(d.cx, score);
+        }
+        return;
+    }
+    let mut stars = rating(score)
+        .max(count(max, 5))
+        .clearable(truth(clearable, false))
+        .read_only(truth(read_only, false));
+    if let Some(label) = caption.as_str().filter(|l| !l.is_empty()) {
+        stars = stars.label(label);
+    }
+    if tint.as_int().is_some() {
+        stars = stars.style(RatingStyle {
+            on: color(tint),
+            ..RatingStyle::default()
+        });
+    }
+    clear(d);
+    let fire = firing(d, EventRoute::Changed);
+    let stars = stars.on_change(move |ev, n| fire(ev, Value::Int(i64::from(n))));
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let built = stars.build_parts(&mut build);
+    *d.parts = Some(Parts::Rating(built));
+}
+
+/// A pagination's buttons, its page in a cell of its own; each page gone to
+/// is reported.
+pub(crate) fn pagination_parts(d: &mut Delivery<'_, '_>) {
+    let [current, total, siblings] = shown!(d.showing, Value, Max, Step);
+    let page = count(current, 1).max(1);
+    if kept(d, &[ControlInput::Max, ControlInput::Step])
+        && let Some(Parts::Pagination(built)) = d.parts.as_ref()
+    {
+        let built = *built;
+        if built.page(&*d.cx) != page {
+            built.set_page(d.cx, page);
+        }
+        return;
+    }
+    clear(d);
+    let fire = firing(d, EventRoute::CurrentChanged);
+    let pages = pagination(count(total, 1))
+        .page(page)
+        .siblings(count(siblings, 1))
+        .on_change(move |ev, n| fire(ev, Value::Int(i64::from(n))));
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let built = pages.build_parts(&mut build);
+    *d.parts = Some(Parts::Pagination(built));
+}
+
+/// A breadcrumb's steps, built again as they change; each earlier step
+/// chosen is reported by its index.
+pub(crate) fn breadcrumb_parts(d: &mut Delivery<'_, '_>) {
+    let [steps, most, separator] = shown!(d.showing, Options, Max, Chord);
+    let from = [
+        ControlInput::Options,
+        ControlInput::Max,
+        ControlInput::Chord,
+    ];
+    if kept(d, &from) {
+        return;
+    }
+    let mut path = breadcrumb(labels(steps));
+    if let Some(most) = most
+        .as_int()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0)
+    {
+        path = path.max_shown(most);
+    }
+    if let Some(separator) = separator.as_str().filter(|s| !s.is_empty()) {
+        path = path.style(BreadcrumbStyle {
+            separator: separator.to_owned(),
+            ..BreadcrumbStyle::default()
+        });
+    }
+    clear(d);
+    let fire = firing(d, EventRoute::SelectedChanged);
+    let path = path.on_select(move |ev, at| fire(ev, Value::Int(at as i64)));
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let root = path.build_parts(&mut build);
+    *d.parts = Some(Parts::Built(root));
+}
+
 /// The indices a list of ints holds, ascending, each once.
 fn indices(list: &Value) -> Vec<usize> {
     let mut at: Vec<usize> = match list {
@@ -3454,6 +3595,10 @@ enum Parts {
     },
     Wheel(WheelParts),
     Range(RangeSliderParts),
+    Rating(RatingParts),
+    Pagination(PaginationParts),
+    /// The root of parts that hold no state of their own.
+    Built(NodeId),
     Search(SearchParts),
     Code(CodeParts),
     Tip(TooltipParts),
@@ -3481,12 +3626,14 @@ impl Parts {
             Parts::Dated { root, .. } => Some(*root),
             Parts::Wheel(parts) => Some(parts.root()),
             Parts::Range(parts) => Some(parts.root()),
+            Parts::Rating(parts) => Some(parts.root()),
+            Parts::Pagination(parts) => Some(parts.root()),
             Parts::Search(parts) => Some(parts.root().id()),
             Parts::Code(parts) => Some(parts.root().id()),
             Parts::Tip(parts) => Some(parts.bubble()),
             Parts::Popup(parts) => parts.arrow.get(),
             Parts::Video(parts) => Some(parts.root()),
-            Parts::Router(root) | Parts::Menu(root) => Some(*root),
+            Parts::Router(root) | Parts::Menu(root) | Parts::Built(root) => Some(*root),
             Parts::Rust(_) => None,
         }
     }

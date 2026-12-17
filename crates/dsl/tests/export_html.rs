@@ -3838,3 +3838,82 @@ fn a_range_slider_exports_as_two_of_the_page_s_range_inputs_over_one_track() {
         "{dom}"
     );
 }
+
+const KIT: &str = r#"
+export component Kit {
+    state stars: U32 = 2
+    state page: U32 = 1
+    state went = 9
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            Rating { label: "Score"; clearable: true; bind value <=> stars }
+            Pagination { count: 20; bind current <=> page }
+            Breadcrumb { steps: ["Home", "Docs", "Guide", "Widgets", "Rating"]; max_shown: 4; on selected_changed(e) { went = e.value as I64 } }
+            Button("Last") { on click { page = 20 } }
+            Text("stars={stars} page={page} went={went}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_rating_a_pagination_and_a_breadcrumb_export_as_stars_page_buttons_and_a_path() {
+    let page = export(KIT, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-rating",
+        "role=\"slider\"",
+        "aria-label=\"Score\"",
+        "data-clearable=\"true\"",
+        "<span class=\"vx-star\"></span>",
+        "<nav class=\"vx-flex vx-pagination",
+        "data-count=\"20\"",
+        "aria-label=\"Previous page\"",
+        "<nav class=\"vx-flex vx-breadcrumb",
+        "<button type=\"button\" class=\"vx-crumb\" data-at=\"0\">Home</button>",
+        "<button type=\"button\" class=\"vx-crumb-more\" aria-label=\"Show the whole path\">…</button>",
+        "<button type=\"button\" class=\"vx-crumb\" data-at=\"1\" hidden>Docs</button>",
+        "<span class=\"vx-crumb-current\" aria-current=\"page\">Rating</span>",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["rating(", "paging(", "crumbing("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const rate = document.querySelector(\".vx-rating\");\n\
+         const lit = () => rate.querySelectorAll(\".vx-on\").length;\n\
+         const star = (n) => rate.querySelectorAll(\".vx-star\")[n - 1];\n\
+         const pages = document.querySelector(\".vx-pagination\");\n\
+         const shown = () => [...pages.querySelectorAll(\".vx-pages > *\")].map((n) => n.getAttribute(\"aria-current\") ? `[${{n.textContent}}]` : n.textContent).join(\" \");\n\
+         const crumbs = document.querySelector(\".vx-breadcrumb\");\n\
+         const seen = () => [...crumbs.children].filter((n) => !n.hidden && !n.classList.contains(\"vx-crumb-sep\")).map((n) => n.textContent).join(\" \");\n\
+         const last = [...document.querySelectorAll(\"button\")].find((b) => b.textContent === \"Last\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(lit(), shown(), seen()); star(4).click(); }});\n\
+         at(200, () => {{ log.push(lit(), said()); star(4).click(); }});\n\
+         at(300, () => {{ log.push(lit(), said()); rate.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"End\", bubbles: true }})); }});\n\
+         at(400, () => {{ log.push(said()); pages.querySelector(\"[data-page='3']\").click(); }});\n\
+         at(500, () => {{ log.push(shown(), said()); last.click(); }});\n\
+         at(600, () => {{ log.push(shown(), pages.querySelector(\"[data-by='1']\").disabled, said()); crumbs.querySelector(\".vx-crumb-more\").click(); }});\n\
+         at(700, () => {{ log.push(seen()); crumbs.querySelector(\"[data-at='2']\").click(); }});\n\
+         at(800, () => {{ log.push(said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-small-kit", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"2/[1] 2 3 4 5 … 20/Home … Widgets Rating/4/stars=4 page=1 went=9/0/stars=0 page=1 went=9/stars=5 page=1 went=9/1 2 [3] 4 5 … 20/stars=5 page=3 went=9/1 … 16 17 18 19 [20]/true/stars=5 page=20 went=9/Home Docs Guide Widgets Rating/stars=5 page=20 went=2\""
+        ),
+        "{dom}"
+    );
+}

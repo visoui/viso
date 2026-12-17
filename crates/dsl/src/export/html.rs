@@ -112,6 +112,13 @@ pub(super) enum Wire {
     /// Makes the element a range slider: its two range inputs keep their
     /// gap and fill the track between them.
     RangeSlider,
+    /// Makes the element a rating: its stars take presses and the arrows.
+    Rating,
+    /// Makes the element a pagination: the script lays out its page buttons.
+    Pagination,
+    /// Makes the element a breadcrumb: its earlier steps report, its
+    /// ellipsis unfolds the path.
+    Breadcrumb,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -226,6 +233,12 @@ pub(super) enum Prop {
     /// `thumb_labels` or `label`: where its thumbs stand, its bounds, its
     /// step, how far apart its thumbs stay, their names and its name.
     Ranged(&'static str),
+    /// A rating's `value`, `max`, `clearable`, `read_only` or `label`.
+    Rated(&'static str),
+    /// A pagination's `current`, `count` or `siblings`.
+    Paged(&'static str),
+    /// A breadcrumb's `steps`, `max_shown` or `separator`.
+    Crumbs(&'static str),
     /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
@@ -2661,6 +2674,200 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a rating as a slider of `max` stars, those up to its score
+    /// lit; the script takes presses and the arrows.
+    fn rating(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        decls: &mut Vec<(&'static str, String)>,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-rating".to_owned());
+        wires.push(Wire::Rating);
+        self.slider_look(control, el, decls, wires, at);
+        let mut int = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::Rated(name), what, at)
+                .and_then(|f| f.int())
+        };
+        let max = int(self, control.max, "max", "the stars").map_or(5, |n| n.max(1));
+        let score = int(self, control.value, "value", "the score").unwrap_or(0);
+        let mut flag = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::Rated(name), what, at)
+                .is_some_and(|f| f.truth())
+        };
+        let clearable = flag(self, control.wrap, "clearable", "whether it clears");
+        let read_only = flag(
+            self,
+            control.free_text,
+            "read_only",
+            "whether it only shows",
+        );
+        let label = self
+            .bind(
+                wires,
+                control.caption,
+                Prop::Rated("label"),
+                "the label",
+                at,
+            )
+            .map(|f| f.text())
+            .filter(|l| !l.is_empty());
+        if control.semantics.label.is_none() {
+            el.attr("aria-label", label.as_deref().unwrap_or("Rating"));
+        }
+        el.attr("role", "slider");
+        if read_only {
+            el.attr("data-read-only", "true");
+            el.attr("aria-readonly", "true");
+        } else {
+            el.attr("tabindex", "0");
+        }
+        if clearable {
+            el.attr("data-clearable", "true");
+        }
+        let score = score.clamp(0, max);
+        el.attr("data-value", &score.to_string());
+        el.attr("aria-valuemin", "0");
+        el.attr("aria-valuemax", &max.to_string());
+        el.attr("aria-valuenow", &score.to_string());
+        let mut markup = String::new();
+        for i in 0..max {
+            markup.push_str(if i < score {
+                "<span class=\"vx-star vx-on\"></span>"
+            } else {
+                "<span class=\"vx-star\"></span>"
+            });
+        }
+        el.markup = Some(markup);
+    }
+
+    /// Writes a pagination as a navigation landmark of previous and next
+    /// round a run of page buttons, which the script lays out for the
+    /// current page.
+    fn pagination(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-pagination".to_owned());
+        el.tag = "nav";
+        el.attr("aria-label", "Pagination");
+        wires.push(Wire::Pagination);
+        for (entry, name, what, data) in [
+            (control.max, "count", "the pages", "data-count"),
+            (
+                control.step,
+                "siblings",
+                "the pages either side",
+                "data-siblings",
+            ),
+            (control.value, "current", "the page", "data-current"),
+        ] {
+            if let Some(n) = self
+                .bind(wires, entry, Prop::Paged(name), what, at)
+                .and_then(|f| f.int())
+            {
+                el.attr(data, &n.to_string());
+            }
+        }
+        el.markup = Some(
+            "<button type=\"button\" class=\"vx-page-step\" data-by=\"-1\" aria-label=\"Previous page\">‹</button>\
+             <span class=\"vx-pages\"></span>\
+             <button type=\"button\" class=\"vx-page-step\" data-by=\"1\" aria-label=\"Next page\">›</button>"
+                .to_owned(),
+        );
+    }
+
+    /// Writes a breadcrumb as a navigation landmark of its steps between
+    /// separators, each before the last a button, the middle of a long path
+    /// folded behind an ellipsis.
+    fn breadcrumb(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-breadcrumb".to_owned());
+        el.tag = "nav";
+        el.attr("aria-label", "Breadcrumb");
+        wires.push(Wire::Breadcrumb);
+        let steps: Vec<String> = match self.bind(
+            wires,
+            control.options,
+            Prop::Crumbs("steps"),
+            "the steps",
+            at,
+        ) {
+            Some(Fixed::Value(Value::List(items))) => items.iter().map(text_of).collect(),
+            _ => Vec::new(),
+        };
+        let most = self
+            .bind(
+                wires,
+                control.max,
+                Prop::Crumbs("max_shown"),
+                "the steps shown",
+                at,
+            )
+            .and_then(|f| f.int())
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0);
+        if let Some(most) = most {
+            el.attr("data-max-shown", &most.to_string());
+        }
+        let separator = self
+            .bind(
+                wires,
+                control.chord,
+                Prop::Crumbs("separator"),
+                "the separator",
+                at,
+            )
+            .map(|f| f.text())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/".to_owned());
+        el.attr("data-separator", &separator);
+        let fold = most.map(|m| m.max(3)).filter(|&m| steps.len() > m);
+        let folded = |i: usize| fold.is_some_and(|m| i >= 1 && i < steps.len() - (m - 2));
+        let last = steps.len().saturating_sub(1);
+        let mut markup = String::new();
+        let sep = |hidden: bool, out: &mut String| {
+            out.push_str("<span class=\"vx-crumb-sep\" aria-hidden=\"true\"");
+            if hidden {
+                out.push_str(" hidden");
+            }
+            out.push('>');
+            escape_text(&separator, out);
+            out.push_str("</span>");
+        };
+        for (i, step) in steps.iter().enumerate() {
+            if fold.is_some() && i == 1 {
+                markup.push_str("<button type=\"button\" class=\"vx-crumb-more\" aria-label=\"Show the whole path\">…</button>");
+                sep(false, &mut markup);
+            }
+            if i == last {
+                markup.push_str("<span class=\"vx-crumb-current\" aria-current=\"page\">");
+                escape_text(step, &mut markup);
+                markup.push_str("</span>");
+            } else {
+                let hidden = folded(i);
+                markup.push_str(&format!(
+                    "<button type=\"button\" class=\"vx-crumb\" data-at=\"{i}\"{}>",
+                    if hidden { " hidden" } else { "" }
+                ));
+                escape_text(step, &mut markup);
+                markup.push_str("</button>");
+                sep(hidden, &mut markup);
+            }
+        }
+        el.markup = Some(markup);
+    }
+
     /// Writes a wheel picker as a slider holding a column of its options
     /// that scrolls and snaps under a band.
     fn wheel(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
@@ -3735,6 +3942,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             }
             ControlKind::WheelPicker => self.wheel(control, el, wires, at),
             ControlKind::RangeSlider => self.range_slider(control, el, decls, wires, at),
+            ControlKind::Rating => self.rating(control, el, decls, wires, at),
+            ControlKind::Pagination => self.pagination(control, el, wires, at),
+            ControlKind::Breadcrumb => self.breadcrumb(control, el, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [

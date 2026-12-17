@@ -91,6 +91,10 @@ impl BoxStyle :: pub const NONE: BoxStyle = BoxStyle
 impl BoxStyle :: pub const fn solid(fill: Rgba) -> Self
 impl BoxStyle :: pub const fn with_radius(mut self, radius: f32) -> Self
 impl BoxStyle :: pub fn is_visible(&self) -> bool
+impl Breadcrumb :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> NodeId
+impl Breadcrumb :: pub fn max_shown(mut self, max: usize) -> Self
+impl Breadcrumb :: pub fn on_select(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl Breadcrumb :: pub fn style(mut self, style: BreadcrumbStyle) -> Self
 impl Buffer :: pub fn composition(&self) -> &ImeComposition
 impl Buffer :: pub fn drawn_position(&self, at: TextPosition) -> TextPosition
 impl Buffer :: pub fn draws(&self, text: &str) -> bool
@@ -315,6 +319,8 @@ impl Environment :: pub fn orientation(&self) -> Orientation
 impl FieldMarks :: pub fn clamped(&self, scroll: Vec2, view: Vec2) -> Vec2
 impl FillLayer :: pub fn even_points(columns: u16, rows: u16) -> Arc<[Point]>
 impl FillLayer :: pub fn stops(colors: &[Rgba], at: &[f32]) -> Box<[GradientStop]>
+impl FlatLook :: pub fn primary() -> Self
+impl FlatLook :: pub fn quiet(ink: Rgba) -> Self
 impl FocusRingStyle :: pub fn adwaita(accent: Option<Rgba>, dark: bool) -> Self
 impl FocusRingStyle :: pub fn apple(accent: Option<Rgba>) -> Self
 impl FocusRingStyle :: pub fn browser(accent: Option<Rgba>, dark: bool) -> Self
@@ -1157,6 +1163,15 @@ impl OpenHooks :: pub fn is_empty(&self) -> bool
 impl OpenHooks :: pub fn run(&mut self, opened: Opened<'_>, cx: &mut EventCx<'_>)
 impl Pace :: pub fn resolved(self, motion: &crate::theme::MotionScale) -> Pace
 impl PageTransition :: pub fn native() -> PageTransition
+impl Pagination :: pub fn bind(mut self, cell: StateId) -> Self
+impl Pagination :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> PaginationParts
+impl Pagination :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, u32) + 'static) -> Self
+impl Pagination :: pub fn page(mut self, page: u32) -> Self
+impl Pagination :: pub fn siblings(mut self, siblings: u32) -> Self
+impl Pagination :: pub fn style(mut self, style: PaginationStyle) -> Self
+impl PaginationParts :: pub fn page(&self, s: &dyn PartWrites) -> u32
+impl PaginationParts :: pub fn root(&self) -> NodeId
+impl PaginationParts :: pub fn set_page(&self, s: &mut StructureCx<'_>, page: u32)
 impl PaintRanges :: pub fn dump(&self) -> String
 impl PaintRanges :: pub fn get(&self, id: NodeId) -> Option<&PaintRange>
 impl PaintRanges :: pub fn is_empty(&self) -> bool
@@ -1228,6 +1243,17 @@ impl RangeSlider :: pub fn vertical(mut self) -> Self
 impl RangeSliderParts :: pub fn bounds(&self, s: &dyn PartWrites) -> (f32, f32)
 impl RangeSliderParts :: pub fn root(&self) -> NodeId
 impl RangeSliderParts :: pub fn set_bounds(&self, s: &mut StructureCx<'_>, low: f32, high: f32)
+impl Rating :: pub fn bind(mut self, cell: StateId) -> Self
+impl Rating :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> RatingParts
+impl Rating :: pub fn clearable(mut self, clearable: bool) -> Self
+impl Rating :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl Rating :: pub fn max(mut self, max: u32) -> Self
+impl Rating :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, u32) + 'static) -> Self
+impl Rating :: pub fn read_only(mut self, read_only: bool) -> Self
+impl Rating :: pub fn style(mut self, style: RatingStyle) -> Self
+impl RatingParts :: pub fn root(&self) -> NodeId
+impl RatingParts :: pub fn score(&self, s: &dyn PartWrites) -> u32
+impl RatingParts :: pub fn set_score(&self, s: &mut StructureCx<'_>, score: u32)
 impl ReactiveCounters :: pub fn dynamic_binding_eval(&self) -> u64
 impl ReactiveCounters :: pub fn dynamic_fallback_nodes(&self) -> u64
 impl ReactiveCounters :: pub fn dynamic_subscribe(&self) -> u64
@@ -1913,6 +1939,8 @@ pub const WHEEL_PINCH_REST: Duration = Duration::from_millis(150)
 pub const WHEEL_PX: f32 = 16.0
 pub const WHEEL_SIZE: Vec2 = Vec2
 pub const fn fade(color: Rgba, factor: f32) -> Rgba
+pub const fn outlined(fill: Rgba, radius: f32, width: f32, color: Rgba) -> BoxStyle
+pub const fn pad(h: f32, v: f32) -> Inset
 pub enum Access
 pub enum Access :: Cues(bool)
 pub enum Access :: Key
@@ -2420,6 +2448,10 @@ pub enum SliderInput :: ToMin(Thumb)
 pub enum SliderShape
 pub enum SliderShape :: Bar(Axis)
 pub enum SliderShape :: Knob
+pub enum Slot
+pub enum Slot :: Empty
+pub enum Slot :: Gap
+pub enum Slot :: Page(u32)
 pub enum SnapAlign
 pub enum SnapAlign :: Center
 pub enum SnapAlign :: End
@@ -2543,7 +2575,9 @@ pub enum WindowMaterial :: None
 pub enum WindowMaterial :: Transparent
 pub enum WindowMaterial :: Vibrancy
 pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32
+pub fn action(f: impl FnMut(&mut EventCx<'_>) + 'static) -> Action
 pub fn action_sheet<S: Into<String>>(options: impl IntoIterator<Item = S>) -> ActionSheetDialog
+pub fn activates(ev: &EventCx<'_>) -> bool
 pub fn alert(title: impl Into<String>) -> AlertDialog
 pub fn announce_expanded(cx: &mut BuildCx<'_>, node: NodeId, open: crate::StateId)
 pub fn ask(ask: Ask) -> Asking
@@ -2552,11 +2586,13 @@ pub fn avatar_fill(name: &str) -> Rgba
 pub fn beside(style: &MenuStyle) -> Anchoring
 pub fn blank_drawing(light: Rgba) -> Drawing
 pub fn blur_node(store: &mut NodeStore, node: NodeId) -> bool
+pub fn breadcrumb<S: Into<String>>(steps: impl IntoIterator<Item = S>) -> Breadcrumb
 pub fn build_aot_node( cx: &mut BuildCx<'_>, node: &AotRecord, children: impl FnOnce(&mut BuildCx<'_>), ) -> Handle
 pub fn build_nodes<'a>( cx: &mut BuildCx<'_>, nodes: impl ExactSizeIterator<Item = AotRecord<'a>>, node_ids: &mut Vec<Option<NodeId>>, )
 pub fn calendar(label: impl Into<String>) -> Calendar
 pub fn calendar_glyph(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
 pub fn can_step(value: f64, min: Option<f64>, max: Option<f64>, wrap: bool) -> (bool, bool)
+pub fn caption_leaf(cx: &mut BuildCx<'_>, request: TextRequest) -> Handle
 pub fn check(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
 pub fn checkpoint() -> bool
 pub fn chevron_down(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
@@ -2584,25 +2620,32 @@ pub fn field_input(cx: &mut EventCx<'_>, multiline: bool) -> Option<FieldEvent>
 pub fn field_key(k: &KeyEvent, multiline: bool) -> Option<FieldKey>
 pub fn field_key_in(k: &KeyEvent, multiline: bool, apple: bool) -> Option<FieldKey>
 pub fn first_weekday(locale: &str) -> Weekday
+pub fn flat_button( cx: &mut BuildCx<'_>, caption: &str, look: FlatLook, role: Role, act: Action, ) -> Flat
+pub fn flat_button_keys( cx: &mut BuildCx<'_>, caption: &str, look: FlatLook, role: Role, act: Action, keys: impl FnMut(&mut EventCx<'_>) -> bool + 'static, ) -> Flat
+pub fn float_like(held: Option<StateValue>, x: f64) -> StateValue
 pub fn focus_next(store: &mut NodeStore, root: NodeId, forward: bool) -> Option<NodeId>
 pub fn focus_node(store: &mut NodeStore, node: NodeId) -> bool
 pub fn focus_quietly(store: &mut NodeStore, node: NodeId) -> bool
+pub fn folded(len: usize, max: Option<usize>) -> Option<std::ops::Range<usize>>
 pub fn follow_reorders(store: &NodeStore, lists: &mut VirtualLists)
 pub fn format_bits(ecc: QrEcc, mask: u8) -> u32
 pub fn format_hex(color: Rgba, alpha: bool) -> String
 pub fn glyph_slot(cx: &mut BuildCx<'_>, inner: impl FnOnce(&mut BuildCx<'_>)) -> Handle
 pub fn hang_panel( cx: &mut BuildCx<'_>, panel: Handle, anchor: Handle, how: Anchoring, style: &MenuStyle, root: bool, )
+pub fn held_number(value: Option<StateValue>) -> Option<f64>
 pub fn hit_test(store: &NodeStore, root: NodeId, px: f32, py: f32) -> Option<NodeId>
 pub fn hour_cycle(locale: &str) -> HourCycle
 pub fn image_from_raster(image: &RasterImage) -> Option<ClipboardImage>
 pub fn inline_pending() -> bool
 pub fn instantiate( view: &AotView<'_>, store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, lists: &mut VirtualLists, ) -> Option<NodeId>
 pub fn instantiate_indexed( view: &AotView<'_>, store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, lists: &mut VirtualLists, node_ids: &mut Vec<Option<NodeId>>, ) -> Option<NodeId>
+pub fn int_like(held: Option<StateValue>, n: i64) -> StateValue
 pub fn is_asked() -> bool
 pub fn is_token(color: Rgba) -> bool
 pub fn key_name(key: Key) -> String
 pub fn layout(tree: &mut impl LayoutTree, root: u32, bounds: Rect, scratch: &mut Vec<u32>)
 pub fn layout_on( tree: &mut impl LayoutTree, root: u32, bounds: Rect, basis: Basis, within: Vec2, scratch: &mut Vec<u32>, )
+pub fn line(text: &str, size: f32, ink: Rgba) -> TextRequest
 pub fn load_from_bytes( blob: &[u8], store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, lists: &mut VirtualLists, ) -> Result<Option<NodeId>, DecodeError>
 pub fn luminance(c: Rgba) -> f32
 pub fn magnifier(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
@@ -2610,6 +2653,8 @@ pub fn measure(tree: &mut impl LayoutTree, root: u32, scratch: &mut Vec<u32>)
 pub fn number_input(cx: &mut EventCx<'_>) -> Option<FieldEvent>
 pub fn number_key(k: &KeyEvent) -> Option<FieldKey>
 pub fn number_kind(format: &NumberFormat) -> InputKind
+pub fn on_press_keys( cx: &mut BuildCx<'_>, node: Handle, act: Action, cells: Option<(StateId, StateId)>, mut keys: impl FnMut(&mut EventCx<'_>) -> bool + 'static, )
+pub fn pagination(total: u32) -> Pagination
 pub fn paint_owned( store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>, table: &mut TransformTable, owned: &mut Vec<(NodeId, core::ops::Range<usize>)>, )
 pub fn paint_ranges(store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>) -> PaintRanges
 pub fn paint_tree(store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>)
@@ -2620,8 +2665,10 @@ pub fn park_focus(store: &mut NodeStore, attached: NodeId) -> ParkedFocus
 pub fn parse_hex(text: &str) -> Option<Rgba>
 pub fn place( anchor: Rect, natural: Vec2, bounds: Rect, how: &Anchoring, rtl: bool, ) -> AnchorPlacement
 pub fn plane_input(ev: &mut EventCx<'_>, node: NodeId, focus: PlanePart) -> Option<PlaneInput>
+pub fn pressed_key(ev: &EventCx<'_>) -> Option<Key>
 pub fn range_calendar(label: impl Into<String>) -> RangeCalendar
 pub fn range_slider(label: impl Into<String>) -> RangeSlider
+pub fn rating(value: u32) -> Rating
 pub fn reconcile( store: &mut NodeStore, lists: &mut VirtualLists, states: &mut StateStore, bindings: &mut BindingTable, effects: &mut EffectStore, ) -> u32
 pub fn reconcile( store: &mut crate::component::NodeStore, edits: &mut TextEdits, geometry: Option<&dyn EditGeometry>, ) -> u32
 pub fn remeasure(tree: &mut impl LayoutTree, root: u32, scratch: &mut Vec<u32>) -> u32
@@ -2652,9 +2699,13 @@ pub fn settle_adaptive( store: &mut NodeStore, states: &mut StateStore, bindings
 pub fn settle_states( store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, computeds: &mut ComputedStore, projectors: &mut SemanticProjector, effects: &mut EffectStore, lists: &mut VirtualLists, changed: &mut Vec<StateId>, ) -> Result<u32, ReactiveCycle>
 pub fn shortcut_text(modifiers: Modifiers, key: &str) -> String
 pub fn slider_input(ev: &mut EventCx<'_>, node: NodeId, focus: Thumb) -> Option<SliderInput>
+pub fn slots(total: u32, current: u32, siblings: u32) -> Vec<Slot>
 pub fn snapshot_ui( store: &NodeStore, root: NodeId, batches: InspectBatches, stats: FrameStats, ) -> InspectSnapshot
 pub fn splice_estimated( lists: &mut VirtualLists, viewport: NodeId, at: usize, removed: usize, inserted: usize, )
 pub fn splice_items( lists: &mut VirtualLists, viewport: NodeId, at: usize, removed: usize, extents: &[f32], )
+pub fn stack(axis: Axis, gap: f32, align: Align) -> FlexStyle
+pub fn star(side: f32) -> Vec<PathCmd>
+pub fn step(now: u32, max: u32, key: Key) -> Option<u32>
 pub fn step(now: usize, len: usize, key: Key) -> Option<usize>
 pub fn stepper_input(ev: &mut EventCx<'_>, node: NodeId) -> Option<StepInput>
 pub fn submit(job: impl FnOnce() + Send + 'static)
@@ -2672,6 +2723,7 @@ pub fn unpark_focus(store: &mut NodeStore, parked: ParkedFocus)
 pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool
 pub fn version_bits(version: u8) -> u32
 pub fn watch_across(lists: &mut VirtualLists, viewport: NodeId, watch: AcrossWatch)
+pub fn weighted(text: &str, size: f32, ink: Rgba, weight: FontWeight) -> TextRequest
 pub fn wheel_picker<S: Into<String>>(options: impl IntoIterator<Item = S>) -> WheelPicker
 pub mod access
 pub mod adaptive
@@ -2683,7 +2735,9 @@ pub mod backdrop
 pub mod background
 pub mod binding
 pub mod border
+pub mod breadcrumb
 pub mod calendar
+pub mod cell_number
 pub mod check_mark
 pub mod clicks
 pub mod clipboard
@@ -2737,6 +2791,7 @@ pub mod number_format
 pub mod opens
 pub mod package
 pub mod page_dots
+pub mod pagination
 pub mod paint
 pub mod part_writes
 pub mod persisted
@@ -2744,9 +2799,11 @@ pub mod pinch
 pub mod plate
 pub mod plot
 pub mod pointer_lock
+pub mod press
 pub mod progress
 pub mod qr
 pub mod range_slider
+pub mod rating
 pub mod reactive
 pub mod refresh
 pub mod reorder
@@ -2896,6 +2953,13 @@ pub struct BoxStyle :: pub border: Border
 pub struct BoxStyle :: pub fill: Rgba
 pub struct BoxStyle :: pub radius: f32
 pub struct BoxStyle :: pub radius_pct: f32
+pub struct Breadcrumb
+pub struct BreadcrumbStyle
+pub struct BreadcrumbStyle :: pub current: Rgba
+pub struct BreadcrumbStyle :: pub font_size: f32
+pub struct BreadcrumbStyle :: pub link: Rgba
+pub struct BreadcrumbStyle :: pub separator: String
+pub struct BreadcrumbStyle :: pub separator_ink: Rgba
 pub struct BrushImage
 pub struct BrushImage :: pub resource: ResourceId
 pub struct BrushImage :: pub texture: Option<TextureId>
@@ -3178,6 +3242,17 @@ pub struct FieldSeed
 pub struct FieldSeed :: pub look: FieldLook
 pub struct FieldSeed :: pub request: TextRequest
 pub struct FieldSeed :: pub valued: bool
+pub struct Flat
+pub struct Flat :: pub node: Handle
+pub struct Flat :: pub text: NodeId
+pub struct FlatLook
+pub struct FlatLook :: pub font_size: f32
+pub struct FlatLook :: pub hover: BoxStyle
+pub struct FlatLook :: pub ink: Rgba
+pub struct FlatLook :: pub padding: Inset
+pub struct FlatLook :: pub pressed: BoxStyle
+pub struct FlatLook :: pub resting: BoxStyle
+pub struct FlatLook :: pub size: Sizing
 pub struct FlexStyle
 pub struct FlexStyle :: pub align: Align
 pub struct FlexStyle :: pub axis: Axis
@@ -3478,6 +3553,12 @@ pub struct PageDotsStyle :: pub color: Rgba
 pub struct PageDotsStyle :: pub current_color: Rgba
 pub struct PageDotsStyle :: pub dot: f32
 pub struct PageDotsStyle :: pub gap: f32
+pub struct Pagination
+pub struct PaginationParts
+pub struct PaginationStyle
+pub struct PaginationStyle :: pub current: Rgba
+pub struct PaginationStyle :: pub font_size: f32
+pub struct PaginationStyle :: pub ink: Rgba
 pub struct PaintRange
 pub struct PaintRange :: pub id: NodeId
 pub struct PaintRange :: pub len: usize
@@ -3593,6 +3674,13 @@ pub struct RadiusScale :: pub small: f32
 pub struct RangeCalendar
 pub struct RangeSlider
 pub struct RangeSliderParts
+pub struct Rating
+pub struct RatingParts
+pub struct RatingStyle
+pub struct RatingStyle :: pub gap: f32
+pub struct RatingStyle :: pub off: Rgba
+pub struct RatingStyle :: pub on: Rgba
+pub struct RatingStyle :: pub star: f32
 pub struct ReactiveCounters
 pub struct ReactiveCycle
 pub struct ReactiveCycle :: pub across_frames: bool
@@ -4238,6 +4326,7 @@ pub trait StateWriter: crate::StateRead
 pub trait StateWriter: crate::StateRead :: fn controls(&self) -> &crate::ControlTable
 pub trait StateWriter: crate::StateRead :: fn set(&mut self, id: StateId, value: StateValue) -> bool
 pub type AcrossWatch = Box<dyn FnMut(&mut StructureCx<'_>, AcrossView, &[(usize, NodeId)])>
+pub type Action = Rc<RefCell<dyn FnMut(&mut EventCx<'_>)>>
 pub type AnimationEndHandler = Box<dyn FnOnce(&AnimationEnd, &mut crate::state::StateStore)>
 pub type Answer = Option<usize>
 pub type Change = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, usize)>>

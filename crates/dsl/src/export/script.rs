@@ -432,6 +432,9 @@ fn mount(
                         Prop::Dated(name) => format!("P.dated({el}, {value}, \"{name}\")"),
                         Prop::Wheel(name) => format!("P.wheel({el}, {value}, \"{name}\")"),
                         Prop::Ranged(name) => format!("P.ranged({el}, {value}, \"{name}\")"),
+                        Prop::Rated(name) => format!("P.rated({el}, {value}, \"{name}\")"),
+                        Prop::Paged(name) => format!("P.paged({el}, {value}, \"{name}\")"),
+                        Prop::Crumbs(name) => format!("P.crumbs({el}, {value}, \"{name}\")"),
                         Prop::Code(name) => format!("P.code({el}, {value}, \"{name}\")"),
                         Prop::Popup(name) => format!("P.popup({el}, {value}, \"{name}\")"),
                         Prop::Menu(name) => format!("P.menu({el}, {value}, \"{name}\")"),
@@ -563,6 +566,15 @@ fn mount(
                 }
                 Wire::RangeSlider => {
                     let _ = writeln!(out, "  ranging({el});");
+                }
+                Wire::Rating => {
+                    let _ = writeln!(out, "  rating({el});");
+                }
+                Wire::Pagination => {
+                    let _ = writeln!(out, "  paging({el});");
+                }
+                Wire::Breadcrumb => {
+                    let _ = writeln!(out, "  crumbing({el});");
                 }
                 Wire::Sheet => {
                     let _ = writeln!(out, "  sheet({el});");
@@ -721,6 +733,9 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::Calendar
                     | Wire::WheelPicker
                     | Wire::RangeSlider
+                    | Wire::Rating
+                    | Wire::Pagination
+                    | Wire::Breadcrumb
                     | Wire::Sheet
                     | Wire::DragDrop
                     | Wire::Camera => {}

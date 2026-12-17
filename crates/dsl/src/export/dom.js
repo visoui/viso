@@ -1155,6 +1155,145 @@ const ranging = (el) => {
   el.$held = [Number(lo.value), Number(hi.value)];
   el.$fill();
 };
+// A rating: its stars up to `data-value` lit. A press on a star scores it
+// (on the score itself, clears it when `data-clearable`); the arrows step
+// it, Home and End go to none and to all. Each score is a `viso-rating`.
+const rating = (el) => {
+  if (el.$rating) return;
+  el.$rating = true;
+  const stars = () => [...el.querySelectorAll(":scope > .vx-star")];
+  const now = () => Number(el.dataset.value || 0);
+  el.$show = (n) => {
+    el.dataset.value = String(n);
+    stars().forEach((s, i) => s.classList.toggle("vx-on", i < n));
+    el.setAttribute("aria-valuenow", String(n));
+  };
+  const set = (n) => {
+    n = Math.min(Math.max(n, 0), stars().length);
+    if (n === now()) return;
+    el.$show(n);
+    el.dispatchEvent(new CustomEvent("viso-rating", { detail: n }));
+  };
+  el.addEventListener("click", (e) => {
+    const star = e.target.closest(".vx-star");
+    if (!star || el.dataset.readOnly === "true") return;
+    const n = stars().indexOf(star) + 1;
+    set(el.dataset.clearable === "true" && n === now() ? 0 : n);
+  });
+  el.addEventListener("keydown", (e) => {
+    if (el.dataset.readOnly === "true") return;
+    const to = { ArrowRight: now() + 1, ArrowUp: now() + 1, ArrowLeft: now() - 1, ArrowDown: now() - 1, Home: 0, End: stars().length }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    set(to);
+  });
+};
+// The page slots a pagination of `total` shows on page `current` with
+// `siblings` either side: the first and the last page, the current and its
+// siblings, and a gap (0) for each run left out.
+const pageSlots = (total, current, siblings) => {
+  const width = 2 * siblings + 5;
+  if (total <= width) return Array.from({ length: total }, (_, i) => i + 1);
+  const left = Math.max(current - siblings, 1), right = Math.min(current + siblings, total);
+  const n = 3 + 2 * siblings;
+  const run = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+  if (left <= 3) return [...run(1, n), 0, total];
+  if (right + 2 >= total) return [1, 0, ...run(total - n + 1, total)];
+  return [1, 0, ...run(left, right), 0, total];
+};
+// A pagination: page buttons for `data-current` of `data-count` between
+// previous and next. A press goes to its page; Left and Right step one,
+// Home and End go to the ends. Each page gone to is a `viso-page`.
+const paging = (el) => {
+  if (el.$paging) return;
+  el.$paging = true;
+  const [prev, next] = el.querySelectorAll(":scope > .vx-page-step");
+  const list = el.querySelector(":scope > .vx-pages");
+  if (!prev || !next || !list) return;
+  const total = () => Math.max(1, Number(el.dataset.count || 1));
+  const now = () => Math.min(Math.max(Number(el.dataset.current || 1), 1), total());
+  el.$render = () => {
+    const page = now();
+    const focused = list.contains(document.activeElement);
+    list.replaceChildren(...pageSlots(total(), page, Number(el.dataset.siblings ?? 1)).map((n) => {
+      if (!n) return Object.assign(document.createElement("span"), { className: "vx-page-gap", textContent: "…" });
+      const b = Object.assign(document.createElement("button"), { type: "button", className: "vx-page", textContent: String(n) });
+      b.dataset.page = String(n);
+      b.setAttribute("aria-label", `Page ${n}`);
+      if (n === page) b.setAttribute("aria-current", "page");
+      return b;
+    }));
+    prev.disabled = page <= 1;
+    next.disabled = page >= total();
+    if (focused) list.querySelector("[aria-current]")?.focus();
+  };
+  const go = (n) => {
+    n = Math.min(Math.max(n, 1), total());
+    if (n === now()) return;
+    el.dataset.current = String(n);
+    el.$render();
+    el.dispatchEvent(new CustomEvent("viso-page", { detail: n }));
+  };
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b || !el.contains(b)) return;
+    if (b.dataset.by) go(now() + Number(b.dataset.by));
+    else if (b.dataset.page) go(Number(b.dataset.page));
+  });
+  el.addEventListener("keydown", (e) => {
+    const to = { ArrowLeft: now() - 1, ArrowRight: now() + 1, Home: 1, End: total() }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    go(to);
+  });
+  el.$render();
+};
+// A breadcrumb: its steps between `data-separator`s, each before the last
+// a button, the middle of a path longer than `data-max-shown` folded behind
+// an ellipsis that unfolds it. Each earlier step chosen is a `viso-step`.
+const crumbing = (el) => {
+  if (el.$crumbing) return;
+  el.$crumbing = true;
+  el.$render = (steps) => {
+    const most = Number(el.dataset.maxShown || 0);
+    const fold = most > 0 && steps.length > Math.max(most, 3) ? Math.max(most, 3) : 0;
+    const folded = (i) => fold > 0 && i >= 1 && i < steps.length - (fold - 2);
+    const sep = (hidden) => {
+      const s = Object.assign(document.createElement("span"), { className: "vx-crumb-sep", textContent: el.dataset.separator || "/", hidden });
+      s.setAttribute("aria-hidden", "true");
+      return s;
+    };
+    const out = [];
+    steps.forEach((step, i) => {
+      if (fold && i === 1) {
+        const more = Object.assign(document.createElement("button"), { type: "button", className: "vx-crumb-more", textContent: "…" });
+        more.setAttribute("aria-label", "Show the whole path");
+        out.push(more, sep(false));
+      }
+      if (i === steps.length - 1) {
+        const here = Object.assign(document.createElement("span"), { className: "vx-crumb-current", textContent: step });
+        here.setAttribute("aria-current", "page");
+        out.push(here);
+      } else {
+        const b = Object.assign(document.createElement("button"), { type: "button", className: "vx-crumb", textContent: step, hidden: folded(i) });
+        b.dataset.at = String(i);
+        out.push(b, sep(folded(i)));
+      }
+    });
+    el.replaceChildren(...out);
+  };
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b || !el.contains(b)) return;
+    if (b.classList.contains("vx-crumb-more")) {
+      el.querySelectorAll(":scope > [hidden]").forEach((n) => { n.hidden = false; });
+      const next = b.nextElementSibling;
+      b.remove();
+      next?.remove();
+      el.querySelector(":scope > .vx-crumb")?.nextElementSibling?.nextElementSibling?.focus();
+    } else if (b.dataset.at) el.dispatchEvent(new CustomEvent("viso-step", { detail: Number(b.dataset.at) }));
+  });
+};
 // The text a shortcut's chord, as `data-chord` holds it, shows: Apple's
 // modifier signs and key signs there, else the modifiers' names each
 // followed by `+`.
@@ -1878,6 +2017,41 @@ const P = {
       for (const input of [lo, hi]) input[name] = text;
     }
     el.$fill();
+  },
+  // A rating's score, its stars, whether a press on the score clears it,
+  // whether it only shows the score, or its name.
+  rated(el, v, name) {
+    rating(el);
+    if (name === "value") return el.$show(Math.min(Number(v ?? 0), el.querySelectorAll(":scope > .vx-star").length));
+    if (name === "label") return attr(el, "aria-label", v === null || v === "" ? "Rating" : String(v));
+    if (name === "clearable") return attr(el, "data-clearable", truth(v) ? "true" : null);
+    if (name === "read_only") {
+      attr(el, "data-read-only", truth(v) ? "true" : null);
+      attr(el, "aria-readonly", truth(v) ? "true" : null);
+      return attr(el, "tabindex", truth(v) ? null : "0");
+    }
+    if (name === "max") {
+      const n = Math.max(1, Number(v ?? 5));
+      el.replaceChildren(...Array.from({ length: n }, () => Object.assign(document.createElement("span"), { className: "vx-star" })));
+      el.setAttribute("aria-valuemax", String(n));
+      el.$show(Math.min(Number(el.dataset.value || 0), n));
+    }
+  },
+  // A pagination's page, its pages or the pages either side of the page.
+  paged(el, v, name) {
+    paging(el);
+    attr(el, { current: "data-current", count: "data-count", siblings: "data-siblings" }[name], v === null ? null : String(v));
+    el.$render?.();
+  },
+  // A breadcrumb's steps, the most it shows before folding, or what lies
+  // between its steps.
+  crumbs(el, v, name) {
+    crumbing(el);
+    if (name === "max_shown") attr(el, "data-max-shown", v === null ? null : String(v));
+    else if (name === "separator") attr(el, "data-separator", v === null || v === "" ? null : String(v));
+    if (name === "steps") el.$steps = Array.isArray(v) ? v.map(String) : [];
+    el.$steps ??= [...el.querySelectorAll(":scope > .vx-crumb, :scope > .vx-crumb-current")].map((n) => n.textContent);
+    el.$render(el.$steps);
   },
   // A menu's placement, or a menu item's or title's label or mark.
   menu(el, v, name) {
@@ -3336,6 +3510,10 @@ const listen = (el, route, capture, control, fire) => {
       popping(el);
       el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
     }
+    else if (control === CONTROL.Rating) {
+      rating(el);
+      el.addEventListener("viso-rating", (e) => fire(rec([BigInt(e.detail)])), capture);
+    }
     else if (control === CONTROL.RangeSlider) {
       ranging(el);
       el.addEventListener("viso-values", (e) => fire(rec([rec(e.detail)])), capture);
@@ -3399,6 +3577,9 @@ const listen = (el, route, capture, control, fire) => {
       const at = el.selectedIndex - 1;
       if (at >= 0) fire(rec([BigInt(at)]));
     }, capture);
+  } else if (route === 11 && control === CONTROL.Breadcrumb) {
+    crumbing(el);
+    el.addEventListener("viso-step", (e) => fire(rec([BigInt(e.detail)])), capture);
   } else if (route === 11 && control === CONTROL.WheelPicker) {
     wheeling(el);
     el.addEventListener("viso-wheel", (e) => fire(rec([BigInt(e.detail)])), capture);
@@ -3447,6 +3628,9 @@ const listen = (el, route, capture, control, fire) => {
       e.preventDefault();
       fire(rec([a.getAttribute("href")]));
     }), capture);
+  } else if (route === 22 && control === CONTROL.Pagination) {
+    paging(el);
+    el.addEventListener("viso-page", (e) => fire(rec([BigInt(e.detail)])), capture);
   } else if (route === 22) {
     // A back gesture past the first page asks for the one before: Escape or
     // Backspace on the stack itself, the browser's back key, or the mouse's
@@ -3602,6 +3786,8 @@ const sync = (el, control, value) => {
   }
   else if (control === CONTROL.WheelPicker) { if (value) P.wheel(el, v, "selected"); }
   else if (control === CONTROL.RangeSlider) { if (value) P.ranged(el, v, "value"); }
+  else if (control === CONTROL.Rating) { if (value) P.rated(el, v, "value"); }
+  else if (control === CONTROL.Pagination) { if (value) P.paged(el, v, "current"); }
   else if (v !== null) P.input(el, v);
 };
 
