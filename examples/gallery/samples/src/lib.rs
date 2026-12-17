@@ -5,7 +5,6 @@ mod kit;
 
 mod content;
 mod panes;
-mod pickers;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
@@ -14,10 +13,8 @@ use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
     SplitterSample,
 };
-use pickers::RangeSliderSample;
 
 kit::rust_widgets!(
-    RangeSliderSample,
     SplitterSample,
     DockSample,
     DataGridSample,
@@ -35,10 +32,6 @@ pub static NATIVES: &[&NativeLibrary] = &[&SAMPLES];
 
 /// The package's Rust widgets.
 pub static WIDGETS: &[WidgetImpl] = &[
-    WidgetImpl {
-        name: "RangeSliderSample",
-        new: || Box::<RangeSliderSample>::default(),
-    },
     WidgetImpl {
         name: "SplitterSample",
         new: || Box::<SplitterSample>::default(),
@@ -90,9 +83,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[
-        NativeWidget::rust("RangeSliderSample")
-            .properties(&[&pickers::RANGE_PROPS])
-            .events(&[&pickers::RANGE_EVENTS]),
         NativeWidget::rust("SplitterSample")
             .properties(&[&panes::SPLITTER_PROPS])
             .events(&[&panes::SPLITTER_EVENTS]),
@@ -136,17 +126,6 @@ mod tests {
     #[test]
     fn every_sample_builds_and_takes_its_properties() {
         let samples: Vec<(&str, Box<dyn Sample>, Vec<Value>)> = vec![
-            (
-                "range",
-                Box::<super::RangeSliderSample>::default(),
-                vec![
-                    Value::Float(20.0),
-                    Value::Float(80.0),
-                    Value::Float(0.0),
-                    Value::Float(100.0),
-                    Value::Float(5.0),
-                ],
-            ),
             (
                 "splitter",
                 Box::<super::SplitterSample>::default(),

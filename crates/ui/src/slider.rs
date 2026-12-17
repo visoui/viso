@@ -38,6 +38,7 @@ use viso_render::{
     Rgba, ShadowShape, Stroke,
 };
 
+use crate::ColorToken;
 use crate::color_plane::{
     CHECK, Hsv, MeshKey, MeshKind, Shade, at_origin, checkerboard, origin, rounded_mesh,
     shared_mesh,
@@ -47,10 +48,38 @@ use crate::content::Content;
 use crate::context::EventCx;
 use crate::dirty::DirtyClass;
 use crate::input::{Key, PointerButtons, PointerPhase};
-use crate::layout::{Axis, Sizing, Vec2};
+use crate::layout::{Axis, Length, Sizing, Vec2};
 use crate::node::NodeId;
 use crate::spinner::arc;
 use crate::style::BoxStyle;
+
+/// How a slider looks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SliderStyle {
+    /// Its size within its parent. `Fit` takes the slider's own: 160 by 24
+    /// along its axis, 40 square for a knob.
+    pub size: Sizing,
+    /// The track, or a knob's ring.
+    pub track: Rgba,
+    /// The stretch filled, and a knob's pointer.
+    pub fill: Rgba,
+    /// The thumb, or a knob's face.
+    pub thumb: Rgba,
+}
+
+impl Default for SliderStyle {
+    fn default() -> Self {
+        SliderStyle {
+            size: Sizing {
+                width: Length::Fit,
+                height: Length::Fit,
+            },
+            track: ColorToken::Muted.alpha(0.32),
+            fill: ColorToken::Primary.rgba(),
+            thumb: Rgba::new(1.0, 1.0, 1.0, 1.0),
+        }
+    }
+}
 
 /// A bar's size unless its node sizes it, lying along its axis.
 pub const SLIDER_SIZE: Vec2 = Vec2 { x: 160.0, y: 24.0 };

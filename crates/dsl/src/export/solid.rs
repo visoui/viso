@@ -742,6 +742,9 @@ impl Jsx<'_> {
                         Prop::Wheel(name) => {
                             refs.push(format!("st.effect(() => show.wheel(el, {v}, \"{name}\"));"))
                         }
+                        Prop::Ranged(name) => refs.push(format!(
+                            "st.effect(() => show.ranged(el, {v}, \"{name}\"));"
+                        )),
                         Prop::Menu(name) => {
                             refs.push(format!("st.effect(() => show.menu(el, {v}, \"{name}\"));"))
                         }
@@ -908,6 +911,7 @@ impl Jsx<'_> {
                 Wire::TagField => refs.push("st.tagging(el);".to_owned()),
                 Wire::Calendar => refs.push("st.calendaring(el);".to_owned()),
                 Wire::WheelPicker => refs.push("st.wheeling(el);".to_owned()),
+                Wire::RangeSlider => refs.push("st.ranging(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),
                 Wire::Camera => refs.push("st.camera(el);".to_owned()),

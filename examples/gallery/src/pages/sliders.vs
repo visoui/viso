@@ -2,7 +2,7 @@
 // typed in with the keys.
 
 import gallery::Route
-import kit::{Page, Sample, Readout, Note, Labelled, one_place, percent}
+import kit::{Page, Sample, Readout, Labelled, one_place, percent}
 
 export component SlidersPage {
     state volume: F32 = 0.4
@@ -13,8 +13,7 @@ export component SlidersPage {
     state gain: F32 = 0.3
     state guests: F64 = 2.0
     state hour: F64 = 9.0
-    state low: F64 = 20.0
-    state high: F64 = 80.0
+    state price = ValueRange { low: 20.0, high: 80.0 }
 
     view {
         Page {
@@ -141,17 +140,19 @@ export component SlidersPage {
             }
             Sample {
                 title: "Range slider"
-                caption: "Two thumbs on one track bound to a low and a high value; neither passes the other. A Rust widget, shown here through the gallery's samples package."
-                RangeSliderSample {
+                caption: "RangeSlider binds a ValueRange both ways: two thumbs on one track that never pass each other and stay min_gap apart. A press on the track carries the nearer thumb; each thumb is a Tab stop of its own for the arrow keys."
+                RangeSlider {
                     width: fill
+                    label: "Price"
                     min: 0.0
                     max: 100.0
                     step: 5.0
-                    bind low <=> low
-                    bind high <=> high
+                    min_gap: 10.0
+                    marks: true
+                    thumb_labels: ["Lowest", "Highest"]
+                    bind value <=> price
                 }
-                Readout { label: "price"; value: "${low as I64} to ${high as I64}" }
-                Note { text: "The range slider is viso::widgets::range_slider; .vs does not name it yet." }
+                Readout { label: "price"; value: "${price.low as I64} to ${price.high as I64}" }
             }
         }
     }

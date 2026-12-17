@@ -431,6 +431,7 @@ fn mount(
                         Prop::Tags(name) => format!("P.tags({el}, {value}, \"{name}\")"),
                         Prop::Dated(name) => format!("P.dated({el}, {value}, \"{name}\")"),
                         Prop::Wheel(name) => format!("P.wheel({el}, {value}, \"{name}\")"),
+                        Prop::Ranged(name) => format!("P.ranged({el}, {value}, \"{name}\")"),
                         Prop::Code(name) => format!("P.code({el}, {value}, \"{name}\")"),
                         Prop::Popup(name) => format!("P.popup({el}, {value}, \"{name}\")"),
                         Prop::Menu(name) => format!("P.menu({el}, {value}, \"{name}\")"),
@@ -559,6 +560,9 @@ fn mount(
                 }
                 Wire::WheelPicker => {
                     let _ = writeln!(out, "  wheeling({el});");
+                }
+                Wire::RangeSlider => {
+                    let _ = writeln!(out, "  ranging({el});");
                 }
                 Wire::Sheet => {
                     let _ = writeln!(out, "  sheet({el});");
@@ -716,6 +720,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::TagField
                     | Wire::Calendar
                     | Wire::WheelPicker
+                    | Wire::RangeSlider
                     | Wire::Sheet
                     | Wire::DragDrop
                     | Wire::Camera => {}

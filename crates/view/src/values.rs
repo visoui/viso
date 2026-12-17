@@ -49,12 +49,13 @@ use viso_ui::content::Content;
 use viso_ui::meter::{Meter, MeterInk, MeterKind};
 use viso_ui::multi_select::{ChosenChange, MultiSelectParts, MultiSelectSpec};
 use viso_ui::plate::{BADGE_FILL, BADGE_INK, avatar_fill, badge_count, initials};
+use viso_ui::range_slider::{RangeSliderParts, range_slider};
 use viso_ui::resource::{ResourceId, ResourceRevision};
 use viso_ui::search_field::{Report as SearchReport, SearchParts, SearchSpec};
 use viso_ui::segments::Segments;
 use viso_ui::select::{Change as SelectChange, SelectOption, SelectParts, SelectSpec};
 use viso_ui::shader::BrushProgram;
-use viso_ui::slider::{Slider as SliderMark, SliderRange, SliderShape};
+use viso_ui::slider::{Slider as SliderMark, SliderRange, SliderShape, SliderStyle};
 use viso_ui::tag_field::{TagFieldParts, TagFieldSpec, TagsChange};
 use viso_ui::text_shadow::TextShadow;
 use viso_ui::tooltip::{TooltipParts, TooltipStyle};
@@ -72,7 +73,7 @@ use viso_ui::{
     StructureCx, TextOutline, TextRequest, TextSpan, TextStyle, Timing, Vec2, focus_node,
     number_kind,
 };
-use viso_ui::{AssetOrigin, AssetSource};
+use viso_ui::{AssetOrigin, AssetSource, Length, Sizing};
 
 use crate::control::{
     Control, ControlInput, ControlKind, Holds, LayoutSlot, Switched, When, field,
@@ -2079,6 +2080,111 @@ pub(crate) fn wheel_picker_parts(d: &mut Delivery<'_, '_>) {
     *d.parts = Some(Parts::Wheel(built));
 }
 
+/// The bounds a `ValueRange` record holds, low first.
+fn value_range(value: &Value) -> Option<(f32, f32)> {
+    let [low, high] = value.fields()? else {
+        return None;
+    };
+    let (low, high) = (low.as_float()? as f32, high.as_float()? as f32);
+    Some((low.min(high), high.max(low)))
+}
+
+/// A range slider's two thumbs on its track, bound to the cells its bounds
+/// live in; each change reports both as a `ValueRange`.
+pub(crate) fn range_slider_parts(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [
+        value,
+        min,
+        max,
+        step,
+        gap,
+        marks,
+        axis,
+        names,
+        caption,
+        tint,
+    ] = shown!(
+        s, Value, Min, Max, Step, FillOrigin, Marks, Axis, Options, Caption, Tint
+    );
+    let stale = [
+        ControlInput::Min,
+        ControlInput::Max,
+        ControlInput::Step,
+        ControlInput::FillOrigin,
+        ControlInput::Marks,
+        ControlInput::Axis,
+        ControlInput::Options,
+        ControlInput::Caption,
+        ControlInput::Tint,
+    ]
+    .into_iter()
+    .any(|input| s.changed(at(input)));
+    let (lo, hi) = (float(min, 0.0), float(max, 1.0));
+    let (low, high) = value_range(value).unwrap_or((lo, hi));
+    if let Some(Parts::Range(built)) = d
+        .parts
+        .as_ref()
+        .filter(|p| !stale && p.live(d.node, d.cx.store))
+    {
+        let built = *built;
+        if built.bounds(&*d.cx) != (low, high) {
+            built.set_bounds(d.cx, low, high);
+        }
+        return;
+    }
+    unbuild(d.parts, d.node, d.cx);
+    d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+    let (this, node) = (d.host.this.clone(), d.node);
+    let mut slider = range_slider(caption.as_str().unwrap_or_default())
+        .range(lo, hi)
+        .values(low, high)
+        .min_gap(float(gap, 0.0))
+        .marks(truth(marks, false))
+        .on_change(move |ev, low, high| {
+            let Some(host) = this.upgrade() else { return };
+            let Ok(mut host) = host.try_borrow_mut() else {
+                return;
+            };
+            let value =
+                Value::record([Value::Float(f64::from(low)), Value::Float(f64::from(high))]);
+            host.fire(node, EventRoute::Changed, field(value), ev);
+        });
+    if let Some(step) = step.as_float().filter(|s| *s > 0.0) {
+        slider = slider.step(step as f32);
+    }
+    if let [low_name, high_name] = labels(names).as_slice() {
+        slider = slider.thumb_labels(low_name.clone(), high_name.clone());
+    }
+    if axis.as_int() == Some(1) {
+        slider = slider.vertical();
+    }
+    // An axis the node sizes the track fills; one it fits takes the
+    // slider's own length.
+    let fit = Sizing {
+        width: Length::Fit,
+        height: Length::Fit,
+    };
+    let own = d.cx.store.size_request(d.node).unwrap_or(fit);
+    let follow = |l: Length| match l {
+        Length::Fit => Length::Fit,
+        _ => Length::Fill { weight: 1.0 },
+    };
+    let mut style = SliderStyle {
+        size: Sizing {
+            width: follow(own.width),
+            height: follow(own.height),
+        },
+        ..Default::default()
+    };
+    if tint.as_int().is_some() {
+        style.fill = color(tint);
+    }
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let built = slider.style(style).build_parts(&mut build);
+    *d.parts = Some(Parts::Range(built));
+}
+
 /// The indices a list of ints holds, ascending, each once.
 fn indices(list: &Value) -> Vec<usize> {
     let mut at: Vec<usize> = match list {
@@ -3347,6 +3453,7 @@ enum Parts {
         end: Option<viso_ui::StateId>,
     },
     Wheel(WheelParts),
+    Range(RangeSliderParts),
     Search(SearchParts),
     Code(CodeParts),
     Tip(TooltipParts),
@@ -3373,6 +3480,7 @@ impl Parts {
             Parts::Tags(parts) => Some(parts.root()),
             Parts::Dated { root, .. } => Some(*root),
             Parts::Wheel(parts) => Some(parts.root()),
+            Parts::Range(parts) => Some(parts.root()),
             Parts::Search(parts) => Some(parts.root().id()),
             Parts::Code(parts) => Some(parts.root().id()),
             Parts::Tip(parts) => Some(parts.bubble()),

@@ -236,6 +236,9 @@ class Store {
   wheeling(el) {
     wheeling(el);
   }
+  ranging(el) {
+    ranging(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -349,6 +352,7 @@ export const show = {
   tags: P.tags,
   dated: P.dated,
   wheel: P.wheel,
+  ranged: P.ranged,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),

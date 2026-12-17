@@ -109,6 +109,9 @@ pub(super) enum Wire {
     /// Makes the element a wheel picker: its options scroll and snap under
     /// its band.
     WheelPicker,
+    /// Makes the element a range slider: its two range inputs keep their
+    /// gap and fill the track between them.
+    RangeSlider,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -219,6 +222,10 @@ pub(super) enum Prop {
     /// A wheel picker's `selected`, `options` or `label`: the option resting
     /// in its band, the options and its name.
     Wheel(&'static str),
+    /// A range slider's `value`, `min`, `max`, `step`, `min_gap`,
+    /// `thumb_labels` or `label`: where its thumbs stand, its bounds, its
+    /// step, how far apart its thumbs stay, their names and its name.
+    Ranged(&'static str),
     /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
@@ -2534,6 +2541,126 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a slider's axis, one running up the screen as `vx-vertical`,
+    /// and its tint, which fills the track.
+    fn slider_look(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        decls: &mut Vec<(&'static str, String)>,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        if let Some(axis) = control.axis
+            && let Fixed::Value(v) = self.fixed(axis, "the slider's axis", at)
+            && v.as_int() == Some(1)
+        {
+            el.classes.push("vx-vertical".to_owned());
+        }
+        if let Some(tint) = control.tint {
+            match self.fixed(tint, "the tint", at) {
+                Fixed::Changes => wires.push(Wire::Prop {
+                    entry: tint,
+                    prop: Prop::Var {
+                        name: "--vx-ink".to_owned(),
+                        token: VarToken::Color,
+                    },
+                }),
+                Fixed::Value(v) if v.as_int().is_some() => {
+                    decls.push(("--vx-ink", Fixed::Value(v).color()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Writes a range slider as two of the page's range inputs laid over
+    /// one track, named each for its thumb, the stretch between them filled
+    /// from `--vx-lo` to `--vx-hi`; the script keeps them `min_gap` apart.
+    fn range_slider(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        decls: &mut Vec<(&'static str, String)>,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-range-slider".to_owned());
+        el.attr("role", "group");
+        wires.push(Wire::RangeSlider);
+        self.slider_look(control, el, decls, wires, at);
+        let mut number = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::Ranged(name), what, at)
+                .and_then(|f| f.float())
+        };
+        let min = number(self, control.min, "min", "the slider's minimum");
+        let max = number(self, control.max, "max", "the slider's maximum");
+        let step = number(self, control.step, "step", "the slider's step").filter(|s| *s > 0.0);
+        let gap = number(
+            self,
+            control.fill_origin,
+            "min_gap",
+            "the thumbs' least gap",
+        );
+        let (lo, hi) = (min.unwrap_or(0.0), max.unwrap_or(1.0));
+        let value = match self.bind(wires, control.value, Prop::Ranged("value"), "the range", at) {
+            Some(Fixed::Value(v)) => match v.fields() {
+                Some([a, b]) => a.as_float().zip(b.as_float()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let names = match self.bind(
+            wires,
+            control.options,
+            Prop::Ranged("thumb_labels"),
+            "the thumbs' names",
+            at,
+        ) {
+            Some(Fixed::Value(Value::List(items))) if items.len() == 2 => {
+                [text_of(&items[0]), text_of(&items[1])]
+            }
+            _ => ["Minimum".to_owned(), "Maximum".to_owned()],
+        };
+        if control.semantics.label.is_none()
+            && let Some(label) = self
+                .bind(
+                    wires,
+                    control.caption,
+                    Prop::Ranged("label"),
+                    "the label",
+                    at,
+                )
+                .map(|f| f.text())
+                .filter(|l| !l.is_empty())
+        {
+            el.attr("aria-label", &label);
+        }
+        if let Some(gap) = gap.filter(|g| *g > 0.0) {
+            el.attr("data-min-gap", &css::number(gap));
+        }
+        let (low, high) = value.unwrap_or((lo, hi));
+        let (low, high) = (low.min(high), high.max(low));
+        if hi > lo {
+            let at = |v: f64| css::number(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+            decls.push(("--vx-lo", at(low)));
+            decls.push(("--vx-hi", at(high)));
+        }
+        let mut markup = String::new();
+        for (part, v, name) in [("low", low, &names[0]), ("high", high, &names[1])] {
+            markup.push_str(&format!(
+                "<input type=\"range\" class=\"vx-range-thumb\" data-part=\"{part}\" min=\"{}\" max=\"{}\" step=\"{}\" value=\"{}\" aria-label=\"",
+                css::number(lo),
+                css::number(hi),
+                step.map_or_else(|| "any".to_owned(), css::number),
+                css::number(v),
+            ));
+            escape_attr(name, &mut markup);
+            markup.push_str("\">");
+        }
+        el.markup = Some(markup);
+    }
+
     /// Writes a wheel picker as a slider holding a column of its options
     /// that scrolls and snaps under a band.
     fn wheel(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
@@ -3560,29 +3687,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                         decls.push(("--vx-at", format!("{f}")));
                     }
                 }
-                // A slider running up the screen.
-                if let Some(axis) = control.axis
-                    && let Fixed::Value(v) = self.fixed(axis, "the slider's axis", at)
-                    && v.as_int() == Some(1)
-                {
-                    el.classes.push("vx-vertical".to_owned());
-                }
-                // A tint fills the track.
-                if let Some(tint) = control.tint {
-                    match self.fixed(tint, "the tint", at) {
-                        Fixed::Changes => wires.push(Wire::Prop {
-                            entry: tint,
-                            prop: Prop::Var {
-                                name: "--vx-ink".to_owned(),
-                                token: VarToken::Color,
-                            },
-                        }),
-                        Fixed::Value(v) if v.as_int().is_some() => {
-                            decls.push(("--vx-ink", Fixed::Value(v).color()));
-                        }
-                        _ => {}
-                    }
-                }
+                self.slider_look(control, el, decls, wires, at);
             }
             ControlKind::Progress | ControlKind::Ring | ControlKind::Spinner => {
                 let range = Range {
@@ -3629,6 +3734,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 self.dated(control, el, wires, at);
             }
             ControlKind::WheelPicker => self.wheel(control, el, wires, at),
+            ControlKind::RangeSlider => self.range_slider(control, el, decls, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [

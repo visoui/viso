@@ -231,6 +231,7 @@ export record TagsChanged { value: List<String> }
 export record DateChanged { value: Date }
 export record TimeChanged { value: Time }
 export record DateRangeChanged { value: DateRange }
+export record ValueRangeChanged { value: ValueRange }
 // A system back action about to pop a `RouterView`'s page.
 export record BackRequest {}
 
@@ -307,6 +308,8 @@ export record Time { hour: U32 = 0; minute: U32 = 0; second: U32 = 0 }
 export record DateTime { date: Date; time: Time }
 // The days from `start` to `end`, both held.
 export record DateRange { start: Date; end: Date }
+// The stretch from `low` to `high` a `RangeSlider` picks.
+export record ValueRange { low: F32; high: F32 }
 
 // Assets: only `asset("…")` makes an `ImageAsset` (a raster), which an `Image`
 // shows, an `SvgAsset`, which an `Svg` shows, a `VideoAsset` (MP4,

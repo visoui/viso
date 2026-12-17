@@ -1212,6 +1212,22 @@ impl RangeCalendar :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_
 impl RangeCalendar :: pub fn range(&self) -> Option<DateRange>
 impl RangeCalendar :: pub fn style(mut self, style: CalendarStyle) -> Self
 impl RangeCalendar :: pub fn value(mut self, range: DateRange) -> Self
+impl RangeSlider :: pub fn bind(mut self, low: StateId, high: StateId) -> Self
+impl RangeSlider :: pub fn bounds(&self) -> (f32, f32)
+impl RangeSlider :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> RangeSliderParts
+impl RangeSlider :: pub fn marks(mut self, marks: bool) -> Self
+impl RangeSlider :: pub fn min_gap(mut self, gap: f32) -> Self
+impl RangeSlider :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, f32, f32) + 'static) -> Self
+impl RangeSlider :: pub fn range(mut self, min: f32, max: f32) -> Self
+impl RangeSlider :: pub fn size(mut self, size: Sizing) -> Self
+impl RangeSlider :: pub fn step(mut self, step: f32) -> Self
+impl RangeSlider :: pub fn style(mut self, style: SliderStyle) -> Self
+impl RangeSlider :: pub fn thumb_labels(mut self, low: impl Into<String>, high: impl Into<String>) -> Self
+impl RangeSlider :: pub fn values(mut self, low: f32, high: f32) -> Self
+impl RangeSlider :: pub fn vertical(mut self) -> Self
+impl RangeSliderParts :: pub fn bounds(&self, s: &dyn PartWrites) -> (f32, f32)
+impl RangeSliderParts :: pub fn root(&self) -> NodeId
+impl RangeSliderParts :: pub fn set_bounds(&self, s: &mut StructureCx<'_>, low: f32, high: f32)
 impl ReactiveCounters :: pub fn dynamic_binding_eval(&self) -> u64
 impl ReactiveCounters :: pub fn dynamic_fallback_nodes(&self) -> u64
 impl ReactiveCounters :: pub fn dynamic_subscribe(&self) -> u64
@@ -2605,6 +2621,7 @@ pub fn parse_hex(text: &str) -> Option<Rgba>
 pub fn place( anchor: Rect, natural: Vec2, bounds: Rect, how: &Anchoring, rtl: bool, ) -> AnchorPlacement
 pub fn plane_input(ev: &mut EventCx<'_>, node: NodeId, focus: PlanePart) -> Option<PlaneInput>
 pub fn range_calendar(label: impl Into<String>) -> RangeCalendar
+pub fn range_slider(label: impl Into<String>) -> RangeSlider
 pub fn reconcile( store: &mut NodeStore, lists: &mut VirtualLists, states: &mut StateStore, bindings: &mut BindingTable, effects: &mut EffectStore, ) -> u32
 pub fn reconcile( store: &mut crate::component::NodeStore, edits: &mut TextEdits, geometry: Option<&dyn EditGeometry>, ) -> u32
 pub fn remeasure(tree: &mut impl LayoutTree, root: u32, scratch: &mut Vec<u32>) -> u32
@@ -2729,6 +2746,7 @@ pub mod plot
 pub mod pointer_lock
 pub mod progress
 pub mod qr
+pub mod range_slider
 pub mod reactive
 pub mod refresh
 pub mod reorder
@@ -3573,6 +3591,8 @@ pub struct RadiusScale :: pub large: f32
 pub struct RadiusScale :: pub medium: f32
 pub struct RadiusScale :: pub small: f32
 pub struct RangeCalendar
+pub struct RangeSlider
+pub struct RangeSliderParts
 pub struct ReactiveCounters
 pub struct ReactiveCycle
 pub struct ReactiveCycle :: pub across_frames: bool
@@ -3807,6 +3827,11 @@ pub struct SliderRange
 pub struct SliderRange :: pub max: f64
 pub struct SliderRange :: pub min: f64
 pub struct SliderRange :: pub step: Option<f64>
+pub struct SliderStyle
+pub struct SliderStyle :: pub fill: Rgba
+pub struct SliderStyle :: pub size: Sizing
+pub struct SliderStyle :: pub thumb: Rgba
+pub struct SliderStyle :: pub track: Rgba
 pub struct SpacingScale
 pub struct SpacingScale :: pub large: f32
 pub struct SpacingScale :: pub medium: f32

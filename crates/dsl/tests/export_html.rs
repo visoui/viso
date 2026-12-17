@@ -3767,3 +3767,74 @@ fn date_ranges_export_as_a_banded_month_and_two_of_the_page_s_date_fields() {
         "{dom}"
     );
 }
+
+const PRICED: &str = r#"
+export component Priced {
+    state price = ValueRange { low: 100.0, high: 300.0 };
+    state moves = 0;
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            RangeSlider {
+                width: 400dp;
+                label: "Price";
+                min: 0.0;
+                max: 500.0;
+                step: 10.0;
+                min_gap: 50.0;
+                thumb_labels: ["Min price", "Max price"];
+                bind value <=> price;
+                on changed(e) { moves += 1; }
+            }
+            RangeSlider { label: "Fit" }
+            Button("Cheap") { on click { price = ValueRange { low: 0.0, high: 80.0 }; } }
+            Text("moves={moves} low={price.low} high={price.high}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_range_slider_exports_as_two_of_the_page_s_range_inputs_over_one_track() {
+    let page = export(PRICED, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-range-slider",
+        "role=\"group\"",
+        "aria-label=\"Price\"",
+        "data-min-gap=\"50\"",
+        "<input type=\"range\" class=\"vx-range-thumb\" data-part=\"low\" min=\"0\" max=\"500\" step=\"10\"",
+        "aria-label=\"Max price\"",
+        "<input type=\"range\" class=\"vx-range-thumb\" data-part=\"high\" min=\"0\" max=\"1\" step=\"any\" value=\"1\" aria-label=\"Maximum\">",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("ranging("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const [el, fit] = document.querySelectorAll(\".vx-range-slider\");\n\
+         const [lo, hi] = el.querySelectorAll(\".vx-range-thumb\");\n\
+         const cheap = [...document.querySelectorAll(\"button\")].find((b) => b.textContent === \"Cheap\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const box = () => el.getBoundingClientRect();\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(box().width, fit.getBoundingClientRect().width, el.style.getPropertyValue(\"--vx-lo\")); lo.value = \"400\"; lo.dispatchEvent(new Event(\"input\", {{ bubbles: true }})); }});\n\
+         at(200, () => {{ log.push(lo.value, said()); const b = box(); el.dispatchEvent(new PointerEvent(\"pointerdown\", {{ bubbles: true, button: 0, pointerId: 1, clientX: b.left + b.width * 0.96, clientY: b.top + b.height / 2 }})); }});\n\
+         at(300, () => {{ log.push(hi.value, said()); cheap.click(); }});\n\
+         at(400, () => {{ log.push(lo.value, hi.value, said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-range-slider", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"400/160/0.2/250/moves=1 low=250 high=300/480/moves=2 low=250 high=480/0/80/moves=2 low=0 high=80\""
+        ),
+        "{dom}"
+    );
+}

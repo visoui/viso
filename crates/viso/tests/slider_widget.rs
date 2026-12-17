@@ -429,6 +429,27 @@ fn a_range_keeps_its_thumbs_apart_each_a_slider_of_its_own() {
 }
 
 #[test]
+fn a_range_s_thumbs_keep_their_gap() {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let h = Rc::clone(&heard);
+    let mut s = Driven::new(
+        range_slider("Price")
+            .range(0.0, 100.0)
+            .values(20.0, 70.0)
+            .min_gap(10.0)
+            .size(Sizing::fill())
+            .on_change(move |_, lo, hi| h.borrow_mut().push((lo, hi))),
+    );
+    // The lower thumb carried past the upper stops ten short of it.
+    s.pointer(20.0, 12.0, PointerPhase::Down, false);
+    s.pointer(500.0, 12.0, PointerPhase::Move, false);
+    assert_eq!(heard.borrow().last(), Some(&(60.0, 70.0)));
+    s.pointer(500.0, 12.0, PointerPhase::Up, false);
+    s.key(Key::Right);
+    assert_eq!(heard.borrow().len(), 2, "the gap holds against the keys");
+}
+
+#[test]
 fn a_knob_turns_with_a_drag_up_and_names_its_value() {
     let heard = Rc::new(RefCell::new(Vec::new()));
     let h = Rc::clone(&heard);

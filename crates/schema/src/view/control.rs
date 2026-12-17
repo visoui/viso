@@ -261,11 +261,14 @@ pub enum ControlKind {
     /// range calendar below it; parts the framework builds inside it.
     /// Reports each range picked.
     DateRangePicker = 63,
+    /// `RangeSlider`: a stretch of `min..=max` picked between two thumbs on
+    /// one track; parts the framework builds inside it. Reports each change.
+    RangeSlider = 64,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 64] = [
+    pub const ALL: [ControlKind; 65] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -330,6 +333,7 @@ impl ControlKind {
         ControlKind::WheelPicker,
         ControlKind::RangeCalendar,
         ControlKind::DateRangePicker,
+        ControlKind::RangeSlider,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -385,6 +389,7 @@ impl ControlKind {
             "WheelPicker" => ControlKind::WheelPicker,
             "RangeCalendar" => ControlKind::RangeCalendar,
             "DateRangePicker" => ControlKind::DateRangePicker,
+            "RangeSlider" => ControlKind::RangeSlider,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -448,6 +453,7 @@ impl ControlKind {
                 | ControlKind::WheelPicker
                 | ControlKind::RangeCalendar
                 | ControlKind::DateRangePicker
+                | ControlKind::RangeSlider
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -496,6 +502,7 @@ impl ControlKind {
                 | ControlKind::WheelPicker
                 | ControlKind::RangeCalendar
                 | ControlKind::DateRangePicker
+                | ControlKind::RangeSlider
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -529,6 +536,7 @@ impl ControlKind {
                     | ControlKind::WheelPicker
                     | ControlKind::RangeCalendar
                     | ControlKind::DateRangePicker
+                    | ControlKind::RangeSlider
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -573,6 +581,7 @@ impl ControlKind {
                     | ControlKind::TimePicker
                     | ControlKind::RangeCalendar
                     | ControlKind::DateRangePicker
+                    | ControlKind::RangeSlider
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -767,7 +776,8 @@ impl ControlKind {
                 | ControlKind::DatePicker
                 | ControlKind::TimePicker
                 | ControlKind::RangeCalendar
-                | ControlKind::DateRangePicker,
+                | ControlKind::DateRangePicker
+                | ControlKind::RangeSlider,
                 "value",
             )
             | (ControlKind::WheelPicker, "selected")
@@ -852,7 +862,8 @@ impl ControlKind {
                 | ControlKind::Stepper
                 | ControlKind::Segmented
                 | ControlKind::Slider
-                | ControlKind::Knob,
+                | ControlKind::Knob
+                | ControlKind::RangeSlider,
                 "tint",
             ) => ControlInput::Tint,
             (ControlKind::Badge, "count") | (ControlKind::Avatar, "image") => ControlInput::Value,
@@ -880,6 +891,7 @@ impl ControlKind {
                 | ControlKind::WheelPicker
                 | ControlKind::RangeCalendar
                 | ControlKind::DateRangePicker
+                | ControlKind::RangeSlider
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Meter
@@ -899,7 +911,8 @@ impl ControlKind {
                 | ControlKind::DatePicker
                 | ControlKind::TimePicker
                 | ControlKind::RangeCalendar
-                | ControlKind::DateRangePicker,
+                | ControlKind::DateRangePicker
+                | ControlKind::RangeSlider,
                 "min",
             ) => ControlInput::Min,
             (
@@ -911,7 +924,8 @@ impl ControlKind {
                 | ControlKind::DatePicker
                 | ControlKind::TimePicker
                 | ControlKind::RangeCalendar
-                | ControlKind::DateRangePicker,
+                | ControlKind::DateRangePicker
+                | ControlKind::RangeSlider,
                 "max",
             ) => ControlInput::Max,
             (
@@ -933,14 +947,17 @@ impl ControlKind {
                 ControlKind::Slider
                 | ControlKind::Knob
                 | ControlKind::Number
-                | ControlKind::Stepper,
+                | ControlKind::Stepper
+                | ControlKind::RangeSlider,
                 "step",
             ) => ControlInput::Step,
             (ControlKind::Stepper, "value") => ControlInput::Value,
             (ControlKind::Stepper, "wrap") => ControlInput::Wrap,
             (ControlKind::Slider | ControlKind::Knob, "origin") => ControlInput::FillOrigin,
-            (ControlKind::Slider, "marks") => ControlInput::Marks,
-            (ControlKind::Slider, "axis") => ControlInput::Axis,
+            (ControlKind::Slider | ControlKind::RangeSlider, "marks") => ControlInput::Marks,
+            (ControlKind::Slider | ControlKind::RangeSlider, "axis") => ControlInput::Axis,
+            (ControlKind::RangeSlider, "min_gap") => ControlInput::FillOrigin,
+            (ControlKind::RangeSlider, "thumb_labels") => ControlInput::Options,
             (ControlKind::Number, "precision") => ControlInput::Precision,
             (ControlKind::Asset | ControlKind::Video | ControlKind::Camera, "fit") => {
                 ControlInput::Fit
@@ -1055,6 +1072,7 @@ impl ControlKind {
             ControlKind::WheelPicker => "WheelPicker",
             ControlKind::RangeCalendar => "RangeCalendar",
             ControlKind::DateRangePicker => "DateRangePicker",
+            ControlKind::RangeSlider => "RangeSlider",
         }
     }
 
@@ -1072,7 +1090,7 @@ pub fn widget_role(widget: &str) -> Option<Role> {
         "Button" | "ReorderHandle" => Role::Button,
         "Toggle" | "CheckBox" | "Chip" => Role::CheckBox,
         "Slider" | "Knob" => Role::Slider,
-        "ColorPicker" => Role::Group,
+        "ColorPicker" | "RangeSlider" => Role::Group,
         "TextInput" => Role::TextField,
         "NumberField" | "Stepper" => Role::SpinButton,
         "Tabs" => Role::TabList,

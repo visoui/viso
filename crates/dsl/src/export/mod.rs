@@ -549,6 +549,18 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-knob { appearance: none; -webkit-appearance: none; width: 40px; height: 40px; border-radius: 50%; cursor: grab; background: radial-gradient(circle, #fff 0 52%, transparent 53%), conic-gradient(from 225deg, var(--vx-ink, var(--colors-primary)) calc(var(--vx-at, 0) * 270deg), color-mix(in srgb, currentColor 25%, transparent) 0 270deg, transparent 0); }
 .vx-knob::-webkit-slider-thumb { -webkit-appearance: none; width: 0; height: 0; }
 .vx-knob::-moz-range-thumb { width: 0; height: 0; border: 0; }
+.vx-flex.vx-range-slider { display: block; position: relative; box-sizing: border-box; touch-action: none; --vx-to: right; --vx-track: color-mix(in srgb, currentColor 25%, transparent); }
+:where(.vx-range-slider) { width: 160px; height: 24px; }
+:where(.vx-range-slider.vx-vertical) { width: 24px; height: 160px; }
+.vx-range-slider:dir(rtl) { --vx-to: left; }
+.vx-range-slider.vx-vertical { --vx-to: top; }
+.vx-range-slider::before { content: \"\"; position: absolute; inset-inline: 10px; inset-block-start: calc(50% - 2px); block-size: 4px; border-radius: 2px; pointer-events: none; background: linear-gradient(to var(--vx-to), var(--vx-track) calc(var(--vx-lo, 0) * 100%), var(--vx-ink, var(--colors-primary)) 0 calc(var(--vx-hi, 1) * 100%), var(--vx-track) 0); }
+.vx-range-thumb { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; appearance: none; -webkit-appearance: none; background: none; pointer-events: none; outline: none; }
+.vx-range-thumb.vx-over { z-index: 1; }
+.vx-range-thumb::-webkit-slider-thumb { -webkit-appearance: none; pointer-events: auto; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.3); cursor: grab; }
+.vx-range-thumb::-moz-range-thumb { pointer-events: auto; width: 20px; height: 20px; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.3); cursor: grab; }
+.vx-range-thumb:focus-visible::-webkit-slider-thumb { outline: 2px solid #417ed9; outline-offset: 1px; }
+.vx-range-thumb:focus-visible::-moz-range-thumb { outline: 2px solid #417ed9; outline-offset: 1px; }
 .vx-image { display: block; object-fit: contain; }
 .vx-video { display: block; object-fit: contain; }
 .vx-layer { position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; color: inherit; z-index: 1; }

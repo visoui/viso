@@ -87,6 +87,7 @@ pub mod plot;
 pub mod pointer_lock;
 pub mod progress;
 pub mod qr;
+pub mod range_slider;
 mod rasterize;
 pub mod reactive;
 pub mod refresh;

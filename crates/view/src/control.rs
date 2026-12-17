@@ -90,6 +90,7 @@ impl Drive for Control {
             | ControlKind::WheelPicker
             | ControlKind::RangeCalendar
             | ControlKind::DateRangePicker
+            | ControlKind::RangeSlider
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

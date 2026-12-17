@@ -253,6 +253,23 @@ const SLIDER: &[WidgetProperty] = &[
     look("tint", "Option<Color>"),
 ];
 
+/// A `RangeSlider`'s picked `value` stretch within `min..=max`, on a grid
+/// of `step` when it has one; how far apart its thumbs stay (`min_gap`),
+/// whether it `marks` each step, the `axis` it runs along, the names of its
+/// two thumbs, the `label` that names it and the `tint` it fills with.
+const RANGE_SLIDER: &[WidgetProperty] = &[
+    two_way("value", "ValueRange"),
+    prop("min", "F32"),
+    prop("max", "F32"),
+    prop("step", "Option<F32>"),
+    prop("min_gap", "F32"),
+    prop("marks", "Bool"),
+    prop("axis", "Axis"),
+    prop("thumb_labels", "List<String>"),
+    prop("label", "String").localizable(),
+    look("tint", "Option<Color>"),
+];
+
 /// A `Knob`'s `value` within `min..=max`, on a grid of `step` when it has
 /// one; the value its ring fills `origin` from and the `tint` it fills with.
 const KNOB: &[WidgetProperty] = &[
@@ -725,6 +742,7 @@ const CHIP_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::signal("removed"),
 ];
 const SLIDER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "SliderChanged")];
+const VALUE_RANGE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ValueRangeChanged")];
 const COLOR_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ColorChanged")];
 const ROUTER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("back_requested", "BackRequest")];
 const TEXT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "TextChanged")];
@@ -1002,6 +1020,13 @@ pub const STANDARD: &[NativeWidget] = &[
         .events(&[SLIDER_EVENTS, STANDARD_EVENTS])
         .interactive(),
     // Their parts are the framework's: they take no children.
+    layout(
+        "RangeSlider",
+        COLUMN,
+        &[RANGE_SLIDER, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[VALUE_RANGE_EVENTS, STANDARD_EVENTS])
+    .interactive(),
     layout("ComboBox", COLUMN, &[COMBO_BOX, LAYOUT, TRANSFORM, FOCUS])
         .events(&[TEXT_EVENTS, STANDARD_EVENTS])
         .interactive(),

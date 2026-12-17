@@ -623,6 +623,43 @@ fn the_range_calendar_takes_a_range_from_two_presses() {
     assert!(shows(&app, "2026-11-20 – 2026-11-23"), "read by the page");
 }
 
+/// The range slider's lower thumb, dragged past the upper, stops its gap
+/// short of it, and the page reads the range.
+#[test]
+fn the_range_slider_s_thumbs_keep_their_gap() {
+    let mut script = opened("sliders", 1180, 1600);
+    let app = drive(&script);
+    assert!(shows(&app, "$20 to $80"), "the range it starts on");
+    let store = app.store();
+    let track = find(store, app.root().unwrap(), Some(Role::Group), "Price").expect("the slider");
+    let r = store.world(track);
+    let along = |v: f32| (r.x + r.w * v / 100.0, r.y + r.h * 0.5);
+    script.push(mouse(
+        along(20.0),
+        PointerButtons::NONE,
+        PointerPhase::Moved,
+    ));
+    script.push(mouse(
+        along(20.0),
+        PointerButtons::PRIMARY,
+        PointerPhase::Down,
+    ));
+    script.push(mouse(
+        along(95.0),
+        PointerButtons::PRIMARY,
+        PointerPhase::Moved,
+    ));
+    script.push(mouse(
+        along(95.0),
+        PointerButtons::PRIMARY,
+        PointerPhase::Up,
+    ));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "range-slider");
+    assert!(shows(&app, "$70 to $80"), "ten short of the upper");
+}
+
 /// A rest on a toolbar button shows what it does in a bubble.
 #[test]
 fn a_toolbar_button_says_what_it_does_after_a_rest() {

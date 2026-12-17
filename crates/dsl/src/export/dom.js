@@ -1093,6 +1093,68 @@ const wheeling = (el) => {
   });
   requestAnimationFrame(() => el.$show(el.$at, false));
 };
+// A range slider: two of the page's range inputs over one track, the
+// stretch between their thumbs filled. Neither passes the other, and they
+// stay `data-min-gap` apart; a press on the track off the thumbs carries
+// the nearer one there and drags it. Each change is a `viso-values` with
+// both bounds.
+const ranging = (el) => {
+  if (el.$ranging) return;
+  el.$ranging = true;
+  const [lo, hi] = el.querySelectorAll(":scope > .vx-range-thumb");
+  if (!lo || !hi) return;
+  const gap = () => Number(el.dataset.minGap || 0);
+  el.$fill = () => {
+    const [a, b] = [Number(lo.min), Number(lo.max)];
+    const at = (v) => (b > a ? Math.min(Math.max((Number(v) - a) / (b - a), 0), 1) : 0);
+    el.style.setProperty("--vx-lo", String(at(lo.value)));
+    el.style.setProperty("--vx-hi", String(at(hi.value)));
+    // The lower thumb past the middle lies over the upper, so both can be
+    // taken where they meet.
+    lo.classList.toggle("vx-over", at(lo.value) > 0.5);
+  };
+  const keep = (moved) => {
+    const g = gap();
+    if (moved === lo && Number(lo.value) > Number(hi.value) - g) lo.value = String(Number(hi.value) - g);
+    if (moved === hi && Number(hi.value) < Number(lo.value) + g) hi.value = String(Number(lo.value) + g);
+    el.$fill();
+    const now = [Number(lo.value), Number(hi.value)];
+    if (el.$held && el.$held[0] === now[0] && el.$held[1] === now[1]) return;
+    el.$held = now;
+    el.dispatchEvent(new CustomEvent("viso-values", { detail: now }));
+  };
+  for (const input of [lo, hi]) input.addEventListener("input", () => keep(input));
+  el.addEventListener("pointerdown", (e) => {
+    if (e.target !== el || e.button !== 0) return;
+    const vertical = el.classList.contains("vx-vertical");
+    const rtl = getComputedStyle(el).direction === "rtl";
+    const value = (e) => {
+      const box = el.getBoundingClientRect();
+      let f = vertical ? (box.bottom - e.clientY) / box.height : (e.clientX - box.left) / box.width;
+      if (rtl && !vertical) f = 1 - f;
+      const [a, b] = [Number(lo.min), Number(lo.max)];
+      return a + Math.min(Math.max(f, 0), 1) * (b - a);
+    };
+    const v = value(e);
+    const input = Math.abs(v - Number(lo.value)) <= Math.abs(v - Number(hi.value)) && v <= Number(hi.value) ? lo : hi;
+    input.focus();
+    input.value = String(v);
+    keep(input);
+    try { el.setPointerCapture(e.pointerId); } catch {}
+    const move = (e) => { input.value = String(value(e)); keep(input); };
+    const end = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", end);
+      el.removeEventListener("pointercancel", end);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+    e.preventDefault();
+  });
+  el.$held = [Number(lo.value), Number(hi.value)];
+  el.$fill();
+};
 // The text a shortcut's chord, as `data-chord` holds it, shows: Apple's
 // modifier signs and key signs there, else the modifiers' names each
 // followed by `+`.
@@ -1792,6 +1854,30 @@ const P = {
       const at = v === null ? 0 : Number(v);
       if (at !== el.$at) el.$show(at, true);
     }
+  },
+  // A range slider's bounds, its least and greatest values, its step, its
+  // thumbs' gap, their names or its name.
+  ranged(el, v, name) {
+    ranging(el);
+    const [lo, hi] = el.querySelectorAll(":scope > .vx-range-thumb");
+    if (!lo || !hi) return;
+    if (name === "label") return attr(el, "aria-label", v === null || v === "" ? null : String(v));
+    if (name === "min_gap") attr(el, "data-min-gap", v === null ? null : String(v));
+    else if (name === "thumb_labels") {
+      const [a, b] = Array.isArray(v) && v.length === 2 ? v : ["Minimum", "Maximum"];
+      lo.setAttribute("aria-label", String(a));
+      hi.setAttribute("aria-label", String(b));
+    } else if (name === "value") {
+      if (!v) return;
+      const [a, b] = v.f.map(Number);
+      [lo.value, hi.value] = [String(Math.min(a, b)), String(Math.max(a, b))];
+      el.$held = [Number(lo.value), Number(hi.value)];
+    } else {
+      const unset = v === null || (name === "step" && !(Number(v) > 0));
+      const text = unset ? { min: "0", max: "1", step: "any" }[name] : String(v);
+      for (const input of [lo, hi]) input[name] = text;
+    }
+    el.$fill();
   },
   // A menu's placement, or a menu item's or title's label or mark.
   menu(el, v, name) {
@@ -3250,6 +3336,10 @@ const listen = (el, route, capture, control, fire) => {
       popping(el);
       el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
     }
+    else if (control === CONTROL.RangeSlider) {
+      ranging(el);
+      el.addEventListener("viso-values", (e) => fire(rec([rec(e.detail)])), capture);
+    }
     else if (control === CONTROL.Slider || control === CONTROL.Knob) el.addEventListener("input", () => { knob(el); fire(rec([Number(el.value)])); }, capture);
     else if (control === CONTROL.ColorPicker) el.addEventListener("input", (e) => { if (e.target !== el) fire(rec([picked(el)])); }, capture);
     else if (control === CONTROL.ComboBox) {
@@ -3511,6 +3601,7 @@ const sync = (el, control, value) => {
     if (value) P.dated(el, v, "value");
   }
   else if (control === CONTROL.WheelPicker) { if (value) P.wheel(el, v, "selected"); }
+  else if (control === CONTROL.RangeSlider) { if (value) P.ranged(el, v, "value"); }
   else if (v !== null) P.input(el, v);
 };
 
