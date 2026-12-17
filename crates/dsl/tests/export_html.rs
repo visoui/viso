@@ -4084,3 +4084,85 @@ fn a_timeline_and_icons_export_as_a_list_on_a_rail_and_inline_svgs() {
         "{dom}"
     );
 }
+
+const DIAL: &str = r#"
+export component Dial {
+    state saved = 0
+    state picked = "none"
+    state made = -1
+    state caption = "Save"
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            SplitButton(caption) {
+                on triggered { saved += 1; caption = "Saved" }
+                MenuItem("Save as") { on triggered { picked = "as" } }
+                Separator {}
+                MenuItem("Save all") { on triggered { picked = "all" } }
+            }
+            SpeedDial("Create") {
+                actions: ["Photo", "Note"]
+                on selected_changed(e) { made = e.value as I64 }
+            }
+            Text("{saved} {picked} {made}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_split_button_and_a_speed_dial_export_as_a_menu_on_a_chevron_and_a_column_of_actions() {
+    let page = export(DIAL, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-menu vx-split",
+        "data-menu=\"anchored\"",
+        "<button type=\"button\" class=\"vx-split-main\">",
+        "class=\"vx-split-more\" aria-label=\"More actions\" aria-haspopup=\"menu\"",
+        "vx-menu-panel",
+        "vx-speed-dial",
+        "class=\"vx-dial-action\" data-at=\"1\" aria-label=\"Note\"",
+        "class=\"vx-dial-main\" aria-expanded=\"false\" aria-label=\"Create\"",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["menuing(", "dialing(", "P.menu("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const split = document.querySelector(\".vx-split\");\n\
+         const main = split.querySelector(\".vx-split-main\");\n\
+         const more = split.querySelector(\".vx-split-more\");\n\
+         const panel = split.querySelector(\".vx-menu-panel\");\n\
+         const items = () => [...panel.querySelectorAll(\".vx-menu-item\")];\n\
+         const dial = document.querySelector(\".vx-speed-dial\");\n\
+         const acts = () => dial.querySelector(\".vx-dial-actions\");\n\
+         const dialMain = dial.querySelector(\".vx-dial-main\");\n\
+         const said = () => document.querySelector(\".vx-text\").textContent;\n\
+         const shown = () => panel.matches(\":popover-open\");\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(said(), shown(), more.getAttribute(\"aria-expanded\")); main.click(); }});\n\
+         at(200, () => {{ log.push(said(), main.textContent, shown()); more.click(); }});\n\
+         at(300, () => {{ log.push(shown(), more.getAttribute(\"aria-expanded\"), items().length); items()[1].click(); }});\n\
+         at(400, () => {{ log.push(said(), shown(), more.getAttribute(\"aria-expanded\")); main.focus(); main.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"ArrowDown\", bubbles: true }})); }});\n\
+         at(500, () => {{ log.push(shown(), document.activeElement === items()[0]); document.activeElement.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"Escape\", bubbles: true }})); }});\n\
+         at(600, () => {{ log.push(shown(), document.activeElement === main, acts().hidden); dialMain.click(); }});\n\
+         at(700, () => {{ log.push(acts().hidden, dialMain.textContent, dialMain.getAttribute(\"aria-expanded\")); dial.querySelector(\".vx-dial-action[data-at='1'] .vx-dial-caption\").click(); }});\n\
+         at(800, () => {{ log.push(said(), acts().hidden, dialMain.textContent); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-dial", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"0 none -1/false/false/1 none -1/Saved/false/true/true/2/1 all -1/false/false/true/true/false/true/true/false/×/true/1 all 1/true/+\""
+        ),
+        "{dom}"
+    );
+}

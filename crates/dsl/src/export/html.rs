@@ -123,6 +123,9 @@ pub(super) enum Wire {
     /// Makes the element a placeholder: its first child is announced as
     /// the progress it stands for.
     Placeholder,
+    /// Makes the element a speed dial: its main button opens and shuts its
+    /// actions, which report.
+    SpeedDial,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -243,6 +246,8 @@ pub(super) enum Prop {
     Paged(&'static str),
     /// A breadcrumb's `steps`, `max_shown` or `separator`.
     Crumbs(&'static str),
+    /// A speed dial's `label` or `actions`.
+    Dial(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
     Skeleton(&'static str),
     /// A placeholder's `loading` or `label`.
@@ -2883,6 +2888,86 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a split button as a menu whose anchor is its chevron: its main
+    /// half a button of its caption, the chevron beside it opening the
+    /// panel its items gather into, below the whole button.
+    fn split_button(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        wires.push(Wire::Menu);
+        el.attr("data-menu", "anchored");
+        el.classes
+            .extend(["vx-menu".to_owned(), "vx-split".to_owned()]);
+        el.attr("role", "group");
+        let caption = self
+            .bind(
+                wires,
+                control.caption,
+                Prop::Menu("split"),
+                "the caption",
+                at,
+            )
+            .map(|f| f.text())
+            .unwrap_or_default();
+        let mut markup = String::from("<button type=\"button\" class=\"vx-split-main\">");
+        escape_text(&caption, &mut markup);
+        markup.push_str("</button><button type=\"button\" class=\"vx-split-more\" aria-label=\"");
+        markup.push_str(SPLIT_MORE);
+        markup.push_str("\" aria-haspopup=\"menu\" aria-expanded=\"false\"><svg viewBox=\"0 0 16 16\" aria-hidden=\"true\">");
+        markup.push_str(&icon_path(Glyph::ChevronDown));
+        markup.push_str("</svg></button>");
+        el.markup = Some(markup);
+    }
+
+    /// Writes a speed dial as a group of its actions, hidden until its main
+    /// button opens them, each a button of a caption beside a round mark
+    /// that reports its index.
+    fn speed_dial(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-speed-dial".to_owned());
+        el.attr("role", "group");
+        wires.push(Wire::SpeedDial);
+        let label = self
+            .bind(wires, control.caption, Prop::Dial("label"), "the label", at)
+            .map(|f| f.text())
+            .unwrap_or_default();
+        let actions: Vec<String> = match self.bind(
+            wires,
+            control.options,
+            Prop::Dial("actions"),
+            "the actions",
+            at,
+        ) {
+            Some(Fixed::Value(Value::List(items))) => items.iter().map(text_of).collect(),
+            _ => Vec::new(),
+        };
+        let mut markup = String::from("<span class=\"vx-dial-actions\" hidden>");
+        for (i, action) in actions.iter().enumerate() {
+            markup.push_str(&format!(
+                "<button type=\"button\" class=\"vx-dial-action\" data-at=\"{i}\" aria-label=\""
+            ));
+            escape_attr(action, &mut markup);
+            markup.push_str("\"><span class=\"vx-dial-caption\">");
+            escape_text(action, &mut markup);
+            markup.push_str(
+                "</span><span class=\"vx-dial-act\" aria-hidden=\"true\">•</span></button>",
+            );
+        }
+        markup.push_str("</span><button type=\"button\" class=\"vx-dial-main\" aria-expanded=\"false\" aria-label=\"");
+        escape_attr(&label, &mut markup);
+        markup.push_str("\">+</button>");
+        el.markup = Some(markup);
+    }
+
     /// Writes a skeleton as a block of a quiet colour, a circle, or lines
     /// of text the last one short, that a band of light sweeps or that
     /// fades and comes back; it is hidden from assistive technology. An
@@ -4226,6 +4311,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::Rating => self.rating(control, el, decls, wires, at),
             ControlKind::Pagination => self.pagination(control, el, wires, at),
             ControlKind::Breadcrumb => self.breadcrumb(control, el, wires, at),
+            ControlKind::SplitButton => self.split_button(control, el, wires, at),
+            ControlKind::SpeedDial => self.speed_dial(control, el, wires, at),
             ControlKind::Skeleton => self.skeleton(node, control, el, wires, at),
             ControlKind::Placeholder => self.placeholder(control, el, wires, at),
             ControlKind::Banner | ControlKind::EmptyState => {
@@ -6260,6 +6347,9 @@ pub(super) fn write_html(nodes: &[Piece], regions: &[Region], out: &mut String) 
         }
     }
 }
+
+/// What a split button's chevron is named.
+const SPLIT_MORE: &str = "More actions";
 
 /// The SVG path drawing `glyph` in the current colour.
 fn icon_path(glyph: Glyph) -> String {

@@ -59,6 +59,8 @@ kinds! {
     Banner: Some(values::banner_parts), None;
     EmptyState: Some(values::empty_state_parts), None;
     Timeline: Some(values::timeline_parts), None;
+    SplitButton: Some(values::menus::split_button_parts), None;
+    SpeedDial: Some(values::speed_dial_parts), None;
     SearchField: Some(values::search_parts), None;
     CodeField: Some(values::code_parts), None;
     Tooltip: Some(values::tooltip_parts), None;

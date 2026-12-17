@@ -251,6 +251,9 @@ class Store {
   crumbing(el) {
     crumbing(el);
   }
+  dialing(el) {
+    dialing(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -368,6 +371,7 @@ export const show = {
   rated: P.rated,
   paged: P.paged,
   crumbs: P.crumbs,
+  dial: P.dial,
   skeleton: P.skeleton,
   loading: P.loading,
   notice: P.notice,

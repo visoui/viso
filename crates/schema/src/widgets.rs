@@ -184,6 +184,13 @@ const TEXT_STYLE: &[WidgetProperty] = &[
 
 const TEXT: &[WidgetProperty] = &[prop("text", "String").localizable().primary()];
 
+/// A `SpeedDial`'s `label`, what its main button is named, and the
+/// `actions` it opens above it, top to bottom.
+const SPEED_DIAL: &[WidgetProperty] = &[
+    prop("label", "String").localizable().primary(),
+    prop("actions", "List<String>"),
+];
+
 /// A `Text`'s pieces drawn each its own way, which replace its `text`, a
 /// span's `%` of the text's font size, and whether its text can be selected
 /// and copied.
@@ -856,7 +863,7 @@ const VIRTUAL_LIST_EVENTS: &[WidgetEvent] = &[
 const REORDER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("reordered", "ReorderEvent")];
 const SWIPE_ROW_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("full_swiped", "FullSwipeEvent")];
 const KEY_SHORTCUT_EVENTS: &[WidgetEvent] = &[WidgetEvent::signal("triggered")];
-/// An empty state's: its action was pressed.
+/// An empty state's or a split button's: its action was pressed.
 const ACTION_EVENTS: &[WidgetEvent] = &[WidgetEvent::signal("triggered")];
 /// A banner's: its action was pressed, or its close button.
 const NOTICE_EVENTS: &[WidgetEvent] = &[
@@ -1063,6 +1070,19 @@ pub const STANDARD: &[NativeWidget] = &[
         &[TEXT, TEXT_STYLE, LAYOUT, TRANSFORM, FOCUS],
     )
     .interactive(),
+    // A split button's `MenuItem`s and `Separator`s are the menu its
+    // chevron opens; its parts are the framework's.
+    layout(
+        "SplitButton",
+        WidgetNode::Stack,
+        &[TEXT, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[ACTION_EVENTS, STANDARD_EVENTS])
+    .slots(CHILDREN)
+    .interactive(),
+    layout("SpeedDial", COLUMN, &[SPEED_DIAL, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
+        .interactive(),
     layout(
         "Toggle",
         WidgetNode::Leaf,

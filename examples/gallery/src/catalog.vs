@@ -177,7 +177,7 @@ export fn title(page: Route) -> String {
 export fn summary(page: Route) -> String {
     match page {
         Route::home => "Every widget and framework feature, with live samples."
-        Route::buttons => "Filled, tonal, outlined and text buttons; disabled; access keys; icon buttons."
+        Route::buttons => "Filled, tonal, outlined and text buttons; disabled; access keys; icon buttons; a split button and a speed dial."
         Route::toggles => "Check boxes, switches and radio groups, each bound both ways to a state."
         Route::chips => "Filter chips that select, input chips that remove, a tag field, and action chips."
         Route::sliders => "Sliders with steps, marks and an origin; a knob; steppers; a range slider; a star rating."
@@ -234,7 +234,7 @@ export fn summary(page: Route) -> String {
 export fn keywords(page: Route) -> String {
     match page {
         Route::home => ""
-        Route::buttons => "press click action"
+        Route::buttons => "press click action split menu speed dial fab"
         Route::toggles => "checkbox switch radio toggle"
         Route::chips => "chip tag filter tagfield token"
         Route::sliders => "slider knob stepper range rating stars"

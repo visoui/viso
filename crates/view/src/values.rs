@@ -63,6 +63,7 @@ use viso_ui::select::{Change as SelectChange, SelectOption, SelectParts, SelectS
 use viso_ui::shader::BrushProgram;
 use viso_ui::skeleton::{show_loading, skeleton_circle, skeleton_lines, skeleton_rect};
 use viso_ui::slider::{Slider as SliderMark, SliderRange, SliderShape, SliderStyle};
+use viso_ui::speed_dial::speed_dial;
 use viso_ui::tag_field::{TagFieldParts, TagFieldSpec, TagsChange};
 use viso_ui::text_shadow::TextShadow;
 use viso_ui::tooltip::{TooltipParts, TooltipStyle};
@@ -2327,6 +2328,24 @@ pub(crate) fn breadcrumb_parts(d: &mut Delivery<'_, '_>) {
     let path = path.on_select(move |ev, at| fire(ev, Value::Int(at as i64)));
     let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
     let root = path.build_parts(&mut build);
+    *d.parts = Some(Parts::Built(root));
+}
+
+/// A speed dial's main button and actions, built again as its label or
+/// actions change; the action picked is reported by its index.
+pub(crate) fn speed_dial_parts(d: &mut Delivery<'_, '_>) {
+    let [label, actions] = shown!(d.showing, Caption, Options);
+    if kept(d, &[ControlInput::Caption, ControlInput::Options]) {
+        return;
+    }
+    clear(d);
+    let mut dial = speed_dial(label.as_str().unwrap_or_default());
+    for (at, caption) in labels(actions).into_iter().enumerate() {
+        let fire = firing(d, EventRoute::SelectedChanged);
+        dial = dial.action(caption, move |ev| fire(ev, Value::Int(at as i64)));
+    }
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let root = dial.build_parts(&mut build);
     *d.parts = Some(Parts::Built(root));
 }
 

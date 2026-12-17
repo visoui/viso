@@ -590,7 +590,6 @@ impl Slider :: pub fn step(mut self, step: f32) -> Self
 impl Slider :: pub fn style(mut self, style: SliderStyle) -> Self
 impl Slider :: pub fn value(mut self, value: f32) -> Self
 impl Slider :: pub fn vertical(mut self) -> Self
-impl SpeedDial :: pub fn action( mut self, caption: impl Into<String>, run: impl FnMut(&mut EventCx<'_>) + 'static, ) -> Self
 impl Spinner :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Spinner :: pub fn side(mut self, side: f32) -> Self
 impl Spinner :: pub fn tint(mut self, tint: Rgba) -> Self
@@ -913,7 +912,6 @@ pub fn separator() -> MenuEntry
 pub fn sheet() -> Sheet
 pub fn shortcut_of(ev: &KeyEvent) -> Option<Shortcut>
 pub fn slider(label: impl Into<String>) -> Slider
-pub fn speed_dial(label: impl Into<String>) -> SpeedDial
 pub fn spinner() -> Spinner
 pub fn split_button(caption: impl Into<String>) -> SplitButton
 pub fn splitter(label: impl Into<String>) -> Splitter
@@ -1293,7 +1291,6 @@ pub struct Shortcut :: pub key: Key
 pub struct Shortcut :: pub modifiers: Modifiers
 pub struct ShownDialog
 pub struct Slider
-pub struct SpeedDial
 pub struct Spinner
 pub struct SplitButton
 pub struct Splitter
@@ -1505,5 +1502,6 @@ pub use viso_ui::search_field::SearchFieldStyle
 pub use viso_ui::select::
 pub use viso_ui::skeleton::
 pub use viso_ui::slider::SliderStyle
+pub use viso_ui::speed_dial::
 pub use viso_ui::tooltip::
 pub use viso_ui::wheel_picker::

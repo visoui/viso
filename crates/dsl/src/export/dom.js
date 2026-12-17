@@ -1294,6 +1294,49 @@ const crumbing = (el) => {
     } else if (b.dataset.at) el.dispatchEvent(new CustomEvent("viso-step", { detail: Number(b.dataset.at) }));
   });
 };
+// A speed dial: its main button opens and shuts the column of its actions
+// above it, turning its plus into a cross; an action pressed shuts it and
+// is a `viso-step` of its index; Escape shuts it, the focus back on the
+// main button.
+const dialing = (el) => {
+  if (el.$dialing) return;
+  el.$dialing = true;
+  const list = () => el.querySelector(":scope > .vx-dial-actions");
+  const main = () => el.querySelector(":scope > .vx-dial-main");
+  const set = (open) => {
+    const l = list(), m = main();
+    if (l) l.hidden = !open;
+    if (m) { attr(m, "aria-expanded", open ? "true" : "false"); m.textContent = open ? "\u00d7" : "+"; }
+  };
+  el.$render = (actions) => {
+    list()?.replaceChildren(...actions.map((action, i) => {
+      const b = Object.assign(document.createElement("button"), { type: "button", className: "vx-dial-action" });
+      b.dataset.at = String(i);
+      b.setAttribute("aria-label", action);
+      const mark = Object.assign(document.createElement("span"), { className: "vx-dial-act", textContent: "\u2022" });
+      mark.setAttribute("aria-hidden", "true");
+      b.append(Object.assign(document.createElement("span"), { className: "vx-dial-caption", textContent: action }), mark);
+      return b;
+    }));
+  };
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest?.("button");
+    if (!b || !el.contains(b)) return;
+    if (b.classList.contains("vx-dial-main")) set(list()?.hidden ?? false);
+    else if (b.dataset.at) {
+      set(false);
+      main()?.focus({ preventScroll: true });
+      el.dispatchEvent(new CustomEvent("viso-step", { detail: Number(b.dataset.at) }));
+    }
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || list()?.hidden !== false) return;
+    e.preventDefault();
+    e.stopPropagation();
+    set(false);
+    main()?.focus({ preventScroll: true });
+  });
+};
 // A placeholder announces its first child, the skeleton, as the progress
 // it stands for, named by its label.
 const placeholding = (el) => {
@@ -1388,11 +1431,15 @@ const accessKey = (label) => {
 // the items and into and out of submenus and along the bar's titles;
 // Enter, Space or a press picks one, which closes the menu and reports
 // `viso-triggered` (and `viso-checked` for a marked one); Escape closes a
-// level, a press outside or the focus leaving all of them.
+// level, a press outside or the focus leaving all of them. A split button's
+// anchor is its chevron, its panel below the whole button, and Down or Up
+// on its main half opens it too.
 const menuing = (root) => {
   if (root.$menuing) return;
   root.$menuing = true;
   const how = root.dataset.menu;
+  const split = root.classList.contains("vx-split");
+  const more = () => root.querySelector(":scope > .vx-split-more");
   const open = [];
   let back = null, rest = 0;
   const isItem = (c) => c.classList.contains("vx-menu-item");
@@ -1400,8 +1447,9 @@ const menuing = (root) => {
   const own = (el) => [...el.children].find((c) => c.classList.contains("vx-menu-panel"));
   const usable = (panel) => [...panel.children].filter((c) => isItem(c) && c.getClientRects().length && !off(c));
   const titles = () => [...root.children].filter((c) => isTitle(c) && !off(c));
-  const anchor = () => [...root.children].filter((c) => !c.classList.contains("vx-menu-panel") && c.tagName !== "TEMPLATE");
+  const anchor = () => [...root.children].filter((c) => !c.classList.contains("vx-menu-panel") && !c.classList.contains("vx-split-main") && c.tagName !== "TEMPLATE");
   const anchorRect = () => {
+    if (split) return root.getBoundingClientRect();
     const rects = anchor().map((c) => c.getBoundingClientRect()).filter((r) => r.width || r.height);
     if (!rects.length) return root.getBoundingClientRect();
     const l = Math.min(...rects.map((r) => r.left)), t = Math.min(...rects.map((r) => r.top));
@@ -1435,6 +1483,7 @@ const menuing = (root) => {
     panel.style.top = y + "px";
     const owner = panel.parentElement;
     if (owner !== root) attr(owner, "aria-expanded", "true");
+    else if (split && more()) attr(more(), "aria-expanded", "true");
   };
   // Closes the panels from level `depth` on.
   const shut = (depth) => {
@@ -1444,6 +1493,7 @@ const menuing = (root) => {
       if (panel.matches(":popover-open")) panel.hidePopover();
       const owner = panel.parentElement;
       if (owner !== root) attr(owner, "aria-expanded", "false");
+      else if (split && more()) attr(more(), "aria-expanded", "false");
     }
   };
   const close = (refocus) => {
@@ -1610,6 +1660,11 @@ const menuing = (root) => {
       else if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") { done(); openTitle(e.target, "first"); }
       else if (e.key === "ArrowUp") { done(); openTitle(e.target, "last"); }
       else if (e.key === "Escape" && open.length) { done(); shut(0); }
+      return;
+    }
+    if (split && e.target.classList?.contains("vx-split-main") && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      done();
+      openRoot(anchorRect(), "below", e.key === "ArrowUp" ? "last" : "first");
       return;
     }
     if (how === "anchored" && anchor().some((c) => c.contains(e.target))) {
@@ -2105,6 +2160,13 @@ const P = {
     el.$steps ??= [...el.querySelectorAll(":scope > .vx-crumb, :scope > .vx-crumb-current")].map((n) => n.textContent);
     el.$render(el.$steps);
   },
+  // A speed dial's label, its main button's name, or its actions.
+  dial(el, v, name) {
+    dialing(el);
+    const main = el.querySelector(":scope > .vx-dial-main");
+    if (name === "label") { if (main) attr(main, "aria-label", v === null ? "" : String(v)); }
+    else el.$render(Array.isArray(v) ? v.map(String) : []);
+  },
   // A skeleton's shape, its lines or its look.
   skeleton(el, v, name) {
     if (name === "look") return attr(el, "data-look", Number(v ?? 0) === 1 ? "pulse" : null);
@@ -2164,10 +2226,14 @@ const P = {
     else for (const [k, x] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", String(width)], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]]) path.setAttribute(k, x);
     el.replaceChildren(path);
   },
-  // A menu's placement, or a menu item's or title's label or mark.
+  // A menu's placement, a menu item's or title's label or mark, or a split
+  // button's caption.
   menu(el, v, name) {
     if (name === "placement") attr(el, "data-placement", v === null ? null : String(v));
-    else if (name === "checked") attr(el, "aria-checked", truth(v) ? "true" : "false");
+    else if (name === "split") {
+      const main = el.querySelector(":scope > .vx-split-main");
+      if (main) main.textContent = v === null ? "" : String(v);
+    } else if (name === "checked") attr(el, "aria-checked", truth(v) ? "true" : "false");
     else {
       const [label, key] = accessKey(v === null ? "" : String(v));
       const span = el.querySelector(":scope > .vx-menu-label");
@@ -3688,7 +3754,7 @@ const listen = (el, route, capture, control, fire) => {
       const at = el.selectedIndex - 1;
       if (at >= 0) fire(rec([BigInt(at)]));
     }, capture);
-  } else if (route === 11 && control === CONTROL.Breadcrumb) {
+  } else if (route === 11 && (control === CONTROL.Breadcrumb || control === CONTROL.SpeedDial)) {
     crumbing(el);
     el.addEventListener("viso-step", (e) => fire(rec([BigInt(e.detail)])), capture);
   } else if (route === 11 && control === CONTROL.WheelPicker) {
@@ -3785,6 +3851,8 @@ const listen = (el, route, capture, control, fire) => {
     el.addEventListener("click", live((e) => { if (e.target.closest?.(".vx-notice-action")) fire(null); }), capture);
   } else if (route === 35 && control === CONTROL.Banner) {
     el.addEventListener("click", live((e) => { if (e.target.closest?.(".vx-notice-close")) fire(null); }), capture);
+  } else if (route === 43 && control === CONTROL.SplitButton) {
+    el.addEventListener("click", live((e) => { if (e.target.closest?.(".vx-split-main")?.parentElement === el) fire(null); }), capture);
   } else if (route === 43 && control === CONTROL.MenuItem) {
     el.addEventListener("viso-triggered", () => fire(null), capture);
   } else if (route === 43) {

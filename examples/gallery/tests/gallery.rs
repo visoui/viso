@@ -439,19 +439,56 @@ fn the_sharing_popover_opens_below_its_button_and_done_closes_it() {
     assert!(!shows(&drive(&script), card), "closed again");
 }
 
-/// What the page's readout of the last pick shows.
-fn last_picked(app: &DrivenApp<Gallery>) -> String {
-    fn walk(store: &NodeStore, id: NodeId) -> Option<String> {
+/// What the page's first readout named `name` shows.
+fn readout(app: &DrivenApp<Gallery>, name: &str) -> String {
+    fn walk(store: &NodeStore, id: NodeId, name: &str) -> Option<String> {
         let label = |id| store.semantics(id).and_then(|s| s.label.clone());
         let kids: Vec<NodeId> = store.arena().children(id).collect();
-        if let [name, value] = kids[..]
-            && label(name).as_deref() == Some("last picked")
+        if let [shown, value] = kids[..]
+            && label(shown).as_deref() == Some(name)
         {
             return label(value);
         }
-        kids.into_iter().find_map(|kid| walk(store, kid))
+        kids.into_iter().find_map(|kid| walk(store, kid, name))
     }
-    walk(app.store(), app.root().expect("mounted")).unwrap_or_default()
+    walk(app.store(), app.root().expect("mounted"), name).unwrap_or_default()
+}
+
+/// What the page's readout of the last pick shows.
+fn last_picked(app: &DrivenApp<Gallery>) -> String {
+    readout(app, "last picked")
+}
+
+/// The split button opens its menu from its chevron, an item reporting
+/// itself; the speed dial opens its actions, the one pressed reported.
+#[test]
+fn the_split_button_and_the_speed_dial_report_what_was_pressed() {
+    let mut script = opened("buttons", 1180, 2600);
+    assert!(!shows(&drive(&script), "Save a copy"), "shut at first");
+    then_click(&mut script, "More actions");
+    let app = drive(&script);
+    shoot(&app, "split-button");
+    assert!(shows(&app, "Save a copy"), "opened");
+    let (_, chevron) = center_of(&app, "More actions");
+    let (_, item) = center_of(&app, "Save as…");
+    assert!(item > chevron + 10.0, "below it: {item} vs {chevron}");
+    then_click(&mut script, "Save a copy");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "Last pressed"), "Save a copy");
+    assert!(!shows(&app, "Save all"), "closed by the pick");
+    assert!(!shows(&app, "Note"), "the dial is shut");
+    then_click(&mut script, "Create");
+    let app = drive(&script);
+    shoot(&app, "speed-dial");
+    assert!(shows(&app, "Note"), "the dial opened");
+    then_click(&mut script, "Note");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "Last pressed"), "Note");
+    let root = app.root().expect("mounted");
+    assert!(
+        find(app.store(), root, Some(Role::Button), "Note").is_none(),
+        "the pick shuts it"
+    );
 }
 
 /// The edit menu opens below its anchor and reports its picks, its check

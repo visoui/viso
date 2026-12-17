@@ -118,7 +118,9 @@ pub mod skeleton;
 pub mod slider;
 pub mod snap;
 mod sparse;
+pub mod speed_dial;
 pub mod spinner;
+pub mod split_button;
 pub mod state;
 #[cfg(feature = "hot-reload")]
 pub mod state_origin;

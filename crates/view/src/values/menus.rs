@@ -18,12 +18,15 @@ use viso_behavior::Value;
 use viso_schema::view::route::EventRoute;
 use viso_ui::menu::{
     self, BarState, Columns, Level, Mark, MarkCell, MenuBarStyle, MenuState, MenuStyle, Pick, Row,
-    RowSpec, TitleLook,
+    RowSpec, Start, TitleLook,
 };
 use viso_ui::mnemonic::Mnemonic;
+use viso_ui::press;
+use viso_ui::split_button::split_button;
 use viso_ui::{
-    AnchorAlign, Anchoring, BoxRules, BuildCx, CornerRadii, EventCx, LookValue, NodeId, NodeStore,
-    PointerPhase, Side, Span, SpanInset, StateId, StateValue, StructureCx, TextRequest, Vec2,
+    AnchorAlign, Anchoring, BoxRules, BuildCx, CornerRadii, EventCx, Key, LookValue, NodeId,
+    NodeStore, PointerPhase, Side, Span, SpanInset, StateId, StateValue, StructureCx, TextRequest,
+    Vec2,
 };
 
 use super::{Delivery, Parts, VALUE, at, placement, truth, unbuild};
@@ -109,6 +112,9 @@ struct TitleBuilt {
 /// What a root of menus made.
 struct Root {
     kind: RootKind,
+    /// The button that opens a `SplitButton`'s menu, announced as expanded
+    /// while it shows.
+    opener: Option<NodeId>,
     /// A `Menu`'s or `ContextMenu`'s menu.
     menu: Option<Built>,
     /// A `MenuBar`'s titles, and the bar built from them.
@@ -227,6 +233,7 @@ impl Menus {
                 root,
                 Root {
                     kind,
+                    opener: None,
                     menu: None,
                     titles: Vec::new(),
                     bar: None,
@@ -283,8 +290,14 @@ impl Menus {
                     .arena()
                     .children(root)
                     .find(|&kid| self.panel(kid).is_some());
+                let opener = self.root(root).and_then(|r| r.opener);
                 let menu = panel.map(|panel| {
                     let plan = self.plan(cx, panel, root, how, &style, true);
+                    if let Some(opener) = opener {
+                        let mut build =
+                            BuildCx::with_parent(cx.store, cx.states, cx.bindings, root);
+                        menu::announce_expanded(&mut build, opener, plan.open);
+                    }
                     let state = Rc::new(state_of(&plan, &|_| true));
                     Built { plan, state }
                 });
@@ -493,6 +506,76 @@ pub(crate) fn menu_root(d: &mut Delivery<'_, '_>) {
     };
     d.host.menus.set_root(d.node, RootKind::Anchored(how));
     d.host.menus.assemble(d.cx, d.node);
+}
+
+/// A split button builds its halves inside it, again as its caption
+/// changes, and is a root of menus: its chevron opens the menu its items
+/// gather into below the whole button, a key opening it with its first item
+/// lit, and Down or Up on either half opens it as on a menu's anchor. The
+/// main half closes the menu if it shows and reports `triggered`.
+pub(crate) fn split_button_parts(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [text] = shown!(s, Caption);
+    let node = d.node;
+    let live = d.parts.as_ref().is_some_and(|p| p.live(node, d.cx.store));
+    if !live || s.changed(CAPTION) {
+        unbuild(d.parts, node, d.cx);
+        d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+        let fire = super::signalling(d, EventRoute::Triggered);
+        let this = d.host.this.clone();
+        let (main, more, keys) = (this.clone(), this.clone(), this);
+        let parts = split_button(text.as_str().unwrap_or_default())
+            .on_click(move |ev| {
+                with_root(&main, node, ev, |state, ev| state.close(ev));
+                fire(ev);
+            })
+            .on_more(move |ev| {
+                with_root(&more, node, ev, |state, ev| {
+                    if state.is_open() {
+                        state.close(ev);
+                    } else {
+                        let keyed = ev.key().is_some();
+                        state.open(ev, None, keyed.then_some(Start::First), None);
+                    }
+                });
+            })
+            .keys(move |ev| {
+                if !matches!(press::pressed_key(ev), Some(Key::Down | Key::Up)) {
+                    return false;
+                }
+                with_root(&keys, node, ev, |state, ev| state.anchor_key(ev));
+                true
+            });
+        let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, node);
+        let built = parts.build_parts(&mut build);
+        *d.parts = Some(Parts::Built(built.root));
+        d.host
+            .menus
+            .set_root(node, RootKind::Anchored(MenuStyle::default().placement));
+        if let Some(r) = d.host.menus.root_mut(node) {
+            r.opener = Some(built.more.node.id());
+        }
+    }
+    d.host.menus.assemble(d.cx, node);
+}
+
+/// Runs `f` with the menu of root `root`, as it stands.
+fn with_root(
+    this: &std::rc::Weak<RefCell<ViewHost>>,
+    root: NodeId,
+    ev: &mut EventCx<'_>,
+    f: impl FnOnce(&MenuState, &mut EventCx<'_>),
+) {
+    let Some(host) = this.upgrade() else { return };
+    let state = {
+        let Ok(mut held) = host.try_borrow_mut() else {
+            return;
+        };
+        held.menus.menu(root, |n| ev.rect_of(n).is_some())
+    };
+    if let Some(state) = state {
+        f(&state, ev);
+    }
 }
 
 /// A `ContextMenu` is a root of menus that takes long presses.

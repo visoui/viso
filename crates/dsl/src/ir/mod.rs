@@ -1054,8 +1054,9 @@ impl<'a, 'l> Lowering<'a, 'l> {
     }
 
     /// Gathers a menu's items into its panel, after what it opens on; a menu
-    /// item's own items into its submenu's panel; and a menu bar's items
-    /// into its titles, each item's own items into its menu's panel.
+    /// item's or a split button's own items into the panel it opens; and a
+    /// menu bar's items into its titles, each item's own items into its
+    /// menu's panel.
     fn gather_menu(&mut self, control: ControlKind, children: &mut Vec<UiItem>, origin: TextRange) {
         let instance = self.instance();
         match control {
@@ -1066,6 +1067,20 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 if !entries.is_empty() {
                     children.push(menu_panel(entries, origin, instance));
                 }
+            }
+            ControlKind::SplitButton if !children.is_empty() => {
+                for item in children.iter().filter(|item| !is_entry(item)) {
+                    let at = match item {
+                        UiItem::Node(node) => node.origin,
+                        _ => origin,
+                    };
+                    self.unmount((
+                        at,
+                        "a split button holds only menu items and separators, the menu its chevron opens".to_string(),
+                    ));
+                }
+                let entries = std::mem::take(children);
+                children.push(menu_panel(entries, origin, instance));
             }
             ControlKind::MenuItem if !children.is_empty() => {
                 for item in children.iter().filter(|item| !is_entry(item)) {

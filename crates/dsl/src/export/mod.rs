@@ -608,6 +608,20 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-empty-state .vx-notice-message { font-size: 14px; opacity: 0.6; }
 .vx-empty-state .vx-notice-action { color: var(--colors-on-primary, #fff); background: var(--colors-primary); }
 .vx-empty-state .vx-notice-action:hover { background: color-mix(in srgb, var(--colors-primary) 88%, #000); }
+.vx-split { display: inline-flex; flex-direction: row; align-items: stretch; gap: 1px; }
+.vx-split-main, .vx-split-more, .vx-dial-act, .vx-dial-main { font: inherit; font-size: 14px; color: var(--colors-on-primary, #fff); background: var(--colors-primary, #417ed9); border: 0; margin: 0; border-radius: 6px; cursor: pointer; }
+.vx-split-main { padding: 6px 14px; }
+.vx-split-more { display: flex; align-items: center; padding: 0 8px; }
+.vx-split-more > svg { width: 14px; height: 14px; }
+.vx-split-main:hover, .vx-split-more:hover, .vx-dial-action:hover > .vx-dial-act, .vx-dial-main:hover { background: color-mix(in srgb, var(--colors-primary, #417ed9) 88%, #000); }
+.vx-split-main:active, .vx-split-more:active, .vx-dial-action:active > .vx-dial-act, .vx-dial-main:active { background: color-mix(in srgb, var(--colors-primary, #417ed9) 76%, #000); }
+.vx-flex.vx-speed-dial { align-items: flex-end; gap: 12px; }
+.vx-dial-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; padding-inline-end: 8px; }
+.vx-dial-actions[hidden] { display: none; }
+.vx-dial-action { display: flex; align-items: center; gap: 10px; font: inherit; color: inherit; background: none; border: 0; margin: 0; padding: 0; cursor: pointer; }
+.vx-dial-caption { font-size: 13px; }
+.vx-dial-act { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; font-size: 18px; }
+.vx-dial-main { width: 56px; height: 56px; border-radius: 50%; font-size: 25px; }
 .vx-flex.vx-timeline { list-style: none; margin: 0; padding: 0; align-items: stretch; --vx-rail: color-mix(in srgb, var(--colors-foreground, currentColor) 30%, transparent); }
 .vx-tl-entry { display: flex; gap: 12px; }
 .vx-tl-rail { display: flex; flex-direction: column; align-items: center; flex: none; }

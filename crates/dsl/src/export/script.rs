@@ -435,6 +435,7 @@ fn mount(
                         Prop::Rated(name) => format!("P.rated({el}, {value}, \"{name}\")"),
                         Prop::Paged(name) => format!("P.paged({el}, {value}, \"{name}\")"),
                         Prop::Crumbs(name) => format!("P.crumbs({el}, {value}, \"{name}\")"),
+                        Prop::Dial(name) => format!("P.dial({el}, {value}, \"{name}\")"),
                         Prop::Skeleton(name) => {
                             format!("P.skeleton({el}, {value}, \"{name}\")")
                         }
@@ -582,6 +583,9 @@ fn mount(
                 }
                 Wire::Breadcrumb => {
                     let _ = writeln!(out, "  crumbing({el});");
+                }
+                Wire::SpeedDial => {
+                    let _ = writeln!(out, "  dialing({el});");
                 }
                 Wire::Placeholder => {
                     let _ = writeln!(out, "  placeholding({el});");
@@ -746,6 +750,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::Rating
                     | Wire::Pagination
                     | Wire::Breadcrumb
+                    | Wire::SpeedDial
                     | Wire::Placeholder
                     | Wire::Sheet
                     | Wire::DragDrop

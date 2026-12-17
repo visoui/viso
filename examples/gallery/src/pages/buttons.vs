@@ -1,5 +1,6 @@
 // Buttons: the variants a design system gives them, a disabled state, the
-// access keys that press them from the keyboard, and buttons that are icons.
+// access keys that press them from the keyboard, buttons that are icons, a
+// split button and a speed dial.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note, Filled, Tonal, Outlined, Plain}
@@ -31,6 +32,11 @@ component IconButton {
             }
         }
     }
+}
+
+// The speed dial's action at `at`.
+fn dial_action(at: U32) -> String {
+    if at == 0 { "Photo" } else if at == 1 { "Note" } else { "Reminder" }
 }
 
 export component ButtonsPage {
@@ -158,6 +164,31 @@ export component ButtonsPage {
                         on click { pressed("Get started") }
                     }
                 }
+            }
+            Sample {
+                title: "Split button"
+                caption: "A SplitButton runs its main action from its caption and opens the others from its chevron: its MenuItem and Separator children are the menu, below the whole button. Down on either half opens it with its first item lit."
+                SplitButton("Save") {
+                    on triggered { pressed("Save") }
+                    MenuItem("Save as…") { on triggered { pressed("Save as…") } }
+                    MenuItem("Save a copy") { on triggered { pressed("Save a copy") } }
+                    Separator {}
+                    MenuItem("Save all") { on triggered { pressed("Save all") } }
+                }
+                Readout { label: "Last pressed"; value: last }
+            }
+            Sample {
+                title: "Speed dial"
+                caption: "A SpeedDial is a floating button that opens its actions stacked above it, its plus turning into a cross; the one pressed is reported by its index, and Escape or a second press shuts it."
+                Row {
+                    width: fill
+                    justify: end
+                    SpeedDial("Create") {
+                        actions: ["Photo", "Note", "Reminder"]
+                        on selected_changed(e) { pressed(dial_action(e.value)) }
+                    }
+                }
+                Readout { label: "Last pressed"; value: last }
             }
         }
     }

@@ -3,8 +3,8 @@
 //!
 //! The main half runs `on_click`; the chevron half opens a popup list of the
 //! other actions, each a menu item that runs and closes it. Both halves are
-//! focusable buttons, the chevron announced as expanded while its list is
-//! open; Down on the main half opens the list too.
+//! focusable buttons, built by [`viso_ui::split_button`]; Down on either
+//! opens the list too.
 //!
 //! ```
 //! use viso_widgets::split_button;
@@ -27,14 +27,13 @@
 
 use std::rc::Rc;
 
+use viso_ui::split_button::split_button as split_parts;
 use viso_ui::{
     Align, Axis, BoxStyle, BuildCx, ColorToken, Component, EventCx, Key, Role, Semantics,
 };
 
 use super::popup::{PopupHandle, popup};
-use super::pressable::{
-    Action, FlatLook, action, flat_button, flat_button_keys, pressed_key, stack,
-};
+use super::pressable::{Action, FlatLook, action, flat_button, pressed_key, stack};
 
 /// A main action beside a menu of others. See the [module docs](self).
 pub struct SplitButton {
@@ -73,7 +72,6 @@ impl SplitButton {
 impl Component for SplitButton {
     fn build(&self, cx: &mut BuildCx<'_>) {
         let handle: PopupHandle = cx.handle();
-        let (main, chevron) = (FlatLook::primary(), FlatLook::primary());
         let caption = self.caption.clone();
         let on_click = Rc::clone(&self.on_click);
         let items: Rc<[(String, Action)]> = self.items.clone().into();
@@ -81,27 +79,18 @@ impl Component for SplitButton {
             .handle(handle)
             .anchor(move |cx| {
                 let on_click = Rc::clone(&on_click);
-                cx.flex(stack(Axis::Row, 1.0, Align::Stretch), |cx| {
-                    flat_button_keys(cx, &caption, main, Role::Button, on_click, move |ev| {
+                split_parts(caption.as_str())
+                    .on_click(move |ev| (on_click.borrow_mut())(ev))
+                    .on_more(move |ev| handle.toggle(ev))
+                    .keys(move |ev| {
                         if pressed_key(ev) == Some(Key::Down) {
                             ev.stop_propagation();
                             handle.open(ev);
                             return true;
                         }
                         false
-                    });
-                    let flat = flat_button(
-                        cx,
-                        "▾",
-                        chevron,
-                        Role::Button,
-                        action(move |ev| handle.toggle(ev)),
-                    );
-                    cx.semantics(
-                        flat.node,
-                        Semantics::role(Role::Button).with_label("More actions"),
-                    );
-                });
+                    })
+                    .build_parts(cx);
             })
             .content(move |cx| {
                 let menu = cx.flex(stack(Axis::Column, 0.0, Align::Stretch), |cx| {

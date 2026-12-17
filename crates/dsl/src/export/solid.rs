@@ -629,10 +629,19 @@ impl Jsx<'_> {
         }
         let mut class_list: Vec<(String, String)> = Vec::new();
         let mut text = el.text.as_ref().map(|t| script::string(t));
-        if let Some(markup) = &el.markup {
-            attrs.push(format!("innerHTML={{{}}}", script::string(markup)));
-        }
         let mut refs: Vec<String> = Vec::new();
+        // Markup of an element with children goes in front of them, which
+        // `innerHTML` would replace.
+        match &el.markup {
+            Some(markup) if childless => {
+                attrs.push(format!("innerHTML={{{}}}", script::string(markup)));
+            }
+            Some(markup) => refs.push(format!(
+                "el.insertAdjacentHTML(\"afterbegin\", {});",
+                script::string(markup)
+            )),
+            None => {}
+        }
         let mut events: Vec<String> = Vec::new();
         let synced = wires.iter().any(|w| matches!(w, Wire::Sync { .. }));
         let echoed = wires.iter().any(|w| matches!(w, Wire::Echo { .. }));
@@ -754,6 +763,9 @@ impl Jsx<'_> {
                         Prop::Crumbs(name) => refs.push(format!(
                             "st.effect(() => show.crumbs(el, {v}, \"{name}\"));"
                         )),
+                        Prop::Dial(name) => {
+                            refs.push(format!("st.effect(() => show.dial(el, {v}, \"{name}\"));"))
+                        }
                         Prop::Skeleton(name) => refs.push(format!(
                             "st.effect(() => show.skeleton(el, {v}, \"{name}\"));"
                         )),
@@ -937,6 +949,7 @@ impl Jsx<'_> {
                 Wire::Rating => refs.push("st.rating(el);".to_owned()),
                 Wire::Pagination => refs.push("st.paging(el);".to_owned()),
                 Wire::Breadcrumb => refs.push("st.crumbing(el);".to_owned()),
+                Wire::SpeedDial => refs.push("st.dialing(el);".to_owned()),
                 Wire::Placeholder => refs.push("st.placeholding(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),

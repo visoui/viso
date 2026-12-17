@@ -294,11 +294,19 @@ pub enum ControlKind {
     /// `Icon`: a built-in glyph of its `name`, drawn to fill its box in
     /// its `tint`.
     Icon = 73,
+    /// `SplitButton`: a button running its main action, joined to a
+    /// chevron opening the menu its items gather into; parts the framework
+    /// builds inside it. Reports the main action.
+    SplitButton = 74,
+    /// `SpeedDial`: a floating button opening a column of labelled actions
+    /// above it; parts the framework builds inside it. Reports the action
+    /// picked, by its index.
+    SpeedDial = 75,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 74] = [
+    pub const ALL: [ControlKind; 76] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -373,6 +381,8 @@ impl ControlKind {
         ControlKind::EmptyState,
         ControlKind::Timeline,
         ControlKind::Icon,
+        ControlKind::SplitButton,
+        ControlKind::SpeedDial,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -438,6 +448,8 @@ impl ControlKind {
             "EmptyState" => ControlKind::EmptyState,
             "Timeline" => ControlKind::Timeline,
             "Icon" => ControlKind::Icon,
+            "SplitButton" => ControlKind::SplitButton,
+            "SpeedDial" => ControlKind::SpeedDial,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -505,6 +517,8 @@ impl ControlKind {
                 | ControlKind::Rating
                 | ControlKind::Pagination
                 | ControlKind::Breadcrumb
+                | ControlKind::SplitButton
+                | ControlKind::SpeedDial
                 | ControlKind::Banner
                 | ControlKind::EmptyState
                 | ControlKind::SearchField
@@ -559,6 +573,8 @@ impl ControlKind {
                 | ControlKind::Rating
                 | ControlKind::Pagination
                 | ControlKind::Breadcrumb
+                | ControlKind::SplitButton
+                | ControlKind::SpeedDial
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
@@ -600,6 +616,8 @@ impl ControlKind {
                     | ControlKind::Rating
                     | ControlKind::Pagination
                     | ControlKind::Breadcrumb
+                    | ControlKind::SplitButton
+                    | ControlKind::SpeedDial
                     | ControlKind::Skeleton
                     | ControlKind::Placeholder
                     | ControlKind::Banner
@@ -662,7 +680,8 @@ impl ControlKind {
                     | ControlKind::Segmented
                     | ControlKind::SelectField
                     | ControlKind::WheelPicker
-                    | ControlKind::Breadcrumb,
+                    | ControlKind::Breadcrumb
+                    | ControlKind::SpeedDial,
                 EventRoute::SelectedChanged
             ) | (
                 ControlKind::Pages | ControlKind::Pagination,
@@ -675,7 +694,8 @@ impl ControlKind {
                     ControlKind::Shortcut
                         | ControlKind::MenuItem
                         | ControlKind::Banner
-                        | ControlKind::EmptyState,
+                        | ControlKind::EmptyState
+                        | ControlKind::SplitButton,
                     EventRoute::Triggered
                 )
         )
@@ -1039,7 +1059,8 @@ impl ControlKind {
             (ControlKind::RangeSlider, "min_gap") => ControlInput::FillOrigin,
             (ControlKind::RangeSlider, "thumb_labels")
             | (ControlKind::Breadcrumb, "steps")
-            | (ControlKind::Timeline, "events") => ControlInput::Options,
+            | (ControlKind::Timeline, "events")
+            | (ControlKind::SpeedDial, "actions") => ControlInput::Options,
             (ControlKind::Rating, "max")
             | (ControlKind::Pagination, "count")
             | (ControlKind::Breadcrumb, "max_shown") => ControlInput::Max,
@@ -1100,7 +1121,8 @@ impl ControlKind {
             (ControlKind::Popup, "match_anchor") => ControlInput::FreeText,
             (ControlKind::Tooltip, "delay") => ControlInput::Debounce,
             (ControlKind::Menu, "placement") => ControlInput::Axis,
-            (ControlKind::MenuItem | ControlKind::MenuTitle, "text") => ControlInput::Caption,
+            (ControlKind::MenuItem | ControlKind::MenuTitle | ControlKind::SplitButton, "text")
+            | (ControlKind::SpeedDial, "label") => ControlInput::Caption,
             (ControlKind::MenuItem, "shortcut") => ControlInput::Chord,
             (ControlKind::MenuItem, "radio") => ControlInput::Wrap,
             _ => return None,
@@ -1184,6 +1206,8 @@ impl ControlKind {
             ControlKind::EmptyState => "EmptyState",
             ControlKind::Timeline => "Timeline",
             ControlKind::Icon => "Icon",
+            ControlKind::SplitButton => "SplitButton",
+            ControlKind::SpeedDial => "SpeedDial",
         }
     }
 
@@ -1703,7 +1727,8 @@ pub enum ControlInput {
     /// A number field's `precision`: the decimal places it shows.
     Precision,
     /// A check's `label`: the caption it shows and is named by; a menu
-    /// item's `text`; a banner's or an empty state's `title`.
+    /// item's or a split button's `text`; a banner's or an empty state's
+    /// `title`; a speed dial's `label`.
     Caption,
     /// A navigation stack's `page_transition`: how its pages trade places.
     PageTransition,
@@ -1732,7 +1757,8 @@ pub enum ControlInput {
     Wheel,
     /// A combo box's `options` or a search field's `suggestions`: the
     /// labels its list shows; a range slider's `thumb_labels`; a
-    /// breadcrumb's `steps`; a timeline's `events`.
+    /// breadcrumb's `steps`; a timeline's `events`; a speed dial's
+    /// `actions`.
     Options,
     /// A combo box's `free_text`: whether it takes any text; a popup's
     /// `match_anchor`: whether its content is as wide as its anchor; a

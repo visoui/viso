@@ -100,6 +100,8 @@ impl Drive for Control {
             | ControlKind::EmptyState
             | ControlKind::Timeline
             | ControlKind::Icon
+            | ControlKind::SplitButton
+            | ControlKind::SpeedDial
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router
