@@ -292,11 +292,19 @@ impl Encode for WindowDetail {
 }
 
 impl Decode for WindowDetail {
+    /// A detail that ends after its frame, as one written before it carried
+    /// states does, holds none: a tool reads the detail of an older build.
     fn decode(dec: &mut Decoder<'_>) -> Result<Self, DecodeError> {
+        let nodes = NodeDetails::decode(dec)?;
+        let frame = FrameDetail::decode(dec)?;
+        let states = match dec.is_empty() {
+            true => super::WindowStates::default(),
+            false => super::WindowStates::decode(dec)?,
+        };
         Ok(WindowDetail {
-            nodes: NodeDetails::decode(dec)?,
-            frame: FrameDetail::decode(dec)?,
-            states: super::WindowStates::decode(dec)?,
+            nodes,
+            frame,
+            states,
         })
     }
 }
@@ -699,5 +707,33 @@ impl Decode for FrameDetail {
             resources,
             damage,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_detail_written_before_states_reads_with_none() {
+        let mut detail = WindowDetail::default();
+        detail.frame.resources.push(ResourceDetail {
+            group: "budget".into(),
+            name: "buffers".into(),
+            count: 1,
+            bytes: Some(4096),
+            budget: Some(8192),
+            note: None,
+        });
+        detail.states.window = 2;
+        let bytes = detail.to_bytes();
+        assert_eq!(WindowDetail::from_bytes(&bytes), Ok(detail.clone()));
+
+        let mut older = Encoder::new();
+        detail.nodes.encode(&mut older);
+        detail.frame.encode(&mut older);
+        let read = WindowDetail::from_bytes(&older.into_bytes()).expect("decodes");
+        assert_eq!(read.frame, detail.frame);
+        assert_eq!(read.states, super::super::WindowStates::default());
     }
 }
