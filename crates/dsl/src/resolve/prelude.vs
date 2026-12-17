@@ -88,6 +88,14 @@ export record FullSwipeEvent { edge: SwipeEdge }
 export record ReorderEvent { from: U32; to: U32 }
 // The edge of the surface a `Sheet` slides in from.
 export enum SheetEdge { bottom; top; leading; trailing }
+// Where a `Popup`'s content or a `Tooltip` sits against what it hangs off:
+// the side, then where along it the two line up, the middle unless named.
+export enum Placement {
+    bottom; bottom_start; bottom_end
+    top; top_start; top_end
+    leading; leading_start; leading_end
+    trailing; trailing_start; trailing_end
+}
 // What a drop does with the data it takes. A `DropEvent`'s `kind` is the
 // index among the target's `drop_accepts` of the kind it takes the data as;
 // `text` is that kind's text, `files` the paths of `"files"`.

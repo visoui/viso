@@ -218,6 +218,9 @@ class Store {
   coding(el) {
     coding(el);
   }
+  popping(el) {
+    popping(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -324,6 +327,7 @@ export const show = {
   picker: P.picker,
   listed: P.listed,
   code: P.code,
+  popup: P.popup,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),

@@ -349,7 +349,17 @@ fn a_translate_and_its_transition_export_as_css_translate() {
     assert!(css.contains("border-radius 0.2s"), "{css}");
     // A spring moves for as long as it takes to settle.
     let settle = viso_math::Spring::new(300.0, 10.0, 1.0).settle_time(1e-3);
-    let at = css.find("opacity ").expect(css);
+    // The element's own transition, not a base rule's.
+    let at = css
+        .match_indices("opacity ")
+        .map(|(i, _)| i)
+        .find(|&i| {
+            css[i..]
+                .split([',', ';'])
+                .next()
+                .is_some_and(|t| t.contains("linear(0"))
+        })
+        .expect(css);
     let shown = css[at + 8..].split('s').next().unwrap();
     let seconds: f32 = shown.parse().unwrap();
     assert!((seconds - settle).abs() < 1e-3, "{seconds} vs {settle}");
@@ -707,6 +717,87 @@ fn a_code_field_exports_as_an_input_over_its_cells_its_script_fills() {
     assert!(
         dom.contains(
             "data-log=\"12____/code=12 tries=0 wrong=false/121111/code=121111 tries=1 wrong=true/true/246810/code=246810 tries=2 wrong=false/valid/\u{2022}\u{2022}\u{2022}\u{2022}\""
+        ),
+        "{dom}"
+    );
+}
+
+const POPPED: &str = r#"
+export component Popped {
+    state open = false;
+    state closes = 0;
+    view {
+        Column {
+            padding: 40dp;
+            gap: 40dp;
+            Popup {
+                placement: bottom_start;
+                arrow: Option::Some(#dfe3ea);
+                bind open <=> open;
+                on changed(e) { closes += 1; }
+                Button("More") { width: 100dp; height: 30dp; on click { open = !open; } }
+                Column {
+                    width: 160dp;
+                    padding: 8dp;
+                    background: #dfe3ea;
+                    Text("Rename")
+                }
+            }
+            Tooltip("Saves your work") {
+                placement: top;
+                delay: 200ms;
+                Button("Save") { width: 100dp; height: 30dp; }
+            }
+            Text("open={open} closes={closes}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_popup_exports_as_popovers_placed_by_its_script_and_a_tooltip_as_a_styled_bubble() {
+    let page = export(POPPED, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-popup",
+        "data-placement=\"1\"",
+        "data-arrow=",
+        "vx-tooltip",
+        "data-tip=\"Saves your work\"",
+        "data-side=\"1\"",
+        "--vx-tip-delay: 200ms",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    assert!(page.styles.contains(".vx-popover"), "{}", page.styles);
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("P.popup("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    // Open by the anchor, placed below its start; a press outside closes it
+    // and reports it; Escape closes it too; the anchor closes it unreported.
+    let driven = format!(
+        "{script}\n\
+         const popup = document.querySelector(\".vx-popup\");\n\
+         const [anchor, content] = popup.children;\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].map((t) => t.textContent).join(\"|\");\n\
+         const down = (el) => el.dispatchEvent(new PointerEvent(\"pointerdown\", {{ bubbles: true }}));\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => anchor.click());\n\
+         at(200, () => {{ const a = anchor.getBoundingClientRect(), c = content.getBoundingClientRect(); log.push(content.matches(\":popover-open\"), Math.round(c.left - a.left), c.top > a.bottom, document.activeElement === content, said()); down(document.body); }});\n\
+         at(300, () => {{ log.push(content.matches(\":popover-open\"), said()); anchor.click(); }});\n\
+         at(400, () => {{ content.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"Escape\", bubbles: true }})); }});\n\
+         at(500, () => {{ log.push(content.matches(\":popover-open\"), said()); anchor.click(); }});\n\
+         at(600, () => {{ down(anchor); anchor.click(); }});\n\
+         at(700, () => {{ log.push(content.matches(\":popover-open\"), said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-popup", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"true/0/true/true/Rename|open=true closes=0/false/Rename|open=false closes=1/false/Rename|open=false closes=2/false/Rename|open=false closes=2\""
         ),
         "{dom}"
     );

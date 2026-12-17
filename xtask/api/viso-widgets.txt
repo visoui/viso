@@ -872,9 +872,6 @@ pub const HOVER_GRACE: Duration = Duration::from_millis(300)
 pub const HOVER_OPEN: Duration = Duration::from_millis(200)
 pub const METER_INK: MeterInk = MeterInk::THEME
 pub const RADIAL_SWEEP: f32 = 12.0
-pub const TOOLTIP_GRACE: Duration = Duration::from_millis(400)
-pub const TOOLTIP_LINGER: Duration = Duration::from_millis(120)
-pub const TOOLTIP_TOUCH: Duration = Duration::from_millis(1500)
 pub const TYPE_AHEAD: Duration = Duration::from_millis(1000)
 pub enum DialogLook
 pub enum DialogLook :: Ios
@@ -1615,15 +1612,6 @@ pub struct ToolbarStyle :: pub panel: BoxStyle
 pub struct ToolbarStyle :: pub pressed: BoxStyle
 pub struct ToolbarStyle :: pub text: Rgba
 pub struct Tooltip
-pub struct TooltipStyle
-pub struct TooltipStyle :: pub bubble: BoxStyle
-pub struct TooltipStyle :: pub delay: Duration
-pub struct TooltipStyle :: pub font_size: f32
-pub struct TooltipStyle :: pub ink: Rgba
-pub struct TooltipStyle :: pub max_width: f32
-pub struct TooltipStyle :: pub padding: Inset
-pub struct TooltipStyle :: pub placement: Anchoring
-pub struct TooltipStyle :: pub shadow: Option<Shadow>
 pub struct Tour
 pub struct TourStep
 pub struct Transfer
@@ -1770,4 +1758,5 @@ pub use viso_ui::code_field::CodeFieldStyle
 pub use viso_ui::color_picker::
 pub use viso_ui::combo_box::ComboBoxStyle
 pub use viso_ui::search_field::SearchFieldStyle
+pub use viso_ui::tooltip::
 pub use wheel_picker::

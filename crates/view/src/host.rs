@@ -351,6 +351,8 @@ pub struct ViewHost {
     /// reported, until its value seeds it again: what the control holds as
     /// the value arrives.
     typed: Vec<(NodeId, Value)>,
+    /// The tooltip parts each `Tooltip` node hands its samples to.
+    tips: Vec<(NodeId, viso_ui::tooltip::TooltipParts)>,
     /// The slots holding `env` fields.
     env: Vec<EnvLink>,
     /// The environment anchor of each static component root that reads an
@@ -683,6 +685,7 @@ impl ViewHost {
             values: None,
             shown: Vec::new(),
             typed: Vec::new(),
+            tips: Vec::new(),
             env: Vec::new(),
             anchors: Vec::new(),
             reads: Vec::new(),
@@ -1496,6 +1499,7 @@ impl ViewHost {
         }
         self.shown.clear();
         self.typed.clear();
+        self.tips.clear();
         self.release_nodes(store);
     }
 
@@ -1614,6 +1618,21 @@ impl ViewHost {
     pub(crate) fn prune_sinks(&mut self, live: impl Fn(NodeId) -> bool) {
         self.sinks.retain(|sink| live(sink.node));
         self.opens.retain(|sink| live(sink.node));
+        self.tips.retain(|&(node, _)| live(node));
+    }
+
+    /// Hands `Tooltip` node `node`'s samples to `parts` from now on.
+    pub(crate) fn set_tip(&mut self, node: NodeId, parts: viso_ui::tooltip::TooltipParts) {
+        self.tips.retain(|&(n, _)| n != node);
+        self.tips.push((node, parts));
+    }
+
+    /// The tooltip parts `Tooltip` node `node` hands its samples to.
+    pub(crate) fn tip(&self, node: NodeId) -> Option<viso_ui::tooltip::TooltipParts> {
+        self.tips
+            .iter()
+            .find(|&&(n, _)| n == node)
+            .map(|(_, parts)| parts.clone())
     }
 
     /// Records `routes`, the `open_url` and `open_files` routes of node
@@ -2245,6 +2264,7 @@ impl ViewHost {
         next.values = self.values.take();
         next.shown = std::mem::take(&mut self.shown);
         next.typed = std::mem::take(&mut self.typed);
+        next.tips = std::mem::take(&mut self.tips);
         next.anchors = std::mem::take(&mut self.anchors);
         next.replaced_reads = std::mem::take(&mut self.replaced_reads);
         next.replaced_reads.append(&mut self.reads);

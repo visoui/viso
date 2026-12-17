@@ -2177,7 +2177,8 @@ impl KeyRouter {
     }
 
     /// Tell light-dismiss layer `layer` a press landed outside it, through
-    /// its key handler; whether one ran.
+    /// its key handler, or that of the node hearing it in its stead
+    /// ([`NodeStore::set_dismiss_to`]); whether one ran.
     pub fn route_dismiss(
         store: &mut NodeStore,
         states: &mut StateStore,
@@ -2185,8 +2186,9 @@ impl KeyRouter {
         edits: &mut TextEdits,
         layer: NodeId,
     ) -> bool {
-        store.arena().is_live(layer)
-            && key_handler_dispatch(store, states, bindings, edits, layer, KeyPayload::Dismiss).ran
+        let target = store.dismiss_target(layer);
+        store.arena().is_live(target)
+            && key_handler_dispatch(store, states, bindings, edits, target, KeyPayload::Dismiss).ran
     }
 
     /// Route the system back action `ev` to paged stack `stack` (as

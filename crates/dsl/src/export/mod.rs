@@ -566,6 +566,18 @@ dialog.vx-layer:not([open]), .vx-layer[hidden] { display: none; }
 .vx-chip[aria-pressed=\"true\"]::before { width: 18px; margin-inline: -4px 8px; }
 .vx-chip[data-removable=\"true\"]::after { content: \"\\00d7\"; flex: none; width: 18px; margin-inline: 8px -4px; font-size: 18px; text-align: center; opacity: 0.8; }
 @media (prefers-reduced-motion: reduce) { .vx-chip, .vx-chip::before { transition: none; } }
+.vx-popup { position: relative; }
+.vx-popup > :nth-child(n+2):not([popover]) { position: absolute; top: 100%; left: 0; z-index: 10; margin-top: 6px; }
+.vx-popup:not([data-open=\"true\"]) > :nth-child(n+2):not([popover]) { display: none; }
+.vx-popover { position: fixed; inset: auto; margin: 0; border: 0; padding: 0; overflow: visible; color: inherit; background: transparent; }
+.vx-popover:focus { outline: none; }
+.vx-popover[data-arrow]::before { content: \"\"; position: absolute; z-index: -1; left: var(--vx-arrow-x); top: var(--vx-arrow-y); width: 12px; height: 12px; background: var(--vx-arrow); transform: rotate(45deg); }
+.vx-tooltip { position: relative; }
+.vx-tooltip[data-tip]::after { content: attr(data-tip); position: absolute; z-index: 1000; left: 50%; top: calc(100% + 6px); transform: translateX(-50%); width: max-content; max-width: 280px; box-sizing: border-box; padding: 4px 8px 5px; border-radius: 6px; background: rgba(28, 28, 30, 0.96); color: #fff; font-size: 12px; line-height: 1.35; white-space: normal; text-align: start; pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); opacity: 0; visibility: hidden; transition: opacity 0.12s, visibility 0s linear 0.12s; }
+.vx-tooltip[data-tip][data-side=\"1\"]::after { top: auto; bottom: calc(100% + 6px); }
+.vx-tooltip[data-tip][data-side=\"2\"]::after { top: 50%; left: auto; right: calc(100% + 6px); transform: translateY(-50%); }
+.vx-tooltip[data-tip][data-side=\"3\"]::after { top: 50%; left: calc(100% + 6px); transform: translateY(-50%); }
+.vx-tooltip[data-tip]:hover::after, .vx-tooltip[data-tip]:focus-within::after { opacity: 1; visibility: visible; transition-delay: var(--vx-tip-delay, 500ms); }
 .vx-code { position: relative; display: inline-flex; align-self: center; }
 .vx-code-cells { display: flex; gap: 8px; }
 .vx-code-cell { box-sizing: border-box; display: flex; align-items: center; justify-content: center; width: 44px; height: 52px; border: 1px solid #c4c7cf; border-radius: 10px; background: rgba(110, 115, 125, 0.06); font-size: 24px; font-weight: 600; }

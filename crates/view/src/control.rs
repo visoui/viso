@@ -67,6 +67,16 @@ impl Drive for Control {
             ControlKind::Button => click(cx),
             ControlKind::Dialog => dismiss(self, host, scope, cx),
             ControlKind::Sheet => sheet(self, host, scope, cx),
+            ControlKind::Popup => popup(self, host, scope, cx),
+            ControlKind::Tooltip => {
+                if let Some(tip) = cx.node().and_then(|node| host.tip(node)) {
+                    match cx.pointer() {
+                        Some(_) => tip.pointer(cx),
+                        None => tip.key(cx),
+                    }
+                }
+                None
+            }
             ControlKind::Slider | ControlKind::Knob => slider(self, host, scope, cx),
             // Its parts respond, and report through the host.
             ControlKind::ColorPicker
@@ -411,6 +421,29 @@ fn dismiss(
     if !closes || read(host, control.value, scope, cx).as_int().unwrap_or(0) == 0 {
         return None;
     }
+    Some((EventRoute::Changed, field(Value::bool(false))))
+}
+
+/// An open popup's response: a press outside its content, Escape no one
+/// took, or Escape within it close it, unless it is not dismissible.
+fn popup(
+    control: &Control,
+    host: &mut ViewHost,
+    scope: &Scope,
+    cx: &mut EventCx<'_>,
+) -> Option<(EventRoute, Value)> {
+    let escape = cx
+        .key()
+        .is_some_and(|k| k.pressed && !k.repeat && matches!(k.key, Key::Escape | Key::Back));
+    if !(cx.dismissed() || escape)
+        || read(host, control.value, scope, cx).as_int().unwrap_or(0) == 0
+        || read(host, control.wrap, scope, cx)
+            .as_int()
+            .is_some_and(|v| v == 0)
+    {
+        return None;
+    }
+    cx.stop_propagation();
     Some((EventRoute::Changed, field(Value::bool(false))))
 }
 

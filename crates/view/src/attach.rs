@@ -51,7 +51,7 @@ pub fn attach(
                         | EventRoute::Reordered
                         | EventRoute::Tap
                 )
-        }) || control.as_deref().is_some_and(|c| c.responds());
+        }) || control.as_deref().is_some_and(|c| c.focuses());
         cx.on_key(node, handler(host, keys, control, wait, scope));
         if focus {
             cx.focusable(node, true);
@@ -227,7 +227,7 @@ fn takes_focus(keys: &[Route], control: Option<&Control>) -> bool {
                     | EventRoute::Reordered
                     | EventRoute::Tap
             )
-    }) || control.is_some_and(|c| c.kind.responds())
+    }) || control.is_some_and(|c| c.kind.focuses())
 }
 
 /// Whether a control of `kind` is a viewer, which counts its clicks for its

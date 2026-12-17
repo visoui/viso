@@ -45,6 +45,9 @@ pub(crate) struct Layers {
     traps: Vec<Trap>,
     /// The layers a press outside dismisses.
     light: Vec<NodeId>,
+    /// The node each of those whose dismissal another hears in its stead
+    /// tells: a view's popup, of its content.
+    heard_by: Vec<(NodeId, NodeId)>,
 }
 
 /// A focus trap: the layer holding it, the focus and scope it took over, and
@@ -73,6 +76,7 @@ impl Layers {
         self.ground = None;
         self.traps.clear();
         self.light.clear();
+        self.heard_by.clear();
     }
 
     /// Forgets the slot `index`, freed or reused.
@@ -80,6 +84,8 @@ impl Layers {
         self.nodes.retain(|n| n.index() != index);
         self.traps.retain(|t| t.layer.index() != index);
         self.light.retain(|n| n.index() != index);
+        self.heard_by
+            .retain(|(n, by)| n.index() != index && by.index() != index);
     }
 
     #[inline]
@@ -345,6 +351,27 @@ impl NodeStore {
             }
             _ => {}
         }
+    }
+
+    /// Makes `by`'s key handler hear the dismissal of layer `id` in place of
+    /// its own, or, `None`, its own again.
+    pub fn set_dismiss_to(&mut self, id: NodeId, by: Option<NodeId>) {
+        self.layers.heard_by.retain(|&(n, _)| n != id);
+        if let Some(by) = by
+            && self.arena().is_live(id)
+        {
+            self.layers.heard_by.push((id, by));
+        }
+    }
+
+    /// The node whose key handler hears the dismissal of layer `id`: the one
+    /// [`set_dismiss_to`](Self::set_dismiss_to) named, else the layer.
+    pub fn dismiss_target(&self, id: NodeId) -> NodeId {
+        self.layers
+            .heard_by
+            .iter()
+            .find(|&&(n, _)| n == id)
+            .map_or(id, |&(_, by)| by)
     }
 
     /// The shown light-dismiss layers a press at window point `(x, y)` lands

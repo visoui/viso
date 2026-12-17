@@ -126,6 +126,7 @@ mod tilt;
 pub mod timeline;
 pub mod timer;
 mod title_bar;
+pub mod tooltip;
 pub mod transform;
 pub mod typed_state;
 pub mod video;

@@ -542,6 +542,107 @@ const coding = (el) => {
   input.addEventListener("blur", () => el.$show());
   el.$show();
 };
+// A popup: its first child the anchor, the rest its content, each a
+// manual popover in the top layer placed against the anchor while open —
+// below it, centred, unless `data-placement` names another of the twelve
+// placements, flipped to the other side when its own lacks the room, and
+// held in the window. A press outside the content and the anchor, or
+// Escape, asks it to close unless `data-dismissible` is false; the view
+// decides.
+const popping = (el) => {
+  if (el.$popping) return;
+  el.$popping = true;
+  const parts = () => {
+    const [anchor, ...content] = el.children;
+    return [anchor, content];
+  };
+  const ask = () => {
+    if (el.$open && el.dataset.dismissible !== "false") el.dispatchEvent(new CustomEvent("viso-dismiss"));
+  };
+  el.$place = () => {
+    const [anchor, content] = parts();
+    if (!anchor || !el.$open) return;
+    const a = anchor.getBoundingClientRect();
+    const p = Number(el.dataset.placement || 0);
+    const side = Math.floor(p / 3), along = p % 3;
+    const arrow = el.dataset.arrow;
+    const gap = arrow ? 9 : 6, m = 8;
+    const rtl = getComputedStyle(el).direction === "rtl";
+    for (const c of content) {
+      c.style.minWidth = el.dataset.match === "true" ? a.width + "px" : "";
+      const r = c.getBoundingClientRect();
+      const line = (lo, hi, size) => (along === 1 ? lo : along === 2 ? hi - size : (lo + hi - size) / 2);
+      let x, y, edge;
+      if (side < 2) {
+        const start = rtl ? a.right - r.width : a.left, end = rtl ? a.left : a.right - r.width;
+        x = along === 1 ? start : along === 2 ? end : a.left + (a.width - r.width) / 2;
+        const below = a.bottom + gap, above = a.top - gap - r.height;
+        const fitsBelow = below + r.height <= innerHeight - m, fitsAbove = above >= m;
+        const down = side === 0 ? fitsBelow || !fitsAbove : !fitsAbove && fitsBelow;
+        y = down ? below : above;
+        edge = down ? "top" : "bottom";
+      } else {
+        const before = (side === 2) !== rtl;
+        const left = a.left - gap - r.width, right = a.right + gap;
+        const toLeft = before ? left >= m || right + r.width > innerWidth - m : right + r.width > innerWidth - m && left >= m;
+        x = toLeft ? left : right;
+        y = line(a.top, a.bottom, r.height);
+        edge = toLeft ? "right" : "left";
+      }
+      x = Math.min(Math.max(x, m), Math.max(m, innerWidth - r.width - m));
+      y = Math.min(Math.max(y, m), Math.max(m, innerHeight - r.height - m));
+      c.style.left = x + "px";
+      c.style.top = y + "px";
+      if (arrow) {
+        c.style.setProperty("--vx-arrow", arrow);
+        const vertical = edge === "top" || edge === "bottom";
+        const inset = 17;
+        const at = vertical
+          ? Math.min(Math.max(a.left + a.width / 2 - x, inset), r.width - inset)
+          : Math.min(Math.max(a.top + a.height / 2 - y, inset), r.height - inset);
+        c.style.setProperty("--vx-arrow-x", (vertical ? at : edge === "left" ? 0 : r.width) - 6 + "px");
+        c.style.setProperty("--vx-arrow-y", (vertical ? (edge === "top" ? 0 : r.height) : at) - 6 + "px");
+        c.dataset.arrow = "";
+      } else delete c.dataset.arrow;
+    }
+  };
+  el.$show = (on) => {
+    el.$open = on;
+    attr(el, "data-open", on ? "true" : null);
+    const [, content] = parts();
+    for (const c of content) {
+      if (!c.popover) {
+        c.popover = "manual";
+        c.classList.add("vx-popover");
+        if (!c.hasAttribute("tabindex")) c.tabIndex = -1;
+      }
+      if (on && !c.matches(":popover-open")) c.showPopover();
+      else if (!on && c.matches(":popover-open")) c.hidePopover();
+    }
+    if (on) {
+      el.$back = document.activeElement;
+      el.$place();
+      content[0]?.focus({ preventScroll: true });
+    } else if (content.some((c) => c.contains(document.activeElement)) || document.activeElement === document.body) {
+      el.$back?.focus?.({ preventScroll: true });
+      el.$back = null;
+    }
+  };
+  document.addEventListener("pointerdown", (e) => {
+    const [anchor, content] = parts();
+    if (!el.$open || anchor?.contains(e.target) || content.some((c) => c.contains(e.target))) return;
+    ask();
+  }, true);
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && el.$open && el.dataset.dismissible !== "false") {
+      e.stopPropagation();
+      ask();
+    }
+  });
+  addEventListener("resize", () => el.$place());
+  addEventListener("scroll", () => el.$place(), true);
+  el.$show(el.dataset.open === "true");
+};
 // A knob's fill and pointer at its value's fraction of its range.
 const knob = (el) => {
   if (!el.classList.contains("vx-knob")) return;
@@ -813,6 +914,16 @@ const P = {
       attr(input, "maxlength", n);
       el.$hold(input.value);
     } else el.$hold(v === null ? "" : String(v));
+  },
+  // A popup's open state, placement, arrow colour, whether it closes on a
+  // press outside or Escape, or whether its content is as wide as its anchor.
+  popup(el, v, name) {
+    popping(el);
+    if (name === "open") el.$show(truth(v));
+    else if (name === "placement") { attr(el, "data-placement", v === null ? null : String(v)); el.$place(); }
+    else if (name === "arrow") { attr(el, "data-arrow", v === null ? null : color(v)); el.$place(); }
+    else if (name === "dismissible") attr(el, "data-dismissible", truth(v) ? null : "false");
+    else { attr(el, "data-match", truth(v) ? "true" : null); el.$place(); }
   },
   // A stepper's number, bounds, step, wrap or tint: the halves that can
   // step no further are spent.
@@ -2217,6 +2328,10 @@ const listen = (el, route, capture, control, fire) => {
       el.addEventListener("cancel", (e) => { e.preventDefault(); fire(rec([bool(false)])); }, capture);
       el.addEventListener("pointerdown", (e) => { if (e.target === el && el.open) fire(rec([bool(false)])); }, capture);
       if (control === CONTROL.Sheet) el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
+    }
+    else if (control === CONTROL.Popup) {
+      popping(el);
+      el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
     }
     else if (control === CONTROL.Slider || control === CONTROL.Knob) el.addEventListener("input", () => { knob(el); fire(rec([Number(el.value)])); }, capture);
     else if (control === CONTROL.ColorPicker) el.addEventListener("input", (e) => { if (e.target !== el) fire(rec([picked(el)])); }, capture);

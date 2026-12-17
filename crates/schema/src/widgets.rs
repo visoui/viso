@@ -462,6 +462,27 @@ const SHEET: &[WidgetProperty] = &[
     prop("dismissible", "Bool"),
 ];
 
+/// Whether a `Popup` shows its content — its children after the first, the
+/// anchor it hangs off — where against the anchor it sits (`placement`),
+/// the colour of an arrow from it to the anchor's middle, none without
+/// one, whether a press outside it or Escape closes it (`dismissible`), and
+/// whether it is at least as wide as the anchor (`match_anchor`).
+const POPUP: &[WidgetProperty] = &[
+    two_way("open", "Bool"),
+    prop("placement", "Placement"),
+    look("arrow", "Option<Color>"),
+    prop("dismissible", "Bool"),
+    prop("match_anchor", "Bool"),
+];
+
+/// What a `Tooltip` says of its content, where it sits against it, and how
+/// long the pointer rests on the content before it shows.
+const TOOLTIP: &[WidgetProperty] = &[
+    prop("text", "String").localizable().primary(),
+    prop("placement", "Placement"),
+    prop("delay", "Duration"),
+];
+
 /// The page a `NavigationStack` shows, and how its pages trade places.
 const CURRENT: &[WidgetProperty] = &[
     two_way("current", "U32"),
@@ -1003,6 +1024,16 @@ pub const STANDARD: &[NativeWidget] = &[
     .provides(&STACK_CHILD)
     .events(&[STANDARD_EVENTS])
     .slots(CHILDREN),
+    layout(
+        "Popup",
+        WidgetNode::Stack,
+        &[POPUP, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[TOGGLE_EVENTS, STANDARD_EVENTS])
+    .slots(CHILDREN),
+    layout("Tooltip", WidgetNode::Stack, &[TOOLTIP, LAYOUT, TRANSFORM])
+        .events(&[STANDARD_EVENTS])
+        .slots(CHILDREN),
     layout(
         "RadioGroup",
         COLUMN,

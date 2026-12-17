@@ -500,6 +500,7 @@ impl NodeStore :: pub fn device_scale(&self) -> f32
 impl NodeStore :: pub fn dirty(&self, id: NodeId) -> DirtyClass
 impl NodeStore :: pub fn dirty_count(&self) -> usize
 impl NodeStore :: pub fn dirty_lists(&self) -> &crate::dirty::DirtyLists
+impl NodeStore :: pub fn dismiss_target(&self, id: NodeId) -> NodeId
 impl NodeStore :: pub fn dismissed_by_escape(&self) -> Option<NodeId>
 impl NodeStore :: pub fn dismissed_by_press(&self, x: f32, y: f32) -> Vec<NodeId>
 impl NodeStore :: pub fn drag_axis(&self, id: NodeId) -> Option<Axis>
@@ -795,6 +796,7 @@ impl NodeStore :: pub fn set_corner_shape(&mut self, id: NodeId, shape: CornerSh
 impl NodeStore :: pub fn set_cursor(&mut self, id: NodeId, cursor: Option<CursorIcon>)
 impl NodeStore :: pub fn set_days(&mut self, id: NodeId, mut days: Days)
 impl NodeStore :: pub fn set_dirty_cause(&mut self, cause: DirtyCause) -> DirtyCause
+impl NodeStore :: pub fn set_dismiss_to(&mut self, id: NodeId, by: Option<NodeId>)
 impl NodeStore :: pub fn set_drag_axis(&mut self, id: NodeId, axis: Option<Axis>)
 impl NodeStore :: pub fn set_drag_preview(&mut self, source: NodeId, preview: Option<NodeId>)
 impl NodeStore :: pub fn set_drag_source(&mut self, id: NodeId, data: Option<DragData>)
@@ -1391,6 +1393,11 @@ impl Timing :: pub const fn eased(duration: Duration, easing: Easing) -> Self
 impl Timing :: pub const fn reduced(self, reduced: ReducedMotion) -> Self
 impl Timing :: pub const fn spring(spring: Spring) -> Self
 impl Timing :: pub fn is_instant(&self) -> bool
+impl TooltipParts :: pub fn bubble(&self) -> NodeId
+impl TooltipParts :: pub fn build( cx: &mut BuildCx<'_>, body: NodeId, text: &str, style: &TooltipStyle, ) -> TooltipParts
+impl TooltipParts :: pub fn key(&self, ev: &mut EventCx<'_>)
+impl TooltipParts :: pub fn pointer(&self, ev: &mut EventCx<'_>)
+impl TooltipParts :: pub fn set_text(&self, w: &mut dyn PartWrites, text: &str)
 impl TransformTable :: pub fn clear(&mut self)
 impl TransformTable :: pub fn is_empty(&self) -> bool
 impl TransformTable :: pub fn len(&self) -> usize
@@ -1763,6 +1770,9 @@ pub const SWATCH_SIZE: Vec2 = Vec2
 pub const SWIPE_SPEED: f32 = 400.0
 pub const TEXT_CONTRAST: f32 = 4.5
 pub const TEXT_PAIRS: [(ColorToken, ColorToken); 10] = [ (ColorToken::Foreground, ColorToken::Background), (ColorToken::Foreground, ColorToken::Surface), (ColorToken::OnSurface, ColorToken::Surface), (ColorToken::Muted, ColorToken::Background), (ColorToken::Muted, ColorToken::Surface), (ColorToken::OnPrimary, ColorToken::Primary), (ColorToken::OnPrimary, ColorToken::PrimaryHover), (ColorToken::OnPrimary, ColorToken::PrimaryPressed), (ColorToken::OnError, ColorToken::Error), (ColorToken::Primary, ColorToken::Background), ]
+pub const TOOLTIP_GRACE: Duration = Duration::from_millis(400)
+pub const TOOLTIP_LINGER: Duration = Duration::from_millis(120)
+pub const TOOLTIP_TOUCH: Duration = Duration::from_millis(1500)
 pub const TOUCH_SLOP: f32 = 8.0
 pub const TRAVEL: f32 = 800.0
 pub const UI_CONTRAST: f32 = 3.0
@@ -2612,6 +2622,7 @@ pub mod text_warp
 pub mod theme
 pub mod timeline
 pub mod timer
+pub mod tooltip
 pub mod transform
 pub mod typed_state
 pub mod video
@@ -3653,6 +3664,16 @@ pub struct Timing
 pub struct Timing :: pub delay: Duration
 pub struct Timing :: pub pace: Pace
 pub struct Timing :: pub reduced: ReducedMotion
+pub struct TooltipParts(Rc<TipState>)
+pub struct TooltipStyle
+pub struct TooltipStyle :: pub bubble: BoxStyle
+pub struct TooltipStyle :: pub delay: Duration
+pub struct TooltipStyle :: pub font_size: f32
+pub struct TooltipStyle :: pub ink: Rgba
+pub struct TooltipStyle :: pub max_width: f32
+pub struct TooltipStyle :: pub padding: Inset
+pub struct TooltipStyle :: pub placement: Anchoring
+pub struct TooltipStyle :: pub shadow: Option<Shadow>
 pub struct TouchState
 pub struct TouchState :: pub dragging: bool
 pub struct TouchState :: pub handles: bool

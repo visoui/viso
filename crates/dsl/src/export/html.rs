@@ -94,6 +94,9 @@ pub(super) enum Wire {
     SwipeRow,
     /// Makes the element a code field: its cells show what its input holds.
     CodeField,
+    /// Makes the element a popup: its children after the first are
+    /// popovers placed against the first while open.
+    Popup,
     /// Makes the element a sheet: its panel slides in from its edge to its
     /// detent while open, and a drag carries it between them or off.
     Sheet,
@@ -183,6 +186,11 @@ pub(super) enum Prop {
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
     Code(&'static str),
+    /// A popup's `open`, `placement`, `arrow`, `dismissible` or
+    /// `match_anchor`: whether its content shows, where against its anchor,
+    /// the colour of its arrow, whether a press outside or Escape closes it,
+    /// and whether its content is as wide as its anchor.
+    Popup(&'static str),
     /// A badge's `count` or `max`, which the script shows as its text.
     Badge(&'static str),
     /// An avatar's `name` or `image`, which the script shows as its
@@ -864,6 +872,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             "ComboBox" => el.classes.push("vx-combo".to_owned()),
             "SearchField" => el.classes.push("vx-search".to_owned()),
             "CodeField" => el.classes.push("vx-code".to_owned()),
+            "Popup" => el.classes.push("vx-popup".to_owned()),
+            "Tooltip" => el.classes.push("vx-tooltip".to_owned()),
             "Modal" | "Sheet" => el.classes.push("vx-layer".to_owned()),
             "Toast" => el
                 .classes
@@ -1954,6 +1964,83 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a popup, whose children after the first its script makes
+    /// popovers placed against the first while it is open: its placement
+    /// as `data-placement` (a `Placement` variant's index), its arrow's
+    /// colour as `data-arrow`, `data-dismissible="false"` when a press
+    /// outside or Escape leaves it open, `data-match` when its content is as
+    /// wide as its anchor, and `data-open` while open. A page without a
+    /// script shows an open one's content under its anchor.
+    fn popup(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
+        wires.push(Wire::Popup);
+        let mut popup = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::Popup(name), what, at)
+        };
+        if popup(self, control.value, "open", "whether it is open").is_some_and(|f| f.truth()) {
+            el.attr("data-open", "true");
+        }
+        if let Some(at) = popup(self, control.axis, "placement", "where it sits")
+            .and_then(|f| f.int())
+            .filter(|&at| at != 0)
+        {
+            el.attr("data-placement", &at.to_string());
+        }
+        if let Some(fixed) = popup(self, control.tint, "arrow", "its arrow's colour")
+            && !matches!(fixed, Fixed::Value(Value::Nil))
+        {
+            el.attr("data-arrow", &fixed.color());
+        }
+        if popup(
+            self,
+            control.wrap,
+            "dismissible",
+            "whether it closes itself",
+        )
+        .is_some_and(|f| !f.truth())
+        {
+            el.attr("data-dismissible", "false");
+        }
+        if popup(
+            self,
+            control.free_text,
+            "match_anchor",
+            "whether it is as wide as its anchor",
+        )
+        .is_some_and(|f| f.truth())
+        {
+            el.attr("data-match", "true");
+        }
+    }
+
+    /// Writes a tooltip as its text in `data-tip`, which the page's style
+    /// shows in a bubble while the pointer rests on it or the focus is
+    /// within, on the side `data-side` names (0 below, 1 above, 2 before,
+    /// 3 after), after its delay (`--vx-tip-delay`).
+    fn tooltip(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        if let Some(fixed) = self.bind(wires, control.value, Prop::Data("data-tip"), "the text", at)
+        {
+            el.attr("data-tip", &fixed.text());
+        }
+        if let Some(entry) = control.axis
+            && let Fixed::Value(v) = self.fixed(entry, "where it sits", at)
+            && let Some(side) = v.as_int().map(|at| at / 3).filter(|&side| side != 0)
+        {
+            el.attr("data-side", &side.to_string());
+        }
+        if let Some(entry) = control.debounce
+            && let Fixed::Value(v) = self.fixed(entry, "how long it waits", at)
+            && let Some(secs) = v.as_float()
+        {
+            el.style(&format!("--vx-tip-delay: {}ms", (secs * 1000.0).round()));
+        }
+    }
+
     /// Writes a level meter's or a needle meter's reading as a progress
     /// indicator's, its range `0..=1`, a needle meter's `0..=100`, unless it
     /// says otherwise; with no value it reads its minimum. An upright level
@@ -2802,6 +2889,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 self.listed(key, control, el, wires, at);
             }
             ControlKind::CodeField => self.code_field(control, el, wires, at),
+            ControlKind::Popup => self.popup(control, el, wires, at),
+            ControlKind::Tooltip => self.tooltip(control, el, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [

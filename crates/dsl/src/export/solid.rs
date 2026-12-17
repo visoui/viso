@@ -724,6 +724,9 @@ impl Jsx<'_> {
                         Prop::Code(name) => {
                             refs.push(format!("st.effect(() => show.code(el, {v}, \"{name}\"));"))
                         }
+                        Prop::Popup(name) => {
+                            refs.push(format!("st.effect(() => show.popup(el, {v}, \"{name}\"));"))
+                        }
                         Prop::Pressed => attrs.push(format!(
                             "aria-pressed={{show.truth({v}) ? \"true\" : \"false\"}}"
                         )),
@@ -881,6 +884,7 @@ impl Jsx<'_> {
                 Wire::Viewer => refs.push("st.viewer(el);".to_owned()),
                 Wire::SwipeRow => refs.push("st.swipeRow(el);".to_owned()),
                 Wire::CodeField => refs.push("st.coding(el);".to_owned()),
+                Wire::Popup => refs.push("st.popping(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),
                 Wire::Camera => refs.push("st.camera(el);".to_owned()),

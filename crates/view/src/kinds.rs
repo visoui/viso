@@ -43,6 +43,8 @@ kinds! {
     ComboBox: Some(values::combo_parts), None;
     SearchField: Some(values::search_parts), None;
     CodeField: Some(values::code_parts), None;
+    Tooltip: Some(values::tooltip_parts), None;
+    Popup: None, Some(values::popup);
     Router: Some(values::router_parts), None;
     Video: Some(values::video_parts), Some(values::video);
     Viewer: None, Some(values::viewer);

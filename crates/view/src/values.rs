@@ -50,6 +50,7 @@ use viso_ui::segments::Segments;
 use viso_ui::shader::BrushProgram;
 use viso_ui::slider::{Slider as SliderMark, SliderRange, SliderShape};
 use viso_ui::text_shadow::TextShadow;
+use viso_ui::tooltip::{TooltipParts, TooltipStyle};
 use viso_ui::video_controls::{VideoControls, VideoControlsStyle, VideoLabels};
 use viso_ui::{
     Alignment2D, BoundSize, Camera, CameraFacing, FontWeight, LayoutValue, LengthTerms, Playback,
@@ -2823,6 +2824,9 @@ enum Parts {
     Combo(ComboParts),
     Search(SearchParts),
     Code(CodeParts),
+    Tip(TooltipParts),
+    /// What a popup keeps: its arrow, and where the focus was as it opened.
+    Popup(Rc<PopupParts>),
     Video(VideoControls),
     /// The root of a placed router view.
     Router(NodeId),
@@ -2839,6 +2843,8 @@ impl Parts {
             Parts::Combo(parts) => Some(parts.root().id()),
             Parts::Search(parts) => Some(parts.root().id()),
             Parts::Code(parts) => Some(parts.root().id()),
+            Parts::Tip(parts) => Some(parts.bubble()),
+            Parts::Popup(parts) => parts.arrow.get(),
             Parts::Video(parts) => Some(parts.root()),
             Parts::Router(root) => Some(*root),
             Parts::Rust(_) => None,
@@ -2852,6 +2858,206 @@ impl Parts {
             None => store.arena().is_live(node),
         }
     }
+}
+
+/// What a popup keeps across its deliveries.
+#[derive(Default)]
+pub(crate) struct PopupParts {
+    /// The arrow from its content to its anchor, once it has had one.
+    arrow: std::cell::Cell<Option<NodeId>>,
+    /// Where the focus was as it opened, which it goes back to as it closes.
+    returns: std::cell::Cell<Option<NodeId>>,
+}
+
+/// How a popup's content or a tooltip sits against what it hangs off, as
+/// a `Placement` variant says: the side, then where along it they line up.
+fn placement(value: &Value, arrow: bool) -> viso_ui::Anchoring {
+    use viso_ui::{AnchorAlign, Anchoring, Side};
+    let at = value.as_int().unwrap_or(0);
+    let side = match at / 3 {
+        1 => Side::Top,
+        2 => Side::Start,
+        3 => Side::End,
+        _ => Side::Bottom,
+    };
+    let align = match at % 3 {
+        1 => AnchorAlign::Start,
+        2 => AnchorAlign::End,
+        _ => AnchorAlign::Center,
+    };
+    Anchoring {
+        side,
+        align,
+        gap: if arrow { POPUP_ARROW * 0.75 } else { 6.0 },
+        arrow_inset: if arrow { 8.0 + POPUP_ARROW * 0.75 } else { 0.0 },
+        ..Anchoring::default()
+    }
+}
+
+/// The side of a popup's arrow, a square turned to a diamond.
+const POPUP_ARROW: f32 = 12.0;
+
+/// Whether node `id` is `root` or lies under it.
+fn within(store: &NodeStore, id: NodeId, root: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(node) = at {
+        if node == root {
+            return true;
+        }
+        at = store.parent(node);
+    }
+    false
+}
+
+/// A popup's first child is its anchor and the rest its content, each an
+/// anchored layer against the anchor where its `placement` says, shown
+/// while it is `open`, and closed by a press outside it or Escape unless it
+/// is not `dismissible`, which its own response reports. Opening takes the
+/// focus into the content and closing gives it back. An `arrow` colour
+/// draws a diamond from the content to the anchor's middle.
+pub(crate) fn popup(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [value, place, arrow, dismissible, matched, visible] =
+        shown!(s, Value, Axis, Tint, Wrap, FreeText, Visible);
+    let parts = match d.parts {
+        Some(Parts::Popup(parts)) => Rc::clone(parts),
+        _ => {
+            let parts = Rc::new(PopupParts::default());
+            *d.parts = Some(Parts::Popup(Rc::clone(&parts)));
+            parts
+        }
+    };
+    let node = d.node;
+    let built = parts.arrow.get().filter(|&a| d.cx.store.arena().is_live(a));
+    let kids: Vec<NodeId> =
+        d.cx.store
+            .arena()
+            .children(node)
+            .filter(|&kid| Some(kid) != built)
+            .collect();
+    let Some((&anchor, content)) = kids.split_first() else {
+        return;
+    };
+    let ink = (!matches!(arrow, Value::Nil)).then(|| color(arrow));
+    let arrow = match (ink, built) {
+        (Some(ink), Some(arrow)) => {
+            d.cx.store.set_fill(arrow, ink);
+            Some(arrow)
+        }
+        (Some(ink), None) => {
+            let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, node);
+            let arrow = build
+                .leaf(viso_ui::LeafStyle {
+                    size: viso_ui::Sizing::fixed(POPUP_ARROW, POPUP_ARROW),
+                    style: viso_ui::BoxStyle::solid(ink),
+                })
+                .id();
+            let store = &mut *d.cx.store;
+            // It paints under the content, met before it in the tree.
+            store.arena_detach(arrow);
+            store.arena_insert_before(node, arrow, Some(anchor));
+            // A layer of its own size against the anchor, which the
+            // content's placement moves to where it points from.
+            store.set_anchor(arrow, Some((anchor, viso_ui::Anchoring::default())));
+            store.set_hittable(arrow, false);
+            store.set_turn(
+                arrow,
+                viso_ui::Turn {
+                    rotation: std::f32::consts::FRAC_PI_4,
+                    ..viso_ui::Turn::NONE
+                },
+            );
+            parts.arrow.set(Some(arrow));
+            Some(arrow)
+        }
+        (None, Some(arrow)) => {
+            d.cx.store.set_hidden(arrow, true);
+            None
+        }
+        (None, None) => None,
+    };
+    let store = &mut *d.cx.store;
+    let how = viso_ui::Anchoring {
+        match_anchor: truth(matched, false),
+        ..placement(place, arrow.is_some())
+    };
+    let open = truth(value, false) && truth(visible, true);
+    let light = truth(dismissible, true);
+    for &layer in content {
+        store.set_anchor(layer, Some((anchor, how)));
+        store.set_light_dismiss(layer, light);
+        store.set_dismiss_to(layer, Some(node));
+    }
+    if let Some(&front) = content.first() {
+        store.set_anchor_arrow(front, arrow);
+    }
+    if let Some(arrow) = arrow {
+        store.set_hidden(arrow, !open);
+    }
+    if !(s.first || s.changed(VALUE) || s.changed(NODE)) {
+        return;
+    }
+    for &layer in content {
+        store.set_hidden(layer, !open);
+    }
+    let Some(&front) = content.first() else {
+        return;
+    };
+    if s.first {
+        store.set_focusable(front, true);
+        store.set_focus_ring(front, false);
+    } else if open {
+        parts.returns.set(store.focused());
+        focus_node(store, front);
+    } else if store
+        .focused()
+        .is_none_or(|f| content.iter().any(|&layer| within(store, f, layer)))
+        && let Some(back) = parts.returns.take()
+    {
+        focus_node(store, back);
+    }
+}
+
+/// A tooltip builds its bubble inside node `node` the first time it shows,
+/// or again when where it sits or how long it waits changed, and says its
+/// `text`; the node hands the bubble its samples and takes a long press.
+pub(crate) fn tooltip_parts(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [text, place, delay] = shown!(s, Value, Axis, Debounce);
+    let stale = s.changed(const { at(ControlInput::Axis) })
+        || s.changed(const { at(ControlInput::Debounce) });
+    let text = text.as_str().unwrap_or_default();
+    let node = d.node;
+    if let Some(Parts::Tip(built)) = d
+        .parts
+        .as_ref()
+        .filter(|p| !stale && p.live(node, d.cx.store))
+    {
+        if s.changed(VALUE) {
+            built.set_text(d.cx, text);
+        }
+        return;
+    }
+    unbuild(d.parts, node, d.cx);
+    d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+    let mut style = TooltipStyle {
+        placement: viso_ui::Anchoring {
+            margin: 4.0,
+            ..placement(place, false)
+        },
+        ..TooltipStyle::default()
+    };
+    if let Some(delay) = delay
+        .as_float()
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+    {
+        style.delay = delay;
+    }
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, node);
+    let built = TooltipParts::build(&mut build, node, text, &style);
+    d.cx.store.set_long_pressable(node, true);
+    d.host.set_tip(node, built.clone());
+    *d.parts = Some(Parts::Tip(built));
 }
 
 /// The strings of a list of them, those not strings left out.

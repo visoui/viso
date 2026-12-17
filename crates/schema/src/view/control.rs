@@ -197,11 +197,19 @@ pub enum ControlKind {
     /// Reports each edit, and the code submitted once the last cell fills;
     /// turning `invalid` shakes it.
     CodeField = 45,
+    /// `Popup`: its first child the anchor, the rest the content, which
+    /// shows while `open`, anchored to the anchor where `placement` says;
+    /// a press outside it or Escape reports it closed.
+    Popup = 46,
+    /// `Tooltip`: its children the content, and a bubble saying `text` the
+    /// framework builds inside it, shown while the pointer rests on the
+    /// content or the keyboard's focus is in it.
+    Tooltip = 47,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 46] = [
+    pub const ALL: [ControlKind; 48] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -248,6 +256,8 @@ impl ControlKind {
         ControlKind::WindowDrag,
         ControlKind::WindowButtons,
         ControlKind::CodeField,
+        ControlKind::Popup,
+        ControlKind::Tooltip,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -287,6 +297,8 @@ impl ControlKind {
             "ComboBox" => ControlKind::ComboBox,
             "SearchField" => ControlKind::SearchField,
             "CodeField" => ControlKind::CodeField,
+            "Popup" => ControlKind::Popup,
+            "Tooltip" => ControlKind::Tooltip,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -354,6 +366,12 @@ impl ControlKind {
         )
     }
 
+    /// Whether the node takes the focus for its response: a popup and a
+    /// tooltip respond for what they hold, which takes it.
+    pub fn focuses(self) -> bool {
+        self.responds() && !matches!(self, ControlKind::Popup | ControlKind::Tooltip)
+    }
+
     /// Whether the node's parts are the framework's, built inside it: they
     /// respond, and report what the node reports.
     pub fn builds_parts(self) -> bool {
@@ -406,6 +424,7 @@ impl ControlKind {
                     | ControlKind::Disclosure
                     | ControlKind::Dialog
                     | ControlKind::Sheet
+                    | ControlKind::Popup
                     | ControlKind::Slider
                     | ControlKind::Knob
                     | ControlKind::TextInput
@@ -584,7 +603,11 @@ impl ControlKind {
             (ControlKind::Check | ControlKind::Switch, "checked")
             | (ControlKind::Chip, "selected")
             | (ControlKind::Disclosure, "expanded")
-            | (ControlKind::Dialog | ControlKind::Sheet | ControlKind::Toast, "open")
+            | (
+                ControlKind::Dialog | ControlKind::Sheet | ControlKind::Toast | ControlKind::Popup,
+                "open",
+            )
+            | (ControlKind::Tooltip, "text")
             | (ControlKind::Slider | ControlKind::Knob | ControlKind::ColorPicker, "value")
             | (ControlKind::Select | ControlKind::Segmented, "selected")
             | (ControlKind::Pages, "current")
@@ -742,7 +765,13 @@ impl ControlKind {
             | (ControlKind::Shortcut, "scope") => ControlInput::Value,
             (ControlKind::Shortcut, "chord") => ControlInput::Chord,
             (ControlKind::Scope, "trap") => ControlInput::Value,
-            (ControlKind::Scope, "restore_focus") => ControlInput::Wrap,
+            (ControlKind::Scope, "restore_focus") | (ControlKind::Popup, "dismissible") => {
+                ControlInput::Wrap
+            }
+            (ControlKind::Popup | ControlKind::Tooltip, "placement") => ControlInput::Axis,
+            (ControlKind::Popup, "arrow") => ControlInput::Tint,
+            (ControlKind::Popup, "match_anchor") => ControlInput::FreeText,
+            (ControlKind::Tooltip, "delay") => ControlInput::Debounce,
             _ => return None,
         })
     }
@@ -796,6 +825,8 @@ impl ControlKind {
             ControlKind::WindowDrag => "WindowDrag",
             ControlKind::WindowButtons => "WindowButtons",
             ControlKind::CodeField => "CodeField",
+            ControlKind::Popup => "Popup",
+            ControlKind::Tooltip => "Tooltip",
         }
     }
 
@@ -1168,7 +1199,8 @@ pub enum ControlInput {
     Step,
     /// An image's `fit`.
     Fit,
-    /// An image's `tint`.
+    /// An image's `tint`; a popup's `arrow`: the colour of the arrow from
+    /// its content to its anchor.
     Tint,
     /// The node's `background`.
     Background,
@@ -1321,13 +1353,14 @@ pub enum ControlInput {
     /// A chip's `removable`: whether it draws a cross that removes it.
     Removable,
     /// A stepper's `wrap`: whether a step past a bound comes round to the
-    /// other; a focus scope's `restore_focus`.
+    /// other; a focus scope's `restore_focus`; a popup's `dismissible`.
     Wrap,
     /// A slider's `origin`: the value its fill runs from.
     FillOrigin,
     /// A slider's `marks`: whether it marks each step.
     Marks,
-    /// A slider's `axis`: the way it runs.
+    /// A slider's `axis`: the way it runs; a popup's or a tooltip's
+    /// `placement`: where it sits against what it hangs off.
     Axis,
     /// A colour picker's `alpha`: whether it picks an opacity.
     Alpha,
@@ -1336,12 +1369,14 @@ pub enum ControlInput {
     /// A combo box's `options` or a search field's `suggestions`: the
     /// labels its list shows.
     Options,
-    /// A combo box's `free_text`: whether it takes any text.
+    /// A combo box's `free_text`: whether it takes any text; a popup's
+    /// `match_anchor`: whether its content is as wide as its anchor.
     FreeText,
     /// A combo box's `empty_text`: what its list says when nothing matches.
     EmptyText,
     /// A search field's `debounce`: how long the typing rests before the
-    /// query is reported.
+    /// query is reported; a tooltip's `delay`: how long the pointer rests
+    /// before it shows.
     Debounce,
     /// An image's `animate`: whether an animated picture plays.
     Animate,
@@ -1930,6 +1965,12 @@ impl Control {
     /// does, or it is a text that may be selectable.
     pub fn responds(&self) -> bool {
         self.kind.responds() || self.text.selectable.is_some()
+    }
+
+    /// Whether the node takes the focus for its response: its kind does, or
+    /// it is a text that may be selectable.
+    pub fn focuses(&self) -> bool {
+        self.kind.focuses() || self.text.selectable.is_some()
     }
 
     /// A control of `kind` reading only defaults.
