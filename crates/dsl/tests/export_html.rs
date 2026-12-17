@@ -565,6 +565,72 @@ fn the_shell_natives_title_the_page_and_badge_an_installed_app() {
     }
 }
 
+const ASKING: &str = r#"
+import viso::dialog::{alert, confirm, action_sheet}
+
+export component Asking {
+    state said = "none";
+    task remove() -> Bool {
+        await confirm({ title: "Delete?", action: "Delete", destructive: true })
+    }
+    task photo() -> I64 {
+        await action_sheet({ options: ["Take", "Remove"], destructive: Some(1) }) ?? -1
+    }
+    task saved() -> Bool { await alert({ title: "Saved" }); true }
+    view {
+        Column {
+            Text("said={said}")
+            Button("Remove") { on click { start remove() { success(yes) { said = "delete {yes}"; } }; } }
+            Button("Photo") { on click { start photo() { success(i) { said = "picked {i}"; } }; } }
+            Button("Save") { on click { start saved() { success(_ok) { said = "saved"; } }; } }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_dialog_is_a_modal_dialog_element_its_task_awaits() {
+    let page = export(ASKING, false).unwrap();
+    let script = page.script.clone().unwrap();
+    for want in [
+        "await $.dialog(tk, 1, ",
+        "await $.dialog(tk, 2, ",
+        "await $.dialog(tk, 0, ",
+    ] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    assert!(page.styles.contains(".vx-dialog::backdrop"));
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    // Each answer, read off the page once the task wrote it: the action of
+    // a confirmation, a sheet's second option, a sheet cancelled by Escape,
+    // then the alert, asked while the sheet before it still showed.
+    let driven = format!(
+        "{script}\n\
+         const press = (label, scope = document.querySelector(\"dialog[open]\") ?? document) => [...scope.querySelectorAll(\"button\")].find((b) => b.textContent === label).click();\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].map((t) => t.textContent).join(\"|\");\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => press(\"Remove\"));\n\
+         at(200, () => {{ log.push(document.querySelectorAll(\"dialog[open]\").length); press(\"Delete\"); }});\n\
+         at(300, () => {{ log.push(said()); press(\"Photo\"); }});\n\
+         at(400, () => press(\"Remove\"));\n\
+         at(500, () => {{ log.push(said()); press(\"Photo\"); press(\"Save\", document.getElementById(\"viso-root\")); }});\n\
+         at(600, () => {{ document.querySelector(\"dialog[open]\").dispatchEvent(new Event(\"cancel\", {{ cancelable: true }})); }});\n\
+         at(700, () => {{ log.push(said()); log.push(document.querySelector(\"dialog[open] h2\")?.textContent); press(\"OK\"); }});\n\
+         at(800, () => {{ log.push(said()); log.push(document.querySelectorAll(\"dialog\").length); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-dialogs", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"1/said=delete true/said=picked 1/said=picked -1/Saved/said=saved/0\""
+        ),
+        "{dom}"
+    );
+}
+
 const PULSED: &str = r#"
 export component Pulsed {
     state scaled = false;

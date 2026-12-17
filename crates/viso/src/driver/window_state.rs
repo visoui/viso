@@ -111,6 +111,7 @@ impl WindowState {
             edit_menu: None,
             context_menu: None,
             drawn_menu: edit_menu::DrawnMenu::new(),
+            dialogs: crate::dialog::Dialogs::default(),
             loupe: None,
             cursor: viso_platform::CursorIcon::Default,
             marked: None,
@@ -1347,6 +1348,34 @@ impl WindowState {
     /// Show the menu of edits the focused field asks for where the platform
     /// draws none — a touch selection's bar, a context menu — and apply what
     /// the user picked from it.
+    /// Shows the next dialog its tasks asked for once none shows, and lets
+    /// go of one answered. Returns whether one is on its way out, so the
+    /// window draws another frame.
+    pub(crate) fn update_dialogs(&mut self) -> bool {
+        let Some(root) = self.root else {
+            return false;
+        };
+        if !self.dialogs.is_busy() {
+            return false;
+        }
+        let (width, height) = self.logical_surface();
+        let room = viso_widgets::DialogRoom {
+            width,
+            height,
+            bottom: self.safe_area.bottom as f32,
+        };
+        self.dialogs.update(
+            &mut self.store,
+            &mut self.states,
+            &mut self.bindings,
+            &mut self.effects,
+            root,
+            viso_widgets::DialogStyle::native(),
+            room,
+        );
+        self.dialogs.wants_frame()
+    }
+
     pub(crate) fn update_drawn_menu(&mut self, cx: &mut RuntimeCx<'_>) {
         if let Some((edit, look)) = self.drawn_menu.take_pick() {
             self.apply_menu_edit(cx, edit, look);

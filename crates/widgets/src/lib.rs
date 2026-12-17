@@ -91,6 +91,7 @@ pub use controls::{
     MenuStyle, Shortcut, context_menu, menu, menu_bar, menu_item, separator,
 };
 pub use controls::{DatePicker, DatePickerStyle, date_picker};
+pub use controls::{DialogLook, DialogRoom, DialogStyle, ShownDialog};
 pub use controls::{EventState, Timeline, TimelineEvent, TimelineStyle, timeline};
 pub use controls::{
     Field, FieldValue, Fieldset, Form, FormControl, FormStyle, OnSubmit, OnValue, field, fieldset,

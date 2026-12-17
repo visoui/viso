@@ -609,6 +609,23 @@ dialog.vx-layer:not([open]), .vx-layer[hidden] { display: none; }
 .vx-level.vx-upright::before { inset-block: auto 0; inset-inline: 0; width: auto; height: calc(var(--vx-at, 0) * 100%); }
 .vx-needle { width: 120px; height: 96px; background: conic-gradient(from -135deg at 50% 55%, currentColor calc(var(--vx-at, 0) * 270deg), color-mix(in srgb, currentColor 20%, transparent) 0 270deg, transparent 0); mask: radial-gradient(circle at 50% 55%, transparent 36px, #000 37px 46px, transparent 47px); -webkit-mask: radial-gradient(circle at 50% 55%, transparent 36px, #000 37px 46px, transparent 47px); }
 .vx-qr { width: 160px; height: 160px; background: #fff; }
+.vx-dialog { box-sizing: border-box; width: min(312px, calc(100vw - 48px)); padding: 24px 24px 20px; border: 0; border-radius: 28px; background: var(--colors-surface); color: var(--colors-on-surface); box-shadow: 0 8px 32px rgb(0 0 0 / 0.24); }
+.vx-dialog::backdrop { background: rgb(0 0 0 / 0.32); }
+.vx-dialog > h2 { margin: 0 0 16px; font-size: 24px; font-weight: 400; line-height: 1.33; }
+.vx-dialog > p { margin: 0 0 24px; font-size: 14px; line-height: 1.43; color: var(--colors-muted); }
+.vx-dialog-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.vx-dialog-buttons > button { font: inherit; font-size: 14px; font-weight: 500; min-height: 40px; padding: 0 12px; border: 0; border-radius: 20px; background: none; color: var(--colors-primary); cursor: pointer; }
+.vx-dialog-buttons > button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.vx-dialog-buttons > .vx-destructive { color: var(--colors-error); }
+.vx-sheet { width: min(640px, 100vw); max-width: 100vw; margin: auto auto 0; padding: 8px 0 max(8px, env(safe-area-inset-bottom)); border-radius: 28px 28px 0 0; }
+.vx-sheet > h2 { margin: 16px 24px 4px; font-size: 16px; font-weight: 500; }
+.vx-sheet > p { margin: 0 24px 8px; }
+.vx-sheet > .vx-dialog-buttons { flex-direction: column; gap: 0; }
+.vx-sheet > .vx-dialog-buttons > button { min-height: 56px; padding: 0 24px; border-radius: 0; text-align: start; font-size: 16px; font-weight: 400; color: var(--colors-on-surface); }
+.vx-sheet > .vx-dialog-buttons > .vx-destructive { color: var(--colors-error); }
+@media (prefers-reduced-motion: no-preference) { .vx-dialog[open] { animation: vx-rise 220ms cubic-bezier(0.33, 1, 0.68, 1); } .vx-sheet[open] { animation-name: vx-slide; } }
+@keyframes vx-rise { from { opacity: 0; transform: scale(0.92); } }
+@keyframes vx-slide { from { transform: translateY(100%); } }
 @property --vx-at { syntax: \"<number>\"; inherits: false; initial-value: 0; }
 @keyframes vx-sweep { from { inset-inline-start: -40%; } to { inset-inline-start: 100%; } }
 @keyframes vx-turn { to { transform: rotate(1turn); } }

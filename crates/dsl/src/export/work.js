@@ -20,6 +20,84 @@ $.sleep = (tk, d) => new Promise((ok, no) => {
   const id = setTimeout(() => { tk.w.delete(stop); ok(0n); }, Math.max(d, 0) * 1000);
   tk.w.add(stop);
 });
+// `viso::dialog`'s dialogs, each a modal `<dialog>`, shown one at a time in
+// the order asked: `k` is 0 for an alert, 1 a confirmation, 2 an action
+// sheet, `r` its record. It answers with the button taken (an alert's and a
+// confirmation's action 0, a sheet's option its index), null when Escape,
+// the way out or, for a sheet, the backdrop cancels; stopping the task
+// closes it unanswered.
+const asked = [];
+let asking = null;
+const ask = () => {
+  if (asking || !asked.length) return;
+  asking = asked.shift();
+  asking();
+};
+$.dialog = (tk, k, r) => new Promise((ok, no) => {
+  const [title, message] = k === 2 ? [r.f[1], r.f[2]] : [r.f[0], r.f[1]];
+  const d = document.createElement("dialog");
+  d.className = k === 2 ? "vx-dialog vx-sheet" : "vx-dialog";
+  let done = false;
+  const show = () => {
+    const text = (tag, t) => {
+      if (t === "") return;
+      const e = document.createElement(tag);
+      e.textContent = t;
+      d.append(e);
+    };
+    text("h2", title);
+    text("p", message);
+    const row = document.createElement("div");
+    row.className = "vx-dialog-buttons";
+    const button = (label, answer, look) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      if (look) b.classList.add(look);
+      b.addEventListener("click", () => end(answer));
+      row.append(b);
+      return b;
+    };
+    let first;
+    if (k === 2) {
+      r.f[0].forEach((o, i) => {
+        const b = button(o, BigInt(i), r.f[3] === BigInt(i) ? "vx-destructive" : null);
+        first ??= b;
+      });
+      button(r.f[4] || "Cancel", null, "vx-cancel");
+    } else {
+      const cancel = k === 1 ? button(r.f[3] || "Cancel", null, "vx-cancel") : null;
+      const destructive = k === 1 && truth(r.f[4]);
+      const action = button(r.f[2] || "OK", 0n, destructive ? "vx-destructive" : "vx-default");
+      first = destructive ? cancel : action;
+    }
+    d.append(row);
+    d.addEventListener("cancel", (e) => { e.preventDefault(); end(null); });
+    if (k === 2) d.addEventListener("click", (e) => { if (e.target === d) end(null); });
+    document.body.append(d);
+    d.showModal();
+    first?.focus();
+  };
+  const end = (answer, stopped = false) => {
+    if (done) return;
+    done = true;
+    tk.w.delete(stop);
+    if (asking === show) {
+      asking = null;
+      d.close();
+      d.remove();
+    } else {
+      asked.splice(asked.indexOf(show), 1);
+    }
+    ask();
+    if (stopped) no(CANCEL);
+    else ok(k === 0 ? 0n : k === 1 ? bool(answer === 0n) : answer);
+  };
+  const stop = () => end(null, true);
+  tk.w.add(stop);
+  asked.push(show);
+  ask();
+});
 // A closure called in a task, which passes its token to one that suspends.
 $.callt = (tk, f, a) => (f.$tk ? f(tk, ...a) : f(...a));
 $.bindt = (f, c) => {

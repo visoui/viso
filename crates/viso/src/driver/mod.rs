@@ -370,6 +370,8 @@ pub(crate) struct WindowState {
     pub(crate) context_menu: Option<viso_platform::EditMenu>,
     /// The menus of edits the window draws where the platform draws none.
     pub(crate) drawn_menu: edit_menu::DrawnMenu,
+    /// The dialogs its tasks asked for: the one showing and those waiting.
+    pub(crate) dialogs: crate::dialog::Dialogs,
     /// The magnifier last pushed to the platform, while it shows.
     pub(crate) loupe: Option<viso_platform::Loupe>,
     /// The cursor last pushed to the platform for the mouse.

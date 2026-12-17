@@ -195,6 +195,27 @@ export record OpenFilesEvent { paths: List<String> }
 // A shortcut beside the app's icon the user picked, by the id
 // `viso::shell::set_app_shortcuts` gave it.
 export record AppShortcutEvent { id: String }
+// What `viso::dialog::alert` shows: a title, a message under it and its
+// button, the system's "OK" when `action` is empty.
+export record AlertDialog { title: String; message: String = ""; action: String = "" }
+// What `viso::dialog::confirm` asks: its action is the system's "OK" and its
+// way out "Cancel" when empty; `destructive` marks an action that destroys.
+export record ConfirmDialog {
+    title: String
+    message: String = ""
+    action: String = ""
+    cancel: String = ""
+    destructive: Bool = false
+}
+// What `viso::dialog::action_sheet` offers: `destructive` is the index of an
+// option that destroys.
+export record ActionSheet {
+    options: List<String>
+    title: String = ""
+    message: String = ""
+    destructive: Option<I64> = None
+    cancel: String = ""
+}
 export record SelectionChanged { value: U32 }
 // A system back action about to pop a `RouterView`'s page.
 export record BackRequest {}

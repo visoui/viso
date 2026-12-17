@@ -2,8 +2,10 @@
 //! `viso::math`, `viso::time`, `viso::clipboard`, `viso::appearance`,
 //! `viso::i18n`, the event methods of `viso::event`, the navigator of
 //! `viso::nav`, the widgets of `viso::widgets`, the URL parsers of
-//! `viso::url`, and the window title, badge and shortcuts of `viso::shell`. The scheduler traits (`viso::game` and its `quick` module)
-//! are the game runtime's, registered by it.
+//! `viso::url`, the window title, badge and shortcuts of `viso::shell`, and
+//! the alerts, confirmations and action sheets of `viso::dialog`. The
+//! scheduler traits (`viso::game` and its `quick` module) are the game
+//! runtime's, registered by it.
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
@@ -38,6 +40,7 @@ pub const STANDARD_NAMES: &[(&str, &str)] = &[
     ("viso::widgets", "WIDGETS"),
     ("viso::url", "URL"),
     ("viso::shell", "SHELL"),
+    ("viso::dialog", "DIALOG"),
 ];
 
 /// The standard library holding the native at `path`, by its Rust name: the
@@ -68,6 +71,7 @@ pub static STANDARD: &[&NativeLibrary] = &[
     &super::widgets::WIDGETS,
     &crate::url::URL,
     &crate::shell::SHELL,
+    &crate::dialog::DIALOG,
 ];
 
 /// Text functions; `len` counts Unicode scalar values.

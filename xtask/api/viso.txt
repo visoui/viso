@@ -132,6 +132,7 @@ pub fn tray_supported() -> bool
 pub fn window(config: WindowConfig) -> WindowBuilder
 pub mod alloc
 pub mod cursor
+pub mod dialog
 pub mod documents
 pub mod fonts
 pub mod gpu
@@ -348,6 +349,7 @@ pub use viso_ui::
 pub use viso_ui::*
 pub use viso_ui::clipboard
 pub use viso_ui::context::AppCx
+pub use viso_ui::dialog::
 pub use viso_ui::dirty::DirtyClass
 pub use viso_ui::node::NodeId
 pub use viso_ui_macros::

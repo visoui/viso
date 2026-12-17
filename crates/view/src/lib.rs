@@ -29,6 +29,7 @@ mod clipboard;
 mod control;
 #[cfg(feature = "hot-reload")]
 pub mod dev;
+mod dialog;
 mod effects;
 mod env;
 mod host;

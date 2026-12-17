@@ -654,6 +654,7 @@ impl ViewHost {
         if let Some(shell) = crate::shell::service() {
             vm.services_mut().insert(shell);
         }
+        vm.services_mut().insert(crate::dialog::service());
         vm.services_mut().insert(WindowAsks::default());
         if let Some(timers) = crate::timers::service() {
             vm.services_mut().insert(timers);

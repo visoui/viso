@@ -51,6 +51,7 @@ extern crate std;
 
 pub mod aot;
 mod arith;
+pub mod dialog;
 pub mod event;
 #[cfg(not(feature = "std"))]
 mod float;

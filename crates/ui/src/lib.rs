@@ -35,6 +35,7 @@ pub mod control;
 mod corner_radii;
 mod corner_shape;
 pub mod cursor;
+pub mod dialog;
 pub mod dirty;
 pub mod drag;
 pub mod drag_drop;
@@ -138,10 +139,11 @@ pub mod work;
 /// Forgets what this thread's run queued and numbered, so a later run on it
 /// starts as the first did: arenas are numbered from the first again, the
 /// state call sites queued for a development session are dropped, and so
-/// are the jobs no worker has taken yet.
+/// are the dialogs no window has taken and the jobs no worker has.
 #[doc(hidden)]
 pub fn end_run() {
     node::restart_owners();
+    dialog::end_run();
     #[cfg(feature = "hot-reload")]
     state_origin::forget();
     work::discard_queued();

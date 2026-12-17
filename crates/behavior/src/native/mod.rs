@@ -72,6 +72,7 @@ pub use standard::{
 pub mod libraries {
     pub use super::standard::{APPEARANCE, CLIPBOARD, COLOR, MATH, TEXT, TIME};
     pub use super::widgets::WIDGETS;
+    pub use crate::dialog::DIALOG;
     pub use crate::event::EVENT;
     pub use crate::i18n::I18N;
     pub use crate::input::INPUT;

@@ -1,3 +1,7 @@
+impl ActionSheetDialog :: pub fn cancel(mut self, cancel: impl Into<String>) -> Self
+impl ActionSheetDialog :: pub fn destructive(mut self, index: usize) -> Self
+impl ActionSheetDialog :: pub fn message(mut self, message: impl Into<String>) -> Self
+impl ActionSheetDialog :: pub fn title(mut self, title: impl Into<String>) -> Self
 impl AdaptiveCycle :: pub const CODE: &'static str = "E4204"
 impl AdaptiveEnv :: pub fn anchor_count(&self) -> usize
 impl AdaptiveEnv :: pub fn constraints(&self, anchor: AnchorId) -> Option<LocalConstraints>
@@ -8,6 +12,8 @@ impl AdaptiveEnv :: pub fn size_class(&self, anchor: AnchorId) -> Option<SizeCla
 impl AdaptiveEnv :: pub fn theme(&self) -> Option<&ThemeValue>
 impl AdaptiveEnv :: pub fn unsettled(&self) -> bool
 impl AdaptiveEnv :: pub fn window_class(&self) -> SizeClass
+impl AlertDialog :: pub fn action(mut self, action: impl Into<String>) -> Self
+impl AlertDialog :: pub fn message(mut self, message: impl Into<String>) -> Self
 impl Asset :: pub fn bytes(bytes: impl Into<Arc<[u8]>>) -> Asset
 impl Asset :: pub fn file(path: impl Into<PathBuf>) -> Asset
 impl Asset :: pub fn url(url: impl Into<Arc<str>>) -> Asset
@@ -150,6 +156,10 @@ impl ComputedStore :: pub fn readers_of(&self, state: StateId) -> u32
 impl ComputedStore :: pub fn sweep(&mut self, states: &StateStore)
 impl ComputedStore :: pub fn value(&self, id: ComputedId) -> Option<StateValue>
 impl ComputedStore :: pub fn wake_computed( &mut self, changed: &[StateId], states: &mut StateStore, nodes: &mut NodeStore, ) -> u32
+impl ConfirmDialog :: pub fn action(mut self, action: impl Into<String>) -> Self
+impl ConfirmDialog :: pub fn cancel(mut self, cancel: impl Into<String>) -> Self
+impl ConfirmDialog :: pub fn destructive(mut self, action: impl Into<String>) -> Self
+impl ConfirmDialog :: pub fn message(mut self, message: impl Into<String>) -> Self
 impl Content :: pub fn baseline(&self) -> Option<f32>
 impl Content :: pub fn min_width(&self) -> f32
 impl Content :: pub fn natural(&self) -> Vec2
@@ -1126,6 +1136,9 @@ impl ReactiveCycle :: pub fn effect_nodes(&self) -> Vec<NodeId>
 impl RefreshStyle :: pub const fn apple(_dark: bool) -> RefreshStyle
 impl RefreshStyle :: pub const fn material(dark: bool) -> RefreshStyle
 impl RefreshStyle :: pub fn native(dark: bool) -> RefreshStyle
+impl Request :: pub fn answer(self, answer: Answer)
+impl Request :: pub fn ask(&self) -> &Ask
+impl Request :: pub fn is_withdrawn(&self) -> bool
 impl SceneFill<'_> :: pub fn under(&mut self, owner: NodeId, mut fill: impl FnMut(SceneTarget<'_>) -> bool)
 impl SceneModels<'_> :: pub fn look(&mut self, look: &SceneLook) -> Option<MaterialId>
 impl SceneModels<'_> :: pub fn model(&mut self, asset: &Asset) -> Option<Arc<SceneModel>>
@@ -1761,6 +1774,10 @@ pub enum ArrivalPhase
 pub enum ArrivalPhase :: Drop
 pub enum ArrivalPhase :: Leave
 pub enum ArrivalPhase :: Over
+pub enum Ask
+pub enum Ask :: ActionSheet(ActionSheet)
+pub enum Ask :: Alert(Alert)
+pub enum Ask :: Confirm(Confirm)
 pub enum AssetDraw
 pub enum AssetDraw :: Failed
 pub enum AssetDraw :: Nothing
@@ -2365,6 +2382,9 @@ pub enum WindowMaterial :: None
 pub enum WindowMaterial :: Transparent
 pub enum WindowMaterial :: Vibrancy
 pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32
+pub fn action_sheet<S: Into<String>>(options: impl IntoIterator<Item = S>) -> ActionSheetDialog
+pub fn alert(title: impl Into<String>) -> AlertDialog
+pub fn ask(ask: Ask) -> Asking
 pub fn attach_list( store: &mut NodeStore, lists: &mut VirtualLists, viewport: NodeId, shape: ListShape, item_count: usize, builder: ItemBuilder, key_of: Option<KeyOf>, ) -> Option<Box<VirtualListState>>
 pub fn avatar_fill(name: &str) -> Rgba
 pub fn blank_drawing(light: Rgba) -> Drawing
@@ -2384,6 +2404,7 @@ pub fn clear(cx: &mut BuildCx<'_>, disc: Rgba, ink: Rgba) -> Handle
 pub fn clear_allocations()
 pub fn commit_tasks( store: &mut crate::NodeStore, states: &mut crate::StateStore, bindings: &crate::BindingTable, scratch: &mut Vec<Commit>, rounds: u32, )
 pub fn configure(threads: usize)
+pub fn confirm(title: impl Into<String>) -> ConfirmDialog
 pub fn contrast_ratio(fg: Rgba, bg: Rgba) -> f32
 pub fn cross(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
 pub fn days_in_month(year: i32, month: u32) -> u32
@@ -2392,6 +2413,7 @@ pub fn deliver_long_presses( store: &mut NodeStore, states: &mut StateStore, bin
 pub fn deliver_notices( store: &mut NodeStore, lists: &VirtualLists, states: &mut StateStore, ) -> u32
 pub fn deliver_pinch_ends( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, ) -> bool
 pub fn dot(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
+pub fn end_run()
 pub fn field_input(cx: &mut EventCx<'_>, multiline: bool) -> Option<FieldEvent>
 pub fn field_key(k: &KeyEvent, multiline: bool) -> Option<FieldKey>
 pub fn field_key_in(k: &KeyEvent, multiline: bool, apple: bool) -> Option<FieldKey>
@@ -2409,6 +2431,7 @@ pub fn image_from_raster(image: &RasterImage) -> Option<ClipboardImage>
 pub fn inline_pending() -> bool
 pub fn instantiate( view: &AotView<'_>, store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, lists: &mut VirtualLists, ) -> Option<NodeId>
 pub fn instantiate_indexed( view: &AotView<'_>, store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, lists: &mut VirtualLists, node_ids: &mut Vec<Option<NodeId>>, ) -> Option<NodeId>
+pub fn is_asked() -> bool
 pub fn is_token(color: Rgba) -> bool
 pub fn layout(tree: &mut impl LayoutTree, root: u32, bounds: Rect, scratch: &mut Vec<u32>)
 pub fn layout_on( tree: &mut impl LayoutTree, root: u32, bounds: Rect, basis: Basis, within: Vec2, scratch: &mut Vec<u32>, )
@@ -2461,7 +2484,9 @@ pub fn stepper_input(ev: &mut EventCx<'_>, node: NodeId) -> Option<StepInput>
 pub fn submit(job: impl FnOnce() + Send + 'static)
 pub fn submit_in(lane: Lane, job: impl FnOnce() + Send + 'static)
 pub fn take_allocations(out: &mut Vec<(StateId, StateKey)>)
+pub fn take_asked(out: &mut Vec<Request>)
 pub fn take_sites(out: &mut Vec<(StateId, &'static Location<'static>)>)
+pub fn take_withdrawn() -> bool
 pub fn threads() -> usize
 pub fn unpark_focus(store: &mut NodeStore, parked: ParkedFocus)
 pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool
@@ -2490,6 +2515,7 @@ pub mod content_inset
 pub mod context
 pub mod control
 pub mod cursor
+pub mod dialog
 pub mod dirty
 pub mod drag
 pub mod drag_drop
@@ -2591,9 +2617,21 @@ pub struct AbsoluteStyle :: pub style: BoxStyle
 pub struct AcrossView
 pub struct AcrossView :: pub extent: f32
 pub struct AcrossView :: pub offset: f32
+pub struct ActionSheet
+pub struct ActionSheet :: pub cancel: String
+pub struct ActionSheet :: pub destructive: Option<usize>
+pub struct ActionSheet :: pub message: String
+pub struct ActionSheet :: pub options: Vec<String>
+pub struct ActionSheet :: pub title: String
+pub struct ActionSheetDialog
 pub struct AdaptiveCycle
 pub struct AdaptiveCycle :: pub dropped: usize
 pub struct AdaptiveEnv
+pub struct Alert
+pub struct Alert :: pub action: String
+pub struct Alert :: pub message: String
+pub struct Alert :: pub title: String
+pub struct AlertDialog
 pub struct AnchorId
 pub struct AnchorPlacement
 pub struct AnchorPlacement :: pub arrow: f32
@@ -2619,6 +2657,7 @@ pub struct AnimationId(pub(crate) u64)
 pub struct AppCx<'a>
 pub struct ArenaFull
 pub struct ArenaFull :: pub capacity: u32
+pub struct Asking
 pub struct Asset
 pub struct Asset :: pub id: ResourceId
 pub struct Asset :: pub kind: AssetKind
@@ -2760,6 +2799,13 @@ pub struct Commit(CommitKind)
 pub struct ComputeCx<'a>
 pub struct ComputedId
 pub struct ComputedStore
+pub struct Confirm
+pub struct Confirm :: pub action: String
+pub struct Confirm :: pub cancel: String
+pub struct Confirm :: pub destructive: bool
+pub struct Confirm :: pub message: String
+pub struct Confirm :: pub title: String
+pub struct ConfirmDialog
 pub struct ControlId
 pub struct ControlTable
 pub struct CornerRadii
@@ -3255,6 +3301,7 @@ pub struct ReorderLift :: pub from: usize
 pub struct ReorderLift :: pub list: NodeId
 pub struct ReorderLift :: pub row: NodeId
 pub struct ReorderLift :: pub to: usize
+pub struct Request
 pub struct RouterView<R>
 pub struct SceneFill<'a>
 pub struct SceneLabel
@@ -3772,6 +3819,7 @@ pub trait StateWriter: crate::StateRead :: fn controls(&self) -> &crate::Control
 pub trait StateWriter: crate::StateRead :: fn set(&mut self, id: StateId, value: StateValue) -> bool
 pub type AcrossWatch = Box<dyn FnMut(&mut StructureCx<'_>, AcrossView, &[(usize, NodeId)])>
 pub type AnimationEndHandler = Box<dyn FnOnce(&AnimationEnd, &mut crate::state::StateStore)>
+pub type Answer = Option<usize>
 pub type Cleanup = Box<dyn FnOnce()>
 pub type Commit = Box<dyn FnMut(&mut EventCx<'_>, &str)>
 pub type Continuation = Box<dyn FnOnce(&mut UpdateCx<'_>)>

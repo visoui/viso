@@ -22,6 +22,7 @@ mod color_picker;
 mod combo_box;
 mod data_grid;
 mod date_picker;
+mod dialog;
 mod dock;
 mod file_tree;
 mod form;
@@ -86,6 +87,7 @@ pub use data_grid::{
     GridSelect, GridSelection, data_grid, grid_column,
 };
 pub use date_picker::{DatePicker, DatePickerStyle, date_picker};
+pub use dialog::{DialogLook, DialogRoom, DialogStyle, ShownDialog};
 pub use dock::{
     Dock, DockHandle, DockNode, DockStyle, DockTree, DropPart, Floating, PanelContent, PanelKey,
     dock,

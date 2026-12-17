@@ -214,6 +214,11 @@ impl DatePicker :: pub fn week_numbers(mut self, on: bool) -> Self
 impl DestinationHandle :: pub fn layout(self, ev: &mut EventCx<'_>) -> Option<NavigationLayout>
 impl DestinationHandle :: pub fn select(self, ev: &mut EventCx<'_>, destination: usize)
 impl DestinationHandle :: pub fn selected(self, ev: &mut EventCx<'_>) -> Option<usize>
+impl DialogStyle :: pub const IOS: DialogStyle = DialogStyle
+impl DialogStyle :: pub const MAC: DialogStyle = DialogStyle
+impl DialogStyle :: pub const MATERIAL: DialogStyle = DialogStyle
+impl DialogStyle :: pub const MATERIAL_TOUCH: DialogStyle = DialogStyle
+impl DialogStyle :: pub fn native() -> DialogStyle
 impl Dock :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> DockHandle
 impl Dock :: pub fn handle(mut self, handle: DockHandle) -> Self
 impl Dock :: pub fn panel(mut self, key: PanelKey, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
@@ -616,6 +621,11 @@ impl Shortcut :: pub fn alt(mut self) -> Self
 impl Shortcut :: pub fn primary(key: Key) -> Self
 impl Shortcut :: pub fn shift(mut self) -> Self
 impl Shortcut :: pub fn text(self) -> String
+impl ShownDialog :: pub fn build( cx: &mut BuildCx<'_>, request: Request, style: DialogStyle, room: DialogRoom, ) -> ShownDialog
+impl ShownDialog :: pub fn is_closing(&self) -> bool
+impl ShownDialog :: pub fn present(&self, store: &mut NodeStore)
+impl ShownDialog :: pub fn root(&self) -> NodeId
+impl ShownDialog :: pub fn update(&mut self, store: &mut NodeStore) -> bool
 impl Skeleton :: pub fn look(mut self, look: ShimmerLook) -> Self
 impl Skeleton :: pub fn style(mut self, style: SkeletonStyle) -> Self
 impl Slider :: pub fn bind(mut self, cell: StateId) -> Self
@@ -847,6 +857,10 @@ pub const TOOLTIP_GRACE: Duration = Duration::from_millis(400)
 pub const TOOLTIP_LINGER: Duration = Duration::from_millis(120)
 pub const TOOLTIP_TOUCH: Duration = Duration::from_millis(1500)
 pub const TYPE_AHEAD: Duration = Duration::from_millis(1000)
+pub enum DialogLook
+pub enum DialogLook :: Ios
+pub enum DialogLook :: Mac
+pub enum DialogLook :: Material
 pub enum DockNode
 pub enum DockNode :: Split
 pub enum DockNode :: Tabs
@@ -1203,6 +1217,13 @@ pub struct DatePickerStyle :: pub padding: Inset
 pub struct DatePickerStyle :: pub panel: BoxStyle
 pub struct DatePickerStyle :: pub quiet: Rgba
 pub struct DatePickerStyle :: pub shadow: Option<Shadow>
+pub struct DialogRoom
+pub struct DialogRoom :: pub bottom: f32
+pub struct DialogRoom :: pub height: f32
+pub struct DialogRoom :: pub width: f32
+pub struct DialogStyle
+pub struct DialogStyle :: pub look: DialogLook
+pub struct DialogStyle :: pub sheet: bool
 pub struct Dock
 pub struct DockStyle
 pub struct DockStyle :: pub seam: BoxStyle
@@ -1468,6 +1489,7 @@ pub struct SheetStyle :: pub scrim: Option<Rgba>
 pub struct Shortcut
 pub struct Shortcut :: pub key: Key
 pub struct Shortcut :: pub modifiers: Modifiers
+pub struct ShownDialog
 pub struct Skeleton
 pub struct SkeletonStyle
 pub struct SkeletonStyle :: pub base: Rgba
@@ -1660,6 +1682,7 @@ pub use containers::
 pub use controls::
 pub use data_grid::
 pub use date_picker::
+pub use dialog::
 pub use dock::
 pub use document::
 pub use drag_drop::

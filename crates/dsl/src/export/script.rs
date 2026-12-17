@@ -1589,6 +1589,17 @@ fn task_native(path: &str, tk: &str, a: &[String]) -> Option<String> {
             "$.sleep({tk}, {})",
             a.first().map_or("0", String::as_str)
         )),
+        "viso::dialog::alert" | "viso::dialog::confirm" | "viso::dialog::action_sheet" => {
+            let kind = match path {
+                "viso::dialog::alert" => 0,
+                "viso::dialog::confirm" => 1,
+                _ => 2,
+            };
+            Some(format!(
+                "$.dialog({tk}, {kind}, {})",
+                a.first().map_or("null", String::as_str)
+            ))
+        }
         _ => None,
     }
 }

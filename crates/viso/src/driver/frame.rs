@@ -333,6 +333,18 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
         // write frames their window.
         for ws in &mut self.windows {
             ws.store.poll_tasks(viso_ui::task::FRAME_ROUNDS);
+            // The dialogs its tasks asked for show over this window.
+            if ws.dialogs.take_asked() {
+                cx.request_redraw(ws.window);
+            }
+        }
+        // A dialog whose task went closes, however its task went.
+        if viso_ui::dialog::take_withdrawn() {
+            for ws in &self.windows {
+                if ws.dialogs.is_busy() {
+                    cx.request_redraw(ws.window);
+                }
+            }
         }
         // Window places that came to rest are stored now, frame or not, and
         // what the Rust side persists once its wait is over.
@@ -1285,6 +1297,10 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             }
             FramePhase::Layout => {
                 for ws in &mut self.windows {
+                    // A dialog asked for mounts before the tree lays out.
+                    if ws.update_dialogs() {
+                        cx.request_redraw(ws.window);
+                    }
                     // Reconcile virtualized lists first: each list reads its
                     // viewport's current scroll, and only when the visible range
                     // crossed a row boundary does it recycle/rebind a handful of
