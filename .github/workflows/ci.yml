@@ -1,21 +1,31 @@
 name: viso-ci
 
+# A push or a pull request runs the gates on Linux: dependencies, format,
+# generated files, API, the tests, Clippy, the hot-reload feature, release
+# absence and the MCU and 32-bit checks. The night run, and one started by
+# hand, adds the other hosts and targets, the costs (footprint, benches,
+# frame tax, work counts) and the device sessions.
 on:
   push:
   pull_request:
-  # The device sessions run nightly; every other job runs on every push.
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
 
+# A new push to a branch cancels the run of the one before it.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Debug info is nearly all of a test binary, which outgrows a runner's disk;
+# a panic still names its line without it.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "false"
+
 jobs:
   build-and-gate:
     runs-on: ubuntu-latest
-    # Debug info is nearly all of a test binary (some 100 MB of each, and
-    # the workspace links hundreds), which outgrows the runner's disk; a
-    # panic still names its line without it.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "false"
+    timeout-minutes: 120
     steps:
       # The runner's preinstalled SDKs this job never uses, for disk.
       - name: Free disk space
@@ -44,8 +54,10 @@ jobs:
         run: cargo xtask check-api
       - name: Build (minimal shell must compile, zero makepad types)
         run: cargo build --workspace
-      # Every test binary runs, a failing one not hiding the rest.
+      # Every test binary runs, a failing one not hiding the rest. A test
+      # still running after a minute is named in the log.
       - name: Test
+        timeout-minutes: 75
         run: cargo test --workspace --no-fail-fast
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
@@ -56,10 +68,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Linux on a push; every desktop host at night.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "false"
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -82,15 +94,24 @@ jobs:
   # artifacts against a loopback listener. The iOS simulator executable, the
   # Android shared library and the web's wasm module are scanned only.
   release-absence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Release absence
+        run: cargo xtask check-release-absence --no-launch
+
+  # The same on macOS, launching both host artifacts, and for the iOS
+  # simulator, the web and Android: at night.
+  release-absence-targets:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
             args: ""
-            targets: ""
-          - os: ubuntu-latest
-            args: "--no-launch"
             targets: ""
           - os: macos-latest
             args: "--target ios-sim"
@@ -103,6 +124,7 @@ jobs:
             args: "--target android"
             targets: aarch64-linux-android
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -115,7 +137,9 @@ jobs:
   # platform's API on a board, no compiler, no behavior interpreter in any)
   # and Clippy over every target an app builds for.
   profiles-and-targets:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -131,7 +155,9 @@ jobs:
   # same runner: the reference app's sizes, heap and frame times, and the
   # hot-path benches' medians.
   cost:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
         with:
@@ -154,6 +180,7 @@ jobs:
   # The MCU-ready crates (§50A.6) check for a Cortex-M target with no `std`.
   mcu-smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -166,6 +193,7 @@ jobs:
   # counts and lengths on the wire: Ende's golden bytes and its bounds.
   ende-32bit:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -180,7 +208,9 @@ jobs:
   # runs of the frame-loop bench with and without `hot-reload`, best against
   # best.
   frame-tax:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -190,7 +220,9 @@ jobs:
   # The work a frame does, counted rather than timed: the reference app's
   # scenarios played headless, every count summed and held to the baseline.
   work:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -203,6 +235,7 @@ jobs:
   ios-simulator:
     runs-on: macos-latest
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -214,6 +247,7 @@ jobs:
   android-emulator:
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -236,6 +270,7 @@ jobs:
   web:
     runs-on: macos-latest
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
