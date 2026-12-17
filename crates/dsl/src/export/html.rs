@@ -103,6 +103,12 @@ pub(super) enum Wire {
     /// Makes the element a tag field: typing and its chips' crosses add and
     /// remove its tags.
     TagField,
+    /// Makes the element a calendar: the script draws its month and takes
+    /// the picks.
+    Calendar,
+    /// Makes the element a wheel picker: its options scroll and snap under
+    /// its band.
+    WheelPicker,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -205,6 +211,14 @@ pub(super) enum Prop {
     /// its chips, its input's placeholder, its name, the character typing
     /// splits at and the most tags it holds.
     Tags(&'static str),
+    /// A calendar's, a date picker's or a time picker's `value`, `min`,
+    /// `max`, `week_numbers`, `seconds`, `minute_step` or `label`: the date
+    /// or time it shows, its bounds, its week numbers, its step and its
+    /// name.
+    Dated(&'static str),
+    /// A wheel picker's `selected`, `options` or `label`: the option resting
+    /// in its band, the options and its name.
+    Wheel(&'static str),
     /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
@@ -2316,6 +2330,213 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a calendar as the element the script draws its month in, a
+    /// date picker and a time picker as the page's own `<input>` of a date or
+    /// a time: the date or time, the bounds and the step in its attributes.
+    fn dated(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
+        let kind = control.kind;
+        let time = kind == ControlKind::TimePicker;
+        let shown = |v: &Value| {
+            if time {
+                time_text(v, true)
+            } else {
+                date_text(v)
+            }
+        };
+        let value = self
+            .bind(
+                wires,
+                control.value,
+                Prop::Dated("value"),
+                "the date or time",
+                at,
+            )
+            .and_then(|f| match f {
+                Fixed::Value(v) => shown(&v),
+                _ => None,
+            });
+        let mut bound = |this: &mut Self, entry, prop, what| {
+            this.bind(wires, entry, prop, what, at)
+                .and_then(|f| match f {
+                    Fixed::Value(v) => shown(&v),
+                    _ => None,
+                })
+        };
+        let min = bound(self, control.min, Prop::Dated("min"), "the earliest");
+        let max = bound(self, control.max, Prop::Dated("max"), "the latest");
+        let label = match control.semantics.label {
+            Some(_) => None,
+            None => self
+                .bind(
+                    wires,
+                    control.caption,
+                    Prop::Dated("label"),
+                    "the label",
+                    at,
+                )
+                .map(|f| f.text())
+                .filter(|l| !l.is_empty()),
+        };
+        if kind == ControlKind::Calendar {
+            el.classes.push("vx-calendar".to_owned());
+            el.attr("role", "group");
+            wires.push(Wire::Calendar);
+            if let Some(label) = &label {
+                el.attr("aria-label", label);
+            }
+            for (name, v) in [
+                ("data-value", &value),
+                ("data-min", &min),
+                ("data-max", &max),
+            ] {
+                if let Some(v) = v {
+                    el.attr(name, v);
+                }
+            }
+            if self
+                .bind(
+                    wires,
+                    control.marks,
+                    Prop::Dated("week_numbers"),
+                    "whether week numbers show",
+                    at,
+                )
+                .is_some_and(|f| f.truth())
+            {
+                el.attr("data-weeks", "true");
+            }
+            return;
+        }
+        let mut step = None;
+        if time {
+            el.classes.push("vx-time".to_owned());
+            let seconds = self
+                .bind(
+                    wires,
+                    control.precision,
+                    Prop::Dated("seconds"),
+                    "whether it sets seconds",
+                    at,
+                )
+                .is_some_and(|f| f.truth());
+            let minutes = self
+                .bind(
+                    wires,
+                    control.step,
+                    Prop::Dated("minute_step"),
+                    "the step of its minutes",
+                    at,
+                )
+                .and_then(|f| f.int())
+                .filter(|&n| n > 0)
+                .unwrap_or(1);
+            step = Some(if seconds { 1 } else { minutes * 60 });
+            if seconds {
+                el.attr("data-seconds", "true");
+            }
+        } else {
+            el.classes.push("vx-date".to_owned());
+            // A date field shows the page's own format; its placeholder
+            // and week numbers have no place there.
+            for (entry, prop, what) in [
+                (
+                    control.placeholder,
+                    Prop::Dated("placeholder"),
+                    "the placeholder",
+                ),
+                (
+                    control.marks,
+                    Prop::Dated("week_numbers"),
+                    "whether week numbers show",
+                ),
+            ] {
+                let _ = self.bind(wires, entry, prop, what, at);
+            }
+        }
+        let mut markup = format!(
+            "<input type=\"{}\" class=\"vx-dated-input\"",
+            if time { "time" } else { "date" }
+        );
+        for (name, v) in [("value", &value), ("min", &min), ("max", &max)] {
+            if let Some(v) = v {
+                markup.push_str(&format!(" {name}=\"{v}\""));
+            }
+        }
+        if let Some(step) = step {
+            markup.push_str(&format!(" step=\"{step}\""));
+        }
+        if let Some(label) = &label {
+            markup.push_str(" aria-label=\"");
+            escape_attr(label, &mut markup);
+            markup.push('"');
+        }
+        markup.push('>');
+        el.markup = Some(markup);
+    }
+
+    /// Writes a wheel picker as a slider holding a column of its options
+    /// that scrolls and snaps under a band.
+    fn wheel(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
+        el.classes.push("vx-wheel".to_owned());
+        wires.push(Wire::WheelPicker);
+        let options: Vec<String> = match self.bind(
+            wires,
+            control.options,
+            Prop::Wheel("options"),
+            "the options",
+            at,
+        ) {
+            Some(Fixed::Value(Value::List(items))) => items.iter().map(text_of).collect(),
+            _ => Vec::new(),
+        };
+        let chosen = self
+            .bind(
+                wires,
+                control.value,
+                Prop::Wheel("selected"),
+                "the chosen option",
+                at,
+            )
+            .and_then(|f| f.int())
+            .and_then(|i| usize::try_from(i).ok())
+            .unwrap_or(0)
+            .min(options.len().saturating_sub(1));
+        if control.semantics.label.is_none()
+            && let Some(label) = self
+                .bind(
+                    wires,
+                    control.caption,
+                    Prop::Wheel("label"),
+                    "the label",
+                    at,
+                )
+                .map(|f| f.text())
+                .filter(|l| !l.is_empty())
+        {
+            el.attr("aria-label", &label);
+        }
+        el.attr("role", "slider");
+        el.attr("tabindex", "0");
+        el.attr("aria-valuemin", "0");
+        el.attr(
+            "aria-valuemax",
+            &options.len().saturating_sub(1).to_string(),
+        );
+        el.attr("aria-valuenow", &chosen.to_string());
+        if let Some(text) = options.get(chosen) {
+            el.attr("aria-valuetext", text);
+        }
+        el.attr("data-at", &chosen.to_string());
+        let mut markup = String::from("<div class=\"vx-wheel-list\">");
+        for option in &options {
+            markup.push_str("<div class=\"vx-wheel-option\">");
+            escape_text(option, &mut markup);
+            markup.push_str("</div>");
+        }
+        markup.push_str("</div>");
+        el.markup = Some(markup);
+    }
+
     /// Writes a menu, a context menu or a menu bar as its kind in
     /// `data-menu`, a menu's placement in `data-placement`, for the script
     /// that opens its panels.
@@ -3340,6 +3561,10 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::SelectField => self.select_field(control, el, wires, at),
             ControlKind::MultiSelect => self.multi_select(control, el, wires, at),
             ControlKind::TagField => self.tag_field(control, el, wires, at),
+            ControlKind::Calendar | ControlKind::DatePicker | ControlKind::TimePicker => {
+                self.dated(control, el, wires, at);
+            }
+            ControlKind::WheelPicker => self.wheel(control, el, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [
@@ -4972,6 +5197,28 @@ fn chord_text(chord: &Value) -> Option<String> {
         _ => return None,
     }
     Some(out)
+}
+
+/// A `Date` record as an ISO date, `2026-11-12`.
+fn date_text(v: &Value) -> Option<String> {
+    let [y, m, d] = v.fields()? else { return None };
+    Some(format!(
+        "{:04}-{:02}-{:02}",
+        y.as_int()?,
+        m.as_int()?,
+        d.as_int()?
+    ))
+}
+
+/// A `Time` record as `09:30`, with `seconds` as `09:30:00`.
+fn time_text(v: &Value, seconds: bool) -> Option<String> {
+    let [h, m, s] = v.fields()? else { return None };
+    let (h, m, s) = (h.as_int()?, m.as_int()?, s.as_int()?);
+    Some(if seconds && s != 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{h:02}:{m:02}")
+    })
 }
 
 fn text_of(v: &Value) -> String {

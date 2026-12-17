@@ -14,12 +14,9 @@ use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
     SplitterSample,
 };
-use pickers::{CalendarSample, DatePickerSample, RangeSliderSample, TimePickerSample};
+use pickers::RangeSliderSample;
 
 kit::rust_widgets!(
-    CalendarSample,
-    DatePickerSample,
-    TimePickerSample,
     RangeSliderSample,
     SplitterSample,
     DockSample,
@@ -38,18 +35,6 @@ pub static NATIVES: &[&NativeLibrary] = &[&SAMPLES];
 
 /// The package's Rust widgets.
 pub static WIDGETS: &[WidgetImpl] = &[
-    WidgetImpl {
-        name: "CalendarSample",
-        new: || Box::<CalendarSample>::default(),
-    },
-    WidgetImpl {
-        name: "DatePickerSample",
-        new: || Box::<DatePickerSample>::default(),
-    },
-    WidgetImpl {
-        name: "TimePickerSample",
-        new: || Box::<TimePickerSample>::default(),
-    },
     WidgetImpl {
         name: "RangeSliderSample",
         new: || Box::<RangeSliderSample>::default(),
@@ -105,15 +90,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[
-        NativeWidget::rust("CalendarSample")
-            .properties(&[&pickers::CALENDAR_PROPS])
-            .events(&[&pickers::VALUE_EVENTS]),
-        NativeWidget::rust("DatePickerSample")
-            .properties(&[&pickers::DATE_PROPS])
-            .events(&[&pickers::VALUE_EVENTS]),
-        NativeWidget::rust("TimePickerSample")
-            .properties(&[&pickers::TIME_PROPS])
-            .events(&[&pickers::VALUE_EVENTS]),
         NativeWidget::rust("RangeSliderSample")
             .properties(&[&pickers::RANGE_PROPS])
             .events(&[&pickers::RANGE_EVENTS]),
@@ -160,21 +136,6 @@ mod tests {
     #[test]
     fn every_sample_builds_and_takes_its_properties() {
         let samples: Vec<(&str, Box<dyn Sample>, Vec<Value>)> = vec![
-            (
-                "calendar",
-                Box::<super::CalendarSample>::default(),
-                vec![Value::str("2026-11-14"), Value::Int(1)],
-            ),
-            (
-                "date",
-                Box::<super::DatePickerSample>::default(),
-                vec![Value::str("2026-12-24"), Value::str("Pick a day")],
-            ),
-            (
-                "time",
-                Box::<super::TimePickerSample>::default(),
-                vec![Value::str("09:30"), Value::Int(1)],
-            ),
             (
                 "range",
                 Box::<super::RangeSliderSample>::default(),

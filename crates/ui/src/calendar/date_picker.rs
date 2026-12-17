@@ -22,7 +22,7 @@
 //! closing show and hide the panel.
 //!
 //! ```
-//! use viso_widgets::date_picker;
+//! use viso_ui::calendar::date_picker;
 //! use viso_ui::calendar::Date;
 //! use viso_ui::{SemanticProjector, BuildCx, BindingTable, Component, NodeStore, StateStore, TextEdits, VirtualLists};
 //!
@@ -42,21 +42,21 @@
 //! start.build(&mut cx);
 //! ```
 
+use crate::ColorToken;
+use crate::LengthToken;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use viso_ui::ColorToken;
-use viso_ui::LengthToken;
 
-use viso_ui::calendar::{Date, NO_DATE, Weekday};
-use viso_ui::{
+use crate::calendar::{Date, NO_DATE, Weekday};
+use crate::{
     Align, AnchorAlign, Anchoring, Axis, BoxStyle, BuildCx, Component, DispatchPhase, EventCx,
     FlexStyle, FontSize, Inset, InteractionStyle, Justify, Key, LeafStyle, Length, NodeId,
     PointerButtons, PointerPhase, Rgba, Role, SemanticState, Semantics, Shadow, Side, Sizing,
     StateId, StateValue, TextRequest, TextStyle,
 };
 
-use super::calendar::{Calendar, CalendarStyle, DateNames, Month, calendar};
-use viso_ui::glyphs::calendar_glyph;
+use super::month::{Calendar, CalendarStyle, DateNames, Month, calendar};
+use crate::glyphs::calendar_glyph;
 
 /// What runs with a picked date.
 type SharedChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx<'_>, Date)>>>>;
@@ -81,7 +81,7 @@ pub struct DatePickerStyle {
 
 impl Default for DatePickerStyle {
     fn default() -> Self {
-        let border = viso_ui::Border {
+        let border = crate::Border {
             width: 1.0,
             color: ColorToken::Outline.rgba(),
         };
@@ -104,7 +104,7 @@ impl Default for DatePickerStyle {
             ink: ColorToken::Foreground.rgba(),
             quiet: ColorToken::Muted.rgba(),
             panel: BoxStyle {
-                border: viso_ui::Border {
+                border: crate::Border {
                     width: 1.0,
                     color: ColorToken::Outline.rgba(),
                 },
@@ -141,6 +141,23 @@ impl DatePicker {
     pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self {
         *self.on_change.borrow_mut() = Some(Box::new(handler));
         self
+    }
+
+    /// Run `handler` with each date picked, after the handler
+    /// [`on_change`](Self::on_change) set.
+    pub fn then_on_change(self, mut handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self {
+        let mut own = self.on_change.borrow_mut().take();
+        self.on_change(move |ev, date| {
+            if let Some(own) = own.as_mut() {
+                own(ev, date);
+            }
+            handler(ev, date);
+        })
+    }
+
+    /// The date it starts with.
+    pub fn date(&self) -> Option<Date> {
+        self.calendar.value
     }
 
     /// Start with `date` picked.
@@ -444,7 +461,7 @@ impl Component for DatePicker {
         let label = self.calendar.label.clone();
         let placeholder = self.placeholder.clone();
         cx.structure(|s| {
-            let show = move |s: &mut viso_ui::StructureCx<'_>| {
+            let show = move |s: &mut crate::StructureCx<'_>| {
                 let date = Date::of_state(s.states.get(value));
                 let (shown, ink) = match date {
                     Some(d) => ((names.short)(&names, d), style.ink),
@@ -505,21 +522,5 @@ fn line(text: &str, size: f32, ink: Rgba) -> TextRequest {
         soft_wrap: false,
         locale: None,
         style: TextStyle::default(),
-    }
-}
-
-impl crate::FormControl for DatePicker {
-    fn value(&self) -> crate::FieldValue<'_> {
-        crate::FieldValue::Date(self.calendar.value)
-    }
-
-    fn reporting(self, mut report: crate::OnValue) -> Self {
-        let mut own = self.on_change.borrow_mut().take();
-        self.on_change(move |ev, date| {
-            if let Some(own) = own.as_mut() {
-                own(ev, date);
-            }
-            report(ev, crate::FieldValue::Date(Some(date)));
-        })
     }
 }

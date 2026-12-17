@@ -3611,3 +3611,84 @@ export component Meters {
         "a changing level is kept current"
     );
 }
+
+const BOOKED: &str = r#"
+export component Booked {
+    state day: Option<Date> = Some(Date { year: 2026, month: 11, day: 12 });
+    state due: Option<Date> = None;
+    state at: Option<Time> = Some(Time { hour: 9, minute: 30 });
+    state size: U32 = 1;
+    state picks = 0;
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            Calendar {
+                label: "Day";
+                min: Some(Date { year: 2026, month: 11, day: 3 });
+                week_numbers: true;
+                bind value <=> day;
+                on changed(e) { picks += 1; }
+            }
+            DatePicker { label: "Due"; bind value <=> due; }
+            TimePicker { label: "Alarm"; minute_step: 15; bind value <=> at; }
+            WheelPicker { label: "Size"; options: ["S", "M", "L"]; bind selected <=> size; }
+            Button("Later") { on click { day = Some(Date { year: 2026, month: 12, day: 25 }); } }
+            Text("picks={picks} size={size} due={due != None} late={day == Some(Date { year: 2026, month: 11, day: 20 })} ten={at == Some(Time { hour: 10, minute: 15 })}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn dates_and_a_wheel_export_as_a_drawn_month_the_page_s_date_and_time_fields_and_a_snapping_column()
+{
+    let page = export(BOOKED, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-calendar",
+        "aria-label=\"Day\"",
+        "data-min=\"2026-11-03\"",
+        "data-weeks=\"true\"",
+        "<input type=\"date\" class=\"vx-dated-input\" aria-label=\"Due\">",
+        "<input type=\"time\" class=\"vx-dated-input\" step=\"900\" aria-label=\"Alarm\">",
+        "role=\"slider\"",
+        "aria-label=\"Size\"",
+        "<div class=\"vx-wheel-list\"><div class=\"vx-wheel-option\">S</div><div class=\"vx-wheel-option\">M</div><div class=\"vx-wheel-option\">L</div></div>",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("calendaring("), "{script}");
+    assert!(script.contains("wheeling("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const cal = document.querySelector(\".vx-calendar\");\n\
+         const title = () => cal.querySelector(\".vx-cal-title\").textContent;\n\
+         const picked = () => cal.querySelector(\"[aria-selected=true]\")?.dataset.day;\n\
+         const day = (iso) => cal.querySelector(`.vx-cal-day[data-day=\"${{iso}}\"]`);\n\
+         const [date, time] = document.querySelectorAll(\".vx-dated-input\");\n\
+         const wheel = document.querySelector(\".vx-wheel\");\n\
+         const later = [...document.querySelectorAll(\"button\")].find((b) => b.textContent === \"Later\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const change = (input, value) => {{ input.value = value; input.dispatchEvent(new Event(\"change\", {{ bubbles: true }})); }};\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(title(), picked(), time.value, day(\"2026-11-02\").disabled, cal.querySelectorAll(\"th.vx-cal-week\").length); day(\"2026-11-20\").click(); }});\n\
+         at(200, () => {{ log.push(picked(), said()); later.click(); }});\n\
+         at(300, () => {{ log.push(title(), picked(), said()); change(date, \"2027-01-05\"); change(time, \"10:15\"); }});\n\
+         at(400, () => {{ log.push(said()); wheel.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"ArrowDown\", bubbles: true }})); }});\n\
+         at(500, () => {{ log.push(said(), wheel.getAttribute(\"aria-valuetext\")); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-dates", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"November 2026/2026-11-12/09:30/true/7/2026-11-20/picks=1 size=1 due=false late=true ten=false/December 2026/2026-12-25/picks=1 size=1 due=false late=false ten=false/picks=1 size=1 due=true late=false ten=true/picks=1 size=2 due=true late=false ten=true/L\""
+        ),
+        "{dom}"
+    );
+}

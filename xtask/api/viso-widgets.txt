@@ -40,17 +40,6 @@ impl Button :: pub fn hover(mut self, hover: BoxStyle) -> Self
 impl Button :: pub fn on_click(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
 impl Button :: pub fn size(mut self, size: Sizing) -> Self
 impl Button :: pub fn style(mut self, style: ButtonStyle) -> Self
-impl Calendar :: pub fn bind(mut self, cell: StateId) -> Self
-impl Calendar :: pub fn first_weekday(mut self, day: Weekday) -> Self
-impl Calendar :: pub fn max(mut self, date: Date) -> Self
-impl Calendar :: pub fn min(mut self, date: Date) -> Self
-impl Calendar :: pub fn names(mut self, names: DateNames) -> Self
-impl Calendar :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
-impl Calendar :: pub fn style(mut self, style: CalendarStyle) -> Self
-impl Calendar :: pub fn today(mut self, date: Date) -> Self
-impl Calendar :: pub fn unavailable(mut self, refuse: impl Fn(Date) -> bool + 'static) -> Self
-impl Calendar :: pub fn value(mut self, date: Date) -> Self
-impl Calendar :: pub fn week_numbers(mut self, on: bool) -> Self
 impl CameraView :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> VideoHandle
 impl CameraView :: pub fn error(mut self, error: impl Component + 'static) -> Self
 impl CameraView :: pub fn fit(mut self, fit: AssetFit) -> Self
@@ -215,20 +204,6 @@ impl DataGridParts :: pub fn selection(&self) -> GridSelection
 impl DataGridParts :: pub fn set_rows(&self, ev: &mut EventCx<'_>, rows: usize)
 impl DataGridParts :: pub fn show_sort(&self, ev: &mut EventCx<'_>, sort: Option<(usize, SortOrder)>)
 impl DataGridParts :: pub fn width(&self, column: usize) -> Option<f32>
-impl DateNames :: pub fn month(&self, date: Date) -> &str
-impl DateNames :: pub fn weekday(&self, day: Weekday) -> &str
-impl DatePicker :: pub fn bind(mut self, cell: StateId) -> Self
-impl DatePicker :: pub fn first_weekday(mut self, day: Weekday) -> Self
-impl DatePicker :: pub fn max(mut self, date: Date) -> Self
-impl DatePicker :: pub fn min(mut self, date: Date) -> Self
-impl DatePicker :: pub fn names(mut self, names: DateNames) -> Self
-impl DatePicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
-impl DatePicker :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
-impl DatePicker :: pub fn style(mut self, style: DatePickerStyle) -> Self
-impl DatePicker :: pub fn today(mut self, date: Date) -> Self
-impl DatePicker :: pub fn unavailable(mut self, refuse: impl Fn(Date) -> bool + 'static) -> Self
-impl DatePicker :: pub fn value(mut self, date: Date) -> Self
-impl DatePicker :: pub fn week_numbers(mut self, on: bool) -> Self
 impl DestinationHandle :: pub fn layout(self, ev: &mut EventCx<'_>) -> Option<NavigationLayout>
 impl DestinationHandle :: pub fn select(self, ev: &mut EventCx<'_>, destination: usize)
 impl DestinationHandle :: pub fn selected(self, ev: &mut EventCx<'_>) -> Option<usize>
@@ -727,16 +702,6 @@ impl TextInput :: pub fn secure(mut self, secure: bool) -> Self
 impl TextInput :: pub fn size(mut self, size: Sizing) -> Self
 impl TextInput :: pub fn style(mut self, style: TextInputStyle) -> Self
 impl TextInput :: pub fn value(mut self, value: impl Into<String>) -> Self
-impl TimePicker :: pub fn bind(mut self, cell: StateId) -> Self
-impl TimePicker :: pub fn hour_cycle(mut self, cycle: HourCycle) -> Self
-impl TimePicker :: pub fn max(mut self, time: Time) -> Self
-impl TimePicker :: pub fn min(mut self, time: Time) -> Self
-impl TimePicker :: pub fn minute_step(mut self, step: u32) -> Self
-impl TimePicker :: pub fn names(mut self, names: TimeNames) -> Self
-impl TimePicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Time) + 'static) -> Self
-impl TimePicker :: pub fn seconds(mut self, on: bool) -> Self
-impl TimePicker :: pub fn style(mut self, style: TimePickerStyle) -> Self
-impl TimePicker :: pub fn value(mut self, time: Time) -> Self
 impl Timeline :: pub fn event(mut self, event: TimelineEvent) -> Self
 impl Timeline :: pub fn style(mut self, style: TimelineStyle) -> Self
 impl TimelineEvent :: pub fn current(title: impl Into<String>) -> Self
@@ -851,10 +816,6 @@ impl Waveform :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Waveform :: pub fn on_seek(self, handler: impl FnMut(&mut EventCx<'_>, f32) + 'static) -> Self
 impl Waveform :: pub fn played(mut self, played: f32) -> Self
 impl Waveform :: pub fn size(mut self, size: Sizing) -> Self
-impl WheelPicker :: pub fn chosen(mut self, at: usize) -> Self
-impl WheelPicker :: pub fn label(mut self, label: impl Into<String>) -> Self
-impl WheelPicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
-impl WheelPicker :: pub fn style(mut self, style: WheelPickerStyle) -> Self
 impl<C: FormControl> Field<C> :: pub fn form(self, form: &Form) -> Self
 impl<C: FormControl> Field<C> :: pub fn help(mut self, help: impl Into<String>) -> Self
 impl<C: FormControl> Field<C> :: pub fn required(self, message: impl Into<String>) -> Self
@@ -942,7 +903,6 @@ pub fn banner(tone: Tone, title: impl Into<String>) -> Banner
 pub fn blur_view(style: ViewStyle) -> View
 pub fn breadcrumb<S: Into<String>>(steps: impl IntoIterator<Item = S>) -> Breadcrumb
 pub fn button(label: impl Into<String>) -> Button
-pub fn calendar(label: impl Into<String>) -> Calendar
 pub fn camera_view(camera: impl Into<Camera>) -> CameraView
 pub fn caption_bar(title: impl Into<String>) -> CaptionBar
 pub fn carousel(style: CarouselStyle) -> Carousel
@@ -956,7 +916,6 @@ pub fn command_keys(commands: &Commands) -> CommandKeys
 pub fn command_palette(commands: &Commands) -> CommandPalette
 pub fn context_menu() -> ContextMenu
 pub fn data_grid(label: impl Into<String>, rows: usize, columns: Vec<GridColumn>) -> DataGrid
-pub fn date_picker(label: impl Into<String>) -> DatePicker
 pub fn dock(tree: DockTree) -> Dock
 pub fn dot_badge() -> Badge
 pub fn draggable(data: DragData) -> Draggable
@@ -1028,7 +987,6 @@ pub fn swipe_row(content: impl Fn(&mut BuildCx<'_>) + 'static) -> SwipeRow
 pub fn tabs() -> Tabs
 pub fn tag_field(label: impl Into<String>) -> TagField
 pub fn text_input(label: impl Into<String>) -> TextInput
-pub fn time_picker(label: impl Into<String>) -> TimePicker
 pub fn timeline() -> Timeline
 pub fn toast() -> Toast
 pub fn toggle(label: impl Into<String>) -> Toggle
@@ -1043,7 +1001,6 @@ pub fn view(style: ViewStyle) -> View
 pub fn virtual_list(style: VirtualListViewStyle) -> VirtualList
 pub fn voice_wave(level: f32) -> VoiceWave
 pub fn waveform(peaks: Arc<WavePeaks>) -> Waveform
-pub fn wheel_picker<S: Into<String>>(options: impl IntoIterator<Item = S>) -> WheelPicker
 pub mod avatar
 pub mod badge
 pub mod camera_view
@@ -1116,16 +1073,6 @@ pub struct ButtonStyle :: pub hover: BoxStyle
 pub struct ButtonStyle :: pub pressed: BoxStyle
 pub struct ButtonStyle :: pub ripple: bool
 pub struct ButtonStyle :: pub size: Sizing
-pub struct Calendar
-pub struct CalendarStyle
-pub struct CalendarStyle :: pub accent: Rgba
-pub struct CalendarStyle :: pub cell: f32
-pub struct CalendarStyle :: pub font_size: f32
-pub struct CalendarStyle :: pub hover: Rgba
-pub struct CalendarStyle :: pub ink: Rgba
-pub struct CalendarStyle :: pub quiet: Rgba
-pub struct CalendarStyle :: pub selected_ink: Rgba
-pub struct CalendarStyle :: pub title_size: f32
 pub struct CameraView
 pub struct CaptionBar
 pub struct CaptionBarStyle
@@ -1199,31 +1146,6 @@ pub struct DataGridStyle :: pub selection_idle: Rgba
 pub struct DataGridStyle :: pub size: Sizing
 pub struct DataGridStyle :: pub stripe: Rgba
 pub struct DataGridStyle :: pub text: Rgba
-pub struct DateNames
-pub struct DateNames :: pub long: fn(&DateNames, Date) -> String
-pub struct DateNames :: pub months: [String; 12]
-pub struct DateNames :: pub next: String
-pub struct DateNames :: pub previous: String
-pub struct DateNames :: pub short: fn(&DateNames, Date) -> String
-pub struct DateNames :: pub short_months: [String; 12]
-pub struct DateNames :: pub short_weekdays: [String; 7]
-pub struct DateNames :: pub title: fn(&DateNames, Date) -> String
-pub struct DateNames :: pub today: String
-pub struct DateNames :: pub unavailable: String
-pub struct DateNames :: pub week: String
-pub struct DateNames :: pub weekdays: [String; 7]
-pub struct DatePicker
-pub struct DatePickerStyle
-pub struct DatePickerStyle :: pub calendar: CalendarStyle
-pub struct DatePickerStyle :: pub field: BoxStyle
-pub struct DatePickerStyle :: pub field_hover: BoxStyle
-pub struct DatePickerStyle :: pub field_padding: Inset
-pub struct DatePickerStyle :: pub font_size: f32
-pub struct DatePickerStyle :: pub ink: Rgba
-pub struct DatePickerStyle :: pub padding: Inset
-pub struct DatePickerStyle :: pub panel: BoxStyle
-pub struct DatePickerStyle :: pub quiet: Rgba
-pub struct DatePickerStyle :: pub shadow: Option<Shadow>
 pub struct DialogRoom
 pub struct DialogRoom :: pub bottom: f32
 pub struct DialogRoom :: pub height: f32
@@ -1514,23 +1436,6 @@ pub struct TextInputStyle
 pub struct TextInputStyle :: pub color: Rgba
 pub struct TextInputStyle :: pub font_size: f32
 pub struct TextInputStyle :: pub size: Sizing
-pub struct TimeNames
-pub struct TimeNames :: pub am: String
-pub struct TimeNames :: pub hours: String
-pub struct TimeNames :: pub minutes: String
-pub struct TimeNames :: pub period: String
-pub struct TimeNames :: pub placeholder: String
-pub struct TimeNames :: pub pm: String
-pub struct TimeNames :: pub seconds: String
-pub struct TimePicker
-pub struct TimePickerStyle
-pub struct TimePickerStyle :: pub accent: Rgba
-pub struct TimePickerStyle :: pub field: BoxStyle
-pub struct TimePickerStyle :: pub field_padding: Inset
-pub struct TimePickerStyle :: pub font_size: f32
-pub struct TimePickerStyle :: pub ink: Rgba
-pub struct TimePickerStyle :: pub quiet: Rgba
-pub struct TimePickerStyle :: pub selected_ink: Rgba
 pub struct Timeline
 pub struct TimelineEvent
 pub struct TimelineStyle
@@ -1599,14 +1504,6 @@ pub struct VirtualListViewStyle :: pub snap: Option<viso_ui::ScrollSnap>
 pub struct VirtualListViewStyle :: pub tail: bool
 pub struct VoiceWave
 pub struct Waveform
-pub struct WheelPicker
-pub struct WheelPickerStyle
-pub struct WheelPickerStyle :: pub band: Rgba
-pub struct WheelPickerStyle :: pub font_size: f32
-pub struct WheelPickerStyle :: pub ink: Rgba
-pub struct WheelPickerStyle :: pub row: f32
-pub struct WheelPickerStyle :: pub rows: u32
-pub struct WheelPickerStyle :: pub width: f32
 pub trait FormControl: Component + 'static
 pub trait FormControl: Component + 'static :: fn reporting(self, report: OnValue) -> Self
 pub trait FormControl: Component + 'static :: fn submitting(self, _submit: OnSubmit) -> Self
@@ -1626,7 +1523,6 @@ pub use badge::
 pub use bar::
 pub use breadcrumb::
 pub use button::
-pub use calendar::
 pub use camera_view::
 pub use caption_bar::
 pub use checkbox::
@@ -1640,7 +1536,6 @@ pub use commands::
 pub use containers::
 pub use controls::
 pub use data_grid::
-pub use date_picker::
 pub use dialog::
 pub use dock::
 pub use document::
@@ -1691,7 +1586,6 @@ pub use tabs::
 pub use tag_field::
 pub use text::
 pub use text_input::
-pub use time_picker::
 pub use timeline::
 pub use toast::
 pub use toggle::
@@ -1703,6 +1597,7 @@ pub use tree::
 pub use tree_select::
 pub use video::
 pub use viso_ui::
+pub use viso_ui::calendar::
 pub use viso_ui::code_field::CodeFieldStyle
 pub use viso_ui::color_picker::
 pub use viso_ui::combo_box::ComboBoxStyle
@@ -1710,4 +1605,4 @@ pub use viso_ui::menu::
 pub use viso_ui::search_field::SearchFieldStyle
 pub use viso_ui::select::
 pub use viso_ui::tooltip::
-pub use wheel_picker::
+pub use viso_ui::wheel_picker::

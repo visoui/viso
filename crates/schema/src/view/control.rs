@@ -240,11 +240,25 @@ pub enum ControlKind {
     /// before the caret; parts the framework builds inside it. Reports each
     /// change.
     TagField = 57,
+    /// `Calendar`: a month of days to pick the `value` date from; parts the
+    /// framework builds inside it. Reports each pick.
+    Calendar = 58,
+    /// `DatePicker`: a field showing the `value` date that opens a calendar
+    /// below it; parts the framework builds inside it. Reports each pick.
+    DatePicker = 59,
+    /// `TimePicker`: the `value` time of day as a segment each for its hour,
+    /// minute and second; parts the framework builds inside it. Reports each
+    /// change.
+    TimePicker = 60,
+    /// `WheelPicker`: its `options` in a column scrolling under a band, the
+    /// `selected` one resting in it; parts the framework builds inside it.
+    /// Reports each choice.
+    WheelPicker = 61,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 58] = [
+    pub const ALL: [ControlKind; 62] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -303,6 +317,10 @@ impl ControlKind {
         ControlKind::SelectField,
         ControlKind::MultiSelect,
         ControlKind::TagField,
+        ControlKind::Calendar,
+        ControlKind::DatePicker,
+        ControlKind::TimePicker,
+        ControlKind::WheelPicker,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -352,6 +370,10 @@ impl ControlKind {
             "Select" => ControlKind::SelectField,
             "MultiSelect" => ControlKind::MultiSelect,
             "TagField" => ControlKind::TagField,
+            "Calendar" => ControlKind::Calendar,
+            "DatePicker" => ControlKind::DatePicker,
+            "TimePicker" => ControlKind::TimePicker,
+            "WheelPicker" => ControlKind::WheelPicker,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -409,6 +431,10 @@ impl ControlKind {
                 | ControlKind::SelectField
                 | ControlKind::MultiSelect
                 | ControlKind::TagField
+                | ControlKind::Calendar
+                | ControlKind::DatePicker
+                | ControlKind::TimePicker
+                | ControlKind::WheelPicker
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -451,6 +477,10 @@ impl ControlKind {
                 | ControlKind::SelectField
                 | ControlKind::MultiSelect
                 | ControlKind::TagField
+                | ControlKind::Calendar
+                | ControlKind::DatePicker
+                | ControlKind::TimePicker
+                | ControlKind::WheelPicker
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -478,6 +508,10 @@ impl ControlKind {
                     | ControlKind::SelectField
                     | ControlKind::MultiSelect
                     | ControlKind::TagField
+                    | ControlKind::Calendar
+                    | ControlKind::DatePicker
+                    | ControlKind::TimePicker
+                    | ControlKind::WheelPicker
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -517,13 +551,19 @@ impl ControlKind {
                     | ControlKind::CodeField
                     | ControlKind::MultiSelect
                     | ControlKind::TagField
+                    | ControlKind::Calendar
+                    | ControlKind::DatePicker
+                    | ControlKind::TimePicker
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
                 ControlKind::TextInput | ControlKind::SearchField | ControlKind::CodeField,
                 EventRoute::Submitted
             ) | (
-                ControlKind::Select | ControlKind::Segmented | ControlKind::SelectField,
+                ControlKind::Select
+                    | ControlKind::Segmented
+                    | ControlKind::SelectField
+                    | ControlKind::WheelPicker,
                 EventRoute::SelectedChanged
             ) | (ControlKind::Pages, EventRoute::CurrentChanged)
                 | (ControlKind::Sheet, EventRoute::DetentChanged)
@@ -704,6 +744,11 @@ impl ControlKind {
             | (ControlKind::MultiSelect, "chosen")
             | (ControlKind::TagField, "tags")
             | (
+                ControlKind::Calendar | ControlKind::DatePicker | ControlKind::TimePicker,
+                "value",
+            )
+            | (ControlKind::WheelPicker, "selected")
+            | (
                 ControlKind::TextInput
                 | ControlKind::Number
                 | ControlKind::ComboBox
@@ -720,11 +765,15 @@ impl ControlKind {
                 | ControlKind::SearchField
                 | ControlKind::SelectField
                 | ControlKind::MultiSelect
-                | ControlKind::TagField,
+                | ControlKind::TagField
+                | ControlKind::DatePicker,
                 "placeholder",
             ) => ControlInput::Placeholder,
             (
-                ControlKind::ComboBox | ControlKind::SelectField | ControlKind::MultiSelect,
+                ControlKind::ComboBox
+                | ControlKind::SelectField
+                | ControlKind::MultiSelect
+                | ControlKind::WheelPicker,
                 "options",
             )
             | (ControlKind::SearchField, "suggestions") => ControlInput::Options,
@@ -801,6 +850,10 @@ impl ControlKind {
                 | ControlKind::SelectField
                 | ControlKind::MultiSelect
                 | ControlKind::TagField
+                | ControlKind::Calendar
+                | ControlKind::DatePicker
+                | ControlKind::TimePicker
+                | ControlKind::WheelPicker
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Meter
@@ -815,16 +868,27 @@ impl ControlKind {
                 ControlKind::Slider
                 | ControlKind::Knob
                 | ControlKind::Number
-                | ControlKind::Stepper,
+                | ControlKind::Stepper
+                | ControlKind::Calendar
+                | ControlKind::DatePicker
+                | ControlKind::TimePicker,
                 "min",
             ) => ControlInput::Min,
             (
                 ControlKind::Slider
                 | ControlKind::Knob
                 | ControlKind::Number
-                | ControlKind::Stepper,
+                | ControlKind::Stepper
+                | ControlKind::Calendar
+                | ControlKind::DatePicker
+                | ControlKind::TimePicker,
                 "max",
             ) => ControlInput::Max,
+            (ControlKind::Calendar | ControlKind::DatePicker, "week_numbers") => {
+                ControlInput::Marks
+            }
+            (ControlKind::TimePicker, "seconds") => ControlInput::Precision,
+            (ControlKind::TimePicker, "minute_step") => ControlInput::Step,
             (
                 ControlKind::Slider
                 | ControlKind::Knob
@@ -945,6 +1009,10 @@ impl ControlKind {
             ControlKind::SelectField => "SelectField",
             ControlKind::MultiSelect => "MultiSelect",
             ControlKind::TagField => "TagField",
+            ControlKind::Calendar => "Calendar",
+            ControlKind::DatePicker => "DatePicker",
+            ControlKind::TimePicker => "TimePicker",
+            ControlKind::WheelPicker => "WheelPicker",
         }
     }
 

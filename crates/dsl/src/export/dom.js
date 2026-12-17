@@ -327,6 +327,13 @@ const backdrop = (v) =>
   v === null ? "none" : "blur(" + Math.max(dp(v.f[0]), 0) + "px) saturate(" + Number(v.f[1] ?? 1) + ")";
 const frost = (v) => (v === null ? "transparent" : color(v.f[2]));
 const text = (v) => (v === null ? "" : typeof v === "string" ? v : String(v));
+// A `Date` record as an ISO date, a `Time` record as `09:30` (with
+// `seconds`, `09:30:05`), a JS date as a `Date` record; none as null.
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+const datePart = (v) => (v && v.f ? pad(v.f[0], 4) + "-" + pad(v.f[1]) + "-" + pad(v.f[2]) : null);
+const timePart = (v, seconds) =>
+  v && v.f ? pad(v.f[0]) + ":" + pad(v.f[1]) + (seconds || Number(v.f[2]) ? ":" + pad(v.f[2]) : "") : null;
+const dateRec = (d) => rec([BigInt(d.getUTCFullYear()), BigInt(d.getUTCMonth() + 1), BigInt(d.getUTCDate())]);
 const attr = (el, name, v) => (v === null ? el.removeAttribute(name) : el.setAttribute(name, text(v)));
 // Whether input does not reach `el`: it or an ancestor is disabled.
 const off = (el) => el instanceof Element && el.closest("[data-viso-off]") !== null;
@@ -796,6 +803,196 @@ const tagging = (el) => {
       remove(chipAt(e.target));
     }
   });
+};
+// A calendar: the month of `data-shown` (or of its date, or today's) as
+// six weeks under a title between buttons to the month before and after,
+// its weeks starting on the day the page's language starts them, its ISO
+// week numbers before them with `data-weeks`, a day a button; the days
+// before `data-min` or after `data-max` refused. A press on a day picks it
+// (one of a month either side shows that month); the arrows move a day or
+// a week, Page Up and Page Down a month, Home and End to the week's ends,
+// Enter and Space pick. Each pick is a `viso-date` with the date.
+const DAY_MS = 86400000;
+const iso = (d) => d.toISOString().slice(0, 10);
+const dayOf = (s) => (s ? new Date(s + "T00:00:00Z") : null);
+// The day of the week (0 Sunday) `lang` starts its weeks on, Monday where
+// the page cannot tell.
+const weekStart = (lang) => {
+  try {
+    const l = new Intl.Locale(lang);
+    const info = l.getWeekInfo?.() ?? l.weekInfo;
+    if (info?.firstDay) return info.firstDay % 7;
+  } catch {}
+  return 1;
+};
+// The ISO week number of the week holding `thursday`.
+const isoWeek = (thursday) =>
+  Math.floor((thursday - Date.UTC(thursday.getUTCFullYear(), 0, 1)) / DAY_MS / 7) + 1;
+const calendaring = (el) => {
+  if (el.$calendaring) return;
+  el.$calendaring = true;
+  const lang = document.documentElement.lang || navigator.language || "en";
+  const title = new Intl.DateTimeFormat(lang, { month: "long", year: "numeric", timeZone: "UTC" });
+  const long = new Intl.DateTimeFormat(lang, { dateStyle: "full", timeZone: "UTC" });
+  const head = new Intl.DateTimeFormat(lang, { weekday: "narrow", timeZone: "UTC" });
+  const today = () => { const n = new Date(); return new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())); };
+  const firstDay = weekStart(lang);
+  const off = (d) => (el.dataset.min && iso(d) < el.dataset.min) || (el.dataset.max && iso(d) > el.dataset.max);
+  el.$focus = null;
+  el.$render = (focus) => {
+    const value = dayOf(el.dataset.value);
+    const shown = dayOf(el.dataset.shown) || value || today();
+    const first = new Date(Date.UTC(shown.getUTCFullYear(), shown.getUTCMonth(), 1));
+    const lead = (first.getUTCDay() - firstDay + 7) % 7;
+    const start = new Date(first.getTime() - lead * DAY_MS);
+    el.replaceChildren();
+    const bar = document.createElement("div");
+    bar.className = "vx-cal-bar";
+    const nav = (label, by) => {
+      const b = Object.assign(document.createElement("button"), { type: "button", className: "vx-cal-nav" });
+      b.setAttribute("aria-label", label);
+      b.dataset.by = by;
+      return b;
+    };
+    const name = Object.assign(document.createElement("span"), { className: "vx-cal-title", textContent: title.format(first) });
+    bar.append(nav("Previous month", -1), name, nav("Next month", 1));
+    const grid = document.createElement("table");
+    grid.className = "vx-cal-grid";
+    grid.setAttribute("role", "grid");
+    grid.setAttribute("aria-label", title.format(first));
+    const weeks = el.dataset.weeks === "true";
+    const heads = grid.insertRow();
+    if (weeks) heads.append(Object.assign(document.createElement("th"), { className: "vx-cal-week" }));
+    for (let i = 0; i < 7; i++) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = head.format(new Date(start.getTime() + i * DAY_MS));
+      heads.append(th);
+    }
+    const want = focus ?? el.$focus ?? value ?? today();
+    for (let w = 0; w < 6; w++) {
+      const row = grid.insertRow();
+      if (weeks) {
+        const th = Object.assign(document.createElement("th"), { scope: "row", className: "vx-cal-week" });
+        const week = new Date(start.getTime() + w * 7 * DAY_MS);
+        th.textContent = String(isoWeek(new Date(week.getTime() + ((4 - week.getUTCDay() + 7) % 7) * DAY_MS)));
+        row.append(th);
+      }
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(start.getTime() + (w * 7 + i) * DAY_MS);
+        const cell = row.insertCell();
+        const b = Object.assign(document.createElement("button"), { type: "button", className: "vx-cal-day", textContent: String(d.getUTCDate()) });
+        b.dataset.day = iso(d);
+        b.setAttribute("aria-label", long.format(d));
+        b.tabIndex = iso(d) === iso(want) ? 0 : -1;
+        if (d.getUTCMonth() !== first.getUTCMonth()) b.classList.add("vx-cal-other");
+        if (value && iso(d) === iso(value)) b.setAttribute("aria-selected", "true");
+        if (iso(d) === iso(today())) b.setAttribute("aria-current", "date");
+        if (off(d)) b.disabled = true;
+        cell.append(b);
+      }
+    }
+    if (![...grid.querySelectorAll(".vx-cal-day")].some((b) => b.tabIndex === 0)) {
+      const any = grid.querySelector(".vx-cal-day:not(.vx-cal-other)");
+      if (any) any.tabIndex = 0;
+    }
+    el.append(bar, grid);
+  };
+  const go = (d, focus) => {
+    el.dataset.shown = iso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)));
+    el.$focus = d;
+    el.$render(d);
+    if (focus) el.querySelector(`.vx-cal-day[data-day="${iso(d)}"]`)?.focus();
+  };
+  const pick = (d) => {
+    if (off(d)) return;
+    el.dataset.value = iso(d);
+    go(d, true);
+    el.dispatchEvent(new CustomEvent("viso-date", { detail: d }));
+  };
+  el.addEventListener("click", (e) => {
+    const nav = e.target.closest(".vx-cal-nav");
+    if (nav) {
+      const shown = dayOf(el.dataset.shown) || dayOf(el.dataset.value) || today();
+      const to = new Date(Date.UTC(shown.getUTCFullYear(), shown.getUTCMonth() + Number(nav.dataset.by), 1));
+      el.dataset.shown = iso(to);
+      el.$render();
+      return;
+    }
+    const day = e.target.closest(".vx-cal-day");
+    if (day && !day.disabled) pick(dayOf(day.dataset.day));
+  });
+  el.addEventListener("keydown", (e) => {
+    const day = e.target.closest?.(".vx-cal-day");
+    if (!day) return;
+    const at = dayOf(day.dataset.day);
+    const rtl = getComputedStyle(el).direction === "rtl";
+    const by = { ArrowLeft: rtl ? 1 : -1, ArrowRight: rtl ? -1 : 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+    let to;
+    if (by !== undefined) to = new Date(at.getTime() + by * DAY_MS);
+    else if (e.key === "PageUp" || e.key === "PageDown") {
+      const n = (e.key === "PageUp" ? -1 : 1) * (e.shiftKey ? 12 : 1);
+      const end = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + n + 1, 0)).getUTCDate();
+      to = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + n, Math.min(at.getUTCDate(), end)));
+    } else if (e.key === "Home" || e.key === "End") {
+      const lead = (at.getUTCDay() - firstDay + 7) % 7;
+      to = new Date(at.getTime() + (e.key === "Home" ? -lead : 6 - lead) * DAY_MS);
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      pick(at);
+      return;
+    } else return;
+    e.preventDefault();
+    go(to, true);
+  });
+  el.$render();
+};
+// A wheel picker: its options in a column that scrolls and snaps under a
+// band across its middle, the one resting there chosen. A press on an
+// option scrolls it there; Up, Down, Page Up, Page Down, Home and End step
+// the choice. Each choice is a `viso-wheel` with its index.
+const wheeling = (el) => {
+  if (el.$wheeling) return;
+  el.$wheeling = true;
+  const list = el.querySelector(":scope > .vx-wheel-list");
+  if (!list) return;
+  const rows = () => [...list.querySelectorAll(".vx-wheel-option")];
+  const row = () => rows()[0]?.offsetHeight || 32;
+  el.$at = Number(el.dataset.at || 0);
+  el.$show = (at, smooth) => {
+    const all = rows();
+    if (!all.length) return;
+    el.$at = Math.min(Math.max(at, 0), all.length - 1);
+    all.forEach((r, i) => r.setAttribute("aria-selected", i === el.$at ? "true" : "false"));
+    el.setAttribute("aria-valuenow", String(el.$at));
+    el.setAttribute("aria-valuetext", all[el.$at].textContent);
+    list.scrollTo({ top: el.$at * row(), behavior: smooth ? "smooth" : "instant" });
+  };
+  const choose = (at) => {
+    const was = el.$at;
+    el.$show(at, true);
+    if (el.$at !== was) el.dispatchEvent(new CustomEvent("viso-wheel", { detail: el.$at }));
+  };
+  let rest;
+  list.addEventListener("scroll", () => {
+    clearTimeout(rest);
+    rest = setTimeout(() => {
+      const at = Math.round(list.scrollTop / row());
+      if (at !== el.$at) choose(at);
+    }, 120);
+  }, { passive: true });
+  list.addEventListener("click", (e) => {
+    const r = e.target.closest(".vx-wheel-option");
+    if (r) choose(rows().indexOf(r));
+  });
+  el.addEventListener("keydown", (e) => {
+    const n = rows().length;
+    const to = { ArrowDown: el.$at + 1, ArrowUp: el.$at - 1, PageDown: el.$at + 5, PageUp: el.$at - 5, Home: 0, End: n - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    choose(to);
+  });
+  requestAnimationFrame(() => el.$show(el.$at, false));
 };
 // The text a shortcut's chord, as `data-chord` holds it, shows: Apple's
 // modifier signs and key signs there, else the modifiers' names each
@@ -1420,6 +1617,56 @@ const P = {
     if (tags.length === el.$tags.length && tags.every((t, i) => t === el.$tags[i])) return;
     el.$tags = tags;
     el.$render();
+  },
+  // A calendar's, a date picker's or a time picker's date or time, its
+  // bounds, its name, its week numbers or the step of its time.
+  dated(el, v, name) {
+    if (el.classList.contains("vx-calendar")) {
+      calendaring(el);
+      if (name === "label") return attr(el, "aria-label", v === null || v === "" ? null : String(v));
+      const key = { value: "data-value", min: "data-min", max: "data-max" }[name];
+      if (key) {
+        const now = datePart(v);
+        if (now === (el.getAttribute(key) ?? null)) return;
+        attr(el, key, now);
+        if (name === "value") { delete el.dataset.shown; el.$focus = null; }
+      } else if (name === "week_numbers") attr(el, "data-weeks", truth(v) ? "true" : null);
+      else return;
+      const inside = el.contains(document.activeElement);
+      el.$render();
+      if (inside) el.querySelector('.vx-cal-day[tabindex="0"]')?.focus();
+      return;
+    }
+    const input = el.querySelector(":scope > .vx-dated-input");
+    if (!input) return;
+    const time = input.type === "time";
+    if (name === "label") return attr(input, "aria-label", v === null || v === "" ? null : String(v));
+    if (name === "seconds" || name === "minute_step") {
+      if (name === "seconds") attr(el, "data-seconds", truth(v) ? "true" : null);
+      else el.$minutes = Math.max(Number(v ?? 1), 1);
+      input.step = String(el.dataset.seconds === "true" ? 1 : (el.$minutes ?? 1) * 60);
+      return;
+    }
+    if (name !== "value" && name !== "min" && name !== "max") return;
+    const text = time ? timePart(v, el.dataset.seconds === "true") : datePart(v);
+    if (name === "value") input.value = text ?? "";
+    else attr(input, name, text);
+  },
+  // A wheel picker's chosen option, its options or its name.
+  wheel(el, v, name) {
+    wheeling(el);
+    if (name === "label") return attr(el, "aria-label", v === null || v === "" ? null : String(v));
+    const list = el.querySelector(":scope > .vx-wheel-list");
+    if (!list) return;
+    if (name === "options") {
+      list.replaceChildren(...(Array.isArray(v) ? v : []).map((o) =>
+        Object.assign(document.createElement("div"), { className: "vx-wheel-option", textContent: String(o) })));
+      el.setAttribute("aria-valuemax", String(Math.max(list.children.length - 1, 0)));
+      el.$show(el.$at, false);
+    } else if (name === "selected") {
+      const at = v === null ? 0 : Number(v);
+      if (at !== el.$at) el.$show(at, true);
+    }
   },
   // A menu's placement, or a menu item's or title's label or mark.
   menu(el, v, name) {
@@ -2845,6 +3092,20 @@ const listen = (el, route, capture, control, fire) => {
       tagging(el);
       el.addEventListener("viso-tags", (e) => fire(rec([e.detail])), capture);
     }
+    else if (control === CONTROL.Calendar) {
+      calendaring(el);
+      el.addEventListener("viso-date", (e) => fire(rec([dateRec(e.detail)])), capture);
+    }
+    // A date or a time the page's own field took; one it cleared is none
+    // the view holds.
+    else if (control === CONTROL.DatePicker) el.addEventListener("change", (e) => {
+      const d = dayOf(e.target.value);
+      if (d && !isNaN(d)) fire(rec([dateRec(d)]));
+    }, capture);
+    else if (control === CONTROL.TimePicker) el.addEventListener("change", (e) => {
+      const [h, m, s] = e.target.value.split(":").map(Number);
+      if (!isNaN(h) && !isNaN(m)) fire(rec([rec([BigInt(h), BigInt(m), BigInt(s || 0)])]));
+    }, capture);
     else if (control === CONTROL.Popup) {
       popping(el);
       el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
@@ -2908,6 +3169,9 @@ const listen = (el, route, capture, control, fire) => {
       const at = el.selectedIndex - 1;
       if (at >= 0) fire(rec([BigInt(at)]));
     }, capture);
+  } else if (route === 11 && control === CONTROL.WheelPicker) {
+    wheeling(el);
+    el.addEventListener("viso-wheel", (e) => fire(rec([BigInt(e.detail)])), capture);
   } else if (route === 12) {
     el.addEventListener("scroll", () => fire(rec([
       rec([mixed(el.scrollLeft), mixed(el.scrollTop)]),
@@ -3102,6 +3366,10 @@ const sync = (el, control, value) => {
   else if (control === CONTROL.SelectField) { if (value) P.choice(el, v, "selected"); }
   else if (control === CONTROL.MultiSelect) { if (value) P.chosen(el, v, "chosen"); }
   else if (control === CONTROL.TagField) { if (value) P.tags(el, v, "tags"); }
+  else if (control === CONTROL.Calendar || control === CONTROL.DatePicker || control === CONTROL.TimePicker) {
+    if (value) P.dated(el, v, "value");
+  }
+  else if (control === CONTROL.WheelPicker) { if (value) P.wheel(el, v, "selected"); }
   else if (v !== null) P.input(el, v);
 };
 

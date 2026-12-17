@@ -13,7 +13,6 @@ mod adaptive_navigation;
 mod adaptive_split;
 mod breadcrumb;
 mod button;
-mod calendar;
 mod caption_bar;
 mod check;
 mod checkbox;
@@ -22,7 +21,6 @@ mod code_field;
 mod color_picker;
 mod combo_box;
 mod data_grid;
-mod date_picker;
 mod dialog;
 mod dock;
 mod file_tree;
@@ -56,7 +54,6 @@ mod stepper;
 mod tabs;
 mod tag_field;
 mod text_input;
-mod time_picker;
 mod timeline;
 mod toast;
 mod toggle;
@@ -65,7 +62,6 @@ pub(crate) mod tooltip;
 mod tour;
 mod transfer;
 mod tree_select;
-mod wheel_picker;
 
 pub use accordion::{Accordion, AccordionStyle, accordion};
 pub use adaptive_navigation::{
@@ -77,7 +73,6 @@ pub use adaptive_split::{
 };
 pub use breadcrumb::{Breadcrumb, BreadcrumbStyle, breadcrumb};
 pub use button::{Button, ButtonStyle, button};
-pub use calendar::{Calendar, CalendarStyle, DateNames, calendar};
 pub use caption_bar::{CaptionBar, CaptionBarStyle, caption_bar};
 pub use checkbox::{CheckBox, CheckBoxStyle, checkbox};
 pub use chip::{Chip, ChipStyle, chip};
@@ -88,7 +83,6 @@ pub use data_grid::{
     CellBuilder, CellText, DataGrid, DataGridHandle, DataGridStyle, GridColumn, GridRange,
     GridSelect, GridSelection, data_grid, grid_column,
 };
-pub use date_picker::{DatePicker, DatePickerStyle, date_picker};
 pub use dialog::{DialogLook, DialogRoom, DialogStyle, ShownDialog};
 pub use dock::{
     Dock, DockHandle, DockNode, DockStyle, DockTree, DropPart, Floating, PanelContent, PanelKey,
@@ -135,7 +129,6 @@ pub use stepper::{Stepper, StepperStyle, stepper};
 pub use tabs::{Tabs, TabsStyle, tabs};
 pub use tag_field::{TagField, tag_field};
 pub use text_input::{TextInput, TextInputStyle, text_input};
-pub use time_picker::{TimeNames, TimePicker, TimePickerStyle, time_picker};
 pub use timeline::{EventState, Timeline, TimelineEvent, TimelineStyle, timeline};
 pub use toast::{Toast, ToastEdge, ToastHandle, ToastStyle, toast};
 pub use toggle::{Toggle, ToggleStyle, toggle};
@@ -146,4 +139,7 @@ pub use tooltip::{TOOLTIP_GRACE, TOOLTIP_LINGER, TOOLTIP_TOUCH, Tooltip, Tooltip
 pub use tour::{Tour, TourStep, tour};
 pub use transfer::{Transfer, transfer};
 pub use tree_select::{TreeSelect, tree_select};
-pub use wheel_picker::{WheelPicker, WheelPickerStyle, wheel_picker};
+pub use viso_ui::calendar::{Calendar, CalendarStyle, DateNames, calendar};
+pub use viso_ui::calendar::{DatePicker, DatePickerStyle, date_picker};
+pub use viso_ui::calendar::{TimeNames, TimePicker, TimePickerStyle, time_picker};
+pub use viso_ui::wheel_picker::{WheelPicker, WheelPickerStyle, wheel_picker};

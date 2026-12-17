@@ -44,6 +44,10 @@ kinds! {
     SelectField: Some(values::select_parts), None;
     MultiSelect: Some(values::multi_select_parts), None;
     TagField: Some(values::tag_field_parts), None;
+    Calendar: Some(values::calendar_parts), None;
+    DatePicker: Some(values::date_picker_parts), None;
+    TimePicker: Some(values::time_picker_parts), None;
+    WheelPicker: Some(values::wheel_picker_parts), None;
     SearchField: Some(values::search_parts), None;
     CodeField: Some(values::code_parts), None;
     Tooltip: Some(values::tooltip_parts), None;

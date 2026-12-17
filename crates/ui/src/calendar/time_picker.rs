@@ -26,7 +26,7 @@
 //! focus picks the segment's look.
 //!
 //! ```
-//! use viso_widgets::time_picker;
+//! use viso_ui::calendar::time_picker;
 //! use viso_ui::calendar::Time;
 //! use viso_ui::{SemanticProjector, BuildCx, BindingTable, Component, NodeStore, StateStore, TextEdits, VirtualLists};
 //!
@@ -47,13 +47,13 @@
 //! alarm.build(&mut cx);
 //! ```
 
+use crate::ColorToken;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use viso_ui::ColorToken;
 
-use viso_ui::adaptive::EnvField;
-use viso_ui::calendar::{HourCycle, NO_TIME, Time, hour_cycle};
-use viso_ui::{
+use crate::adaptive::EnvField;
+use crate::calendar::{HourCycle, NO_TIME, Time, hour_cycle};
+use crate::{
     Align, Axis, BoxStyle, BuildCx, Component, DispatchPhase, EventCx, FlexStyle, FocusChange,
     FontSize, FontWeight, Handle, ImeEvent, Inset, InteractionStyle, Justify, Key, LeafStyle,
     Length, NodeId, PointerButtons, PointerPhase, Rgba, Role, SemanticState, Semantics, Sizing,
@@ -109,7 +109,7 @@ impl Default for TimePickerStyle {
     fn default() -> Self {
         TimePickerStyle {
             field: BoxStyle {
-                border: viso_ui::Border {
+                border: crate::Border {
                     width: 1.0,
                     color: ColorToken::Outline.rgba(),
                 },

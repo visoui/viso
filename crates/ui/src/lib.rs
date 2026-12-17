@@ -140,6 +140,7 @@ pub mod viewer;
 pub mod virtual_grid;
 pub mod virtual_list;
 pub mod wheel;
+pub mod wheel_picker;
 pub mod window;
 pub mod work;
 

@@ -736,6 +736,12 @@ impl Jsx<'_> {
                         Prop::Tags(name) => {
                             refs.push(format!("st.effect(() => show.tags(el, {v}, \"{name}\"));"))
                         }
+                        Prop::Dated(name) => {
+                            refs.push(format!("st.effect(() => show.dated(el, {v}, \"{name}\"));"))
+                        }
+                        Prop::Wheel(name) => {
+                            refs.push(format!("st.effect(() => show.wheel(el, {v}, \"{name}\"));"))
+                        }
                         Prop::Menu(name) => {
                             refs.push(format!("st.effect(() => show.menu(el, {v}, \"{name}\"));"))
                         }
@@ -900,6 +906,8 @@ impl Jsx<'_> {
                 Wire::Menu => refs.push("st.menuing(el);".to_owned()),
                 Wire::MultiSelect => refs.push("st.picking(el);".to_owned()),
                 Wire::TagField => refs.push("st.tagging(el);".to_owned()),
+                Wire::Calendar => refs.push("st.calendaring(el);".to_owned()),
+                Wire::WheelPicker => refs.push("st.wheeling(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),
                 Wire::Camera => refs.push("st.camera(el);".to_owned()),

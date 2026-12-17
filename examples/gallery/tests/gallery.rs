@@ -565,6 +565,34 @@ fn the_tag_field_takes_typed_tags_as_chips() {
     assert!(shows(&app, "4 of 6"), "read by the page");
 }
 
+/// The dates page's calendar picks a day, its time picker steps an hour
+/// and its wheel turns to the option pressed.
+#[test]
+fn the_dates_page_picks_a_day_an_hour_and_a_size() {
+    let mut script = opened("dates", 1180, 1600);
+    let app = drive(&script);
+    assert!(shows(&app, "2026-11-12"), "the day it starts on");
+    assert!(shows(&app, "M, 3 of 6"));
+    then_click(&mut script, "Friday, November 20, 2026");
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "calendar");
+    assert!(shows(&app, "2026-11-20"), "read by the page");
+    then_click(&mut script, "Hours");
+    script.extend(key(KeyCode::Up));
+    assert!(shows(&drive(&script), "10:30"), "an hour on");
+    let app = drive(&script);
+    let wheel =
+        find(app.store(), app.root().unwrap(), Some(Role::Slider), "Size").expect("the wheel");
+    let r = app.store().world(wheel);
+    // Five rows of 32: M rests in the middle, L below it.
+    script.extend(click((r.x + r.w * 0.5, r.y + 32.0 * 3.5)));
+    script.extend(frames(60));
+    let app = drive(&script);
+    shoot(&app, "wheel-picker");
+    assert!(shows(&app, "L, 4 of 6"), "turned to L");
+}
+
 /// A rest on a toolbar button shows what it does in a bubble.
 #[test]
 fn a_toolbar_button_says_what_it_does_after_a_rest() {

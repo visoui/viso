@@ -230,6 +230,12 @@ class Store {
   tagging(el) {
     tagging(el);
   }
+  calendaring(el) {
+    calendaring(el);
+  }
+  wheeling(el) {
+    wheeling(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -341,6 +347,8 @@ export const show = {
   choice: P.choice,
   chosen: P.chosen,
   tags: P.tags,
+  dated: P.dated,
+  wheel: P.wheel,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),

@@ -163,6 +163,16 @@ pub struct FormStyle {
     pub spacing: f32,
 }
 
+impl FormControl for viso_ui::calendar::DatePicker {
+    fn value(&self) -> FieldValue<'_> {
+        FieldValue::Date(self.date())
+    }
+
+    fn reporting(self, mut report: OnValue) -> Self {
+        self.then_on_change(move |ev, date| report(ev, FieldValue::Date(Some(date))))
+    }
+}
+
 impl Default for FormStyle {
     fn default() -> Self {
         let line = ColorToken::Outline.rgba();

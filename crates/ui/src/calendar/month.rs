@@ -30,7 +30,7 @@
 //! changed, and marks each week's selected day and today.
 //!
 //! ```
-//! use viso_widgets::calendar;
+//! use viso_ui::calendar::calendar;
 //! use viso_ui::calendar::Date;
 //! use viso_ui::{SemanticProjector, BuildCx, BindingTable, Component, NodeStore, StateStore, TextEdits, VirtualLists};
 //!
@@ -52,21 +52,21 @@
 //! due.build(&mut cx);
 //! ```
 
+use crate::ColorToken;
+use crate::LengthToken;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use viso_ui::ColorToken;
-use viso_ui::LengthToken;
 
-use viso_ui::adaptive::EnvField;
-use viso_ui::calendar::{Date, Days, NO_DATE, Weekday, first_weekday};
-use viso_ui::{
+use crate::adaptive::EnvField;
+use crate::calendar::{Date, Days, NO_DATE, Weekday, first_weekday};
+use crate::{
     Access, Align, Axis, BoxStyle, BuildCx, Component, DispatchPhase, EventCx, FlexStyle, FontSize,
     FontWeight, Handle, InteractionStyle, Justify, Key, LeafStyle, Length, LengthTerms, NodeId,
     PointerButtons, PointerPhase, Rgba, Role, SemanticState, Semantics, Sizing, StateId,
     StateValue, StructureCx, TextAlign, TextRequest, TextStyle,
 };
 
-use viso_ui::glyphs::{chevron_end, chevron_start};
+use crate::glyphs::{chevron_end, chevron_start};
 
 /// What runs with a picked date.
 type SharedChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx<'_>, Date)>>>>;
@@ -469,7 +469,7 @@ impl Month {
                         (style.selected_ink, FontWeight(600))
                     }
                     Look::Selected | Look::Other => (style.quiet, FontWeight(400)),
-                    Look::Off => (viso_ui::theme::fade(style.quiet, 0.45), FontWeight(400)),
+                    Look::Off => (crate::theme::fade(style.quiet, 0.45), FontWeight(400)),
                 };
                 s.store.set_text(
                     cell,
@@ -1012,7 +1012,7 @@ impl Component for Calendar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viso_ui::{
+    use crate::{
         BindingTable, EffectStore, NodeStore, SemanticProjector, StateStore, TextEdits,
         VirtualLists, run_structure_hooks,
     };
@@ -1096,7 +1096,7 @@ mod tests {
         };
         store.layout(
             host,
-            viso_ui::Rect {
+            crate::Rect {
                 x: 0.0,
                 y: 0.0,
                 w: 600.0,

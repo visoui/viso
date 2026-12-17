@@ -318,6 +318,47 @@ const TAG_FIELD: &[WidgetProperty] = &[
     prop("max", "U32"),
 ];
 
+/// A `Calendar`'s picked `value` date, the first and last it lets be
+/// picked, whether ISO week numbers lead its weeks, and the `label` that
+/// names it.
+const CALENDAR: &[WidgetProperty] = &[
+    two_way("value", "Option<Date>"),
+    prop("min", "Option<Date>"),
+    prop("max", "Option<Date>"),
+    prop("week_numbers", "Bool"),
+    prop("label", "String").localizable(),
+];
+
+/// A `DatePicker`'s calendar's, and what its field shows before a date is
+/// picked.
+const DATE_PICKER: &[WidgetProperty] = &[
+    two_way("value", "Option<Date>"),
+    prop("min", "Option<Date>"),
+    prop("max", "Option<Date>"),
+    prop("week_numbers", "Bool"),
+    prop("placeholder", "String").localizable(),
+    prop("label", "String").localizable(),
+];
+
+/// A `TimePicker`'s `value` time, the earliest and latest it holds, whether
+/// it sets seconds, the step of its minutes and the `label` that names it.
+const TIME_PICKER: &[WidgetProperty] = &[
+    two_way("value", "Option<Time>"),
+    prop("min", "Option<Time>"),
+    prop("max", "Option<Time>"),
+    prop("seconds", "Bool"),
+    prop("minute_step", "U32"),
+    prop("label", "String").localizable(),
+];
+
+/// A `WheelPicker`'s `selected` option — its index among `options` — and
+/// the `label` that names it.
+const WHEEL_PICKER: &[WidgetProperty] = &[
+    two_way("selected", "U32"),
+    prop("options", "List<String>"),
+    prop("label", "String").localizable(),
+];
+
 /// A `SearchField`'s `value` — its query — the `suggestions` it shows, how
 /// long the typing rests before the query is reported (`debounce`), what it
 /// shows while empty, and the `label` that names it.
@@ -670,6 +711,8 @@ const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "
 const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
 const CHOSEN_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChosenChanged")];
 const TAGS_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "TagsChanged")];
+const DATE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "DateChanged")];
+const TIME_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "TimeChanged")];
 const CURRENT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("current_changed", "SelectionChanged")];
 const SHEET_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ToggleChanged"),
@@ -948,6 +991,30 @@ pub const STANDARD: &[NativeWidget] = &[
     layout("TagField", COLUMN, &[TAG_FIELD, LAYOUT, TRANSFORM, FOCUS])
         .events(&[TAGS_EVENTS, STANDARD_EVENTS])
         .interactive(),
+    layout("Calendar", COLUMN, &[CALENDAR, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[DATE_EVENTS, STANDARD_EVENTS])
+        .interactive(),
+    layout(
+        "DatePicker",
+        COLUMN,
+        &[DATE_PICKER, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[DATE_EVENTS, STANDARD_EVENTS])
+    .interactive(),
+    layout(
+        "TimePicker",
+        COLUMN,
+        &[TIME_PICKER, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[TIME_EVENTS, STANDARD_EVENTS])
+    .interactive(),
+    layout(
+        "WheelPicker",
+        COLUMN,
+        &[WHEEL_PICKER, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
+    .interactive(),
     layout(
         "SearchField",
         COLUMN,

@@ -228,6 +228,8 @@ export record SelectionChanged { value: U32 }
 export record ChoiceChanged { value: Option<U32> }
 export record ChosenChanged { value: List<U32> }
 export record TagsChanged { value: List<String> }
+export record DateChanged { value: Date }
+export record TimeChanged { value: Time }
 // A system back action about to pop a `RouterView`'s page.
 export record BackRequest {}
 

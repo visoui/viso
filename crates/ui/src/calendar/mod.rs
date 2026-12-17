@@ -17,8 +17,21 @@
 //! [`Days`] is a week row's content ([`Content::Days`]): under the row's
 //! days it draws a disc on the selected one, a ring round today, and a faint
 //! disc under the one the pointer is over. The row holds no dates: whoever
-//! drives it — the `Calendar` widget — tells it which of its days to mark
+//! drives it — the [`Calendar`] — tells it which of its days to mark
 //! ([`NodeStore::set_days`]).
+//!
+//! The pickers built on them, shared by the widgets and the view's nodes:
+//! [`Calendar`], a month of days to pick a date from; [`DatePicker`], a
+//! field opening a calendar below it; [`TimePicker`], a time of day set a
+//! segment at a time.
+
+mod date_picker;
+mod month;
+mod time_picker;
+
+pub use date_picker::{DatePicker, DatePickerStyle, date_picker};
+pub use month::{Calendar, CalendarStyle, DateNames, calendar};
+pub use time_picker::{TimeNames, TimePicker, TimePickerStyle, time_picker};
 
 use std::fmt;
 

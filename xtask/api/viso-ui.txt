@@ -125,6 +125,17 @@ impl BuildCx<'_> :: pub fn spin(&mut self, handle: Handle)
 impl BuildCx<'_> :: pub fn spinner(&mut self, look: SpinnerLook, side: f32, color: Rgba) -> Handle
 impl BuildCx<'_> :: pub fn sticky(&mut self, handle: Handle, on: bool)
 impl BuildCx<'_> :: pub fn tell_snaps(&mut self, handle: Handle, on: bool)
+impl Calendar :: pub fn bind(mut self, cell: StateId) -> Self
+impl Calendar :: pub fn first_weekday(mut self, day: Weekday) -> Self
+impl Calendar :: pub fn max(mut self, date: Date) -> Self
+impl Calendar :: pub fn min(mut self, date: Date) -> Self
+impl Calendar :: pub fn names(mut self, names: DateNames) -> Self
+impl Calendar :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
+impl Calendar :: pub fn style(mut self, style: CalendarStyle) -> Self
+impl Calendar :: pub fn today(mut self, date: Date) -> Self
+impl Calendar :: pub fn unavailable(mut self, refuse: impl Fn(Date) -> bool + 'static) -> Self
+impl Calendar :: pub fn value(mut self, date: Date) -> Self
+impl Calendar :: pub fn week_numbers(mut self, on: bool) -> Self
 impl Camera :: pub fn facing(facing: CameraFacing) -> Camera
 impl Camera :: pub fn frame_rate(mut self, frame_rate: u32) -> Camera
 impl Camera :: pub fn id(id: impl Into<Arc<str>>) -> Camera
@@ -211,6 +222,22 @@ impl Date :: pub fn to_state(self) -> StateValue
 impl Date :: pub fn today() -> Date
 impl Date :: pub fn weekday(self) -> Weekday
 impl Date :: pub fn year(self) -> i32
+impl DateNames :: pub fn month(&self, date: Date) -> &str
+impl DateNames :: pub fn weekday(&self, day: Weekday) -> &str
+impl DatePicker :: pub fn bind(mut self, cell: StateId) -> Self
+impl DatePicker :: pub fn date(&self) -> Option<Date>
+impl DatePicker :: pub fn first_weekday(mut self, day: Weekday) -> Self
+impl DatePicker :: pub fn max(mut self, date: Date) -> Self
+impl DatePicker :: pub fn min(mut self, date: Date) -> Self
+impl DatePicker :: pub fn names(mut self, names: DateNames) -> Self
+impl DatePicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
+impl DatePicker :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
+impl DatePicker :: pub fn style(mut self, style: DatePickerStyle) -> Self
+impl DatePicker :: pub fn then_on_change(self, mut handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
+impl DatePicker :: pub fn today(mut self, date: Date) -> Self
+impl DatePicker :: pub fn unavailable(mut self, refuse: impl Fn(Date) -> bool + 'static) -> Self
+impl DatePicker :: pub fn value(mut self, date: Date) -> Self
+impl DatePicker :: pub fn week_numbers(mut self, on: bool) -> Self
 impl Days :: pub fn new(skip: u8, accent: Rgba, hover_fill: Rgba) -> Days
 impl DepCursor :: pub fn deps(&self) -> &[StateId]
 impl DirtyLists :: pub fn any(&self, class: DirtyClass, dirty: &[DirtyClass]) -> bool
@@ -1421,6 +1448,16 @@ impl Time :: pub fn parse(text: &str) -> Option<Time>
 impl Time :: pub fn second(self) -> u32
 impl Time :: pub fn seconds(self) -> i32
 impl Time :: pub fn to_state(self) -> StateValue
+impl TimePicker :: pub fn bind(mut self, cell: StateId) -> Self
+impl TimePicker :: pub fn hour_cycle(mut self, cycle: HourCycle) -> Self
+impl TimePicker :: pub fn max(mut self, time: Time) -> Self
+impl TimePicker :: pub fn min(mut self, time: Time) -> Self
+impl TimePicker :: pub fn minute_step(mut self, step: u32) -> Self
+impl TimePicker :: pub fn names(mut self, names: TimeNames) -> Self
+impl TimePicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Time) + 'static) -> Self
+impl TimePicker :: pub fn seconds(mut self, on: bool) -> Self
+impl TimePicker :: pub fn style(mut self, style: TimePickerStyle) -> Self
+impl TimePicker :: pub fn value(mut self, time: Time) -> Self
 impl Timeline :: pub fn at(self, offset: Duration, node: NodeId, track: Keyframes) -> Self
 impl Timeline :: pub fn duration(&self) -> Option<Duration>
 impl Timeline :: pub fn new() -> Self
@@ -1518,6 +1555,14 @@ impl Weekday :: pub const ALL: [Weekday; 7] = [ Weekday::Monday, Weekday::Tuesda
 impl Weekday :: pub fn after(self, n: u32) -> Weekday
 impl Weekday :: pub fn from_index(index: u32) -> Weekday
 impl Weekday :: pub fn index(self) -> u32
+impl WheelParts :: pub fn choose(&self, s: &mut StructureCx<'_>, at: usize)
+impl WheelParts :: pub fn chosen(&self, w: &dyn PartWrites) -> usize
+impl WheelParts :: pub fn root(&self) -> NodeId
+impl WheelPicker :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> WheelParts
+impl WheelPicker :: pub fn chosen(mut self, at: usize) -> Self
+impl WheelPicker :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl WheelPicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
+impl WheelPicker :: pub fn style(mut self, style: WheelPickerStyle) -> Self
 impl WindowOpenRequest :: pub fn new( config: WindowConfig, build: impl FnOnce(&mut BuildCx) -> Option<NodeId> + 'static, ) -> Self
 impl WindowOpenRequest :: pub fn tracked( config: WindowConfig, build: impl FnOnce(&mut BuildCx) -> Option<NodeId> + 'static, id_slot: WindowIdSlot, ) -> Self
 impl super::Theme :: pub fn from_seed(seed: Rgba, scheme: ColorScheme) -> super::Theme
@@ -2482,6 +2527,7 @@ pub fn blank_drawing(light: Rgba) -> Drawing
 pub fn blur_node(store: &mut NodeStore, node: NodeId) -> bool
 pub fn build_aot_node( cx: &mut BuildCx<'_>, node: &AotRecord, children: impl FnOnce(&mut BuildCx<'_>), ) -> Handle
 pub fn build_nodes<'a>( cx: &mut BuildCx<'_>, nodes: impl ExactSizeIterator<Item = AotRecord<'a>>, node_ids: &mut Vec<Option<NodeId>>, )
+pub fn calendar(label: impl Into<String>) -> Calendar
 pub fn calendar_glyph(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
 pub fn can_step(value: f64, min: Option<f64>, max: Option<f64>, wrap: bool) -> (bool, bool)
 pub fn check(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
@@ -2498,6 +2544,7 @@ pub fn configure(threads: usize)
 pub fn confirm(title: impl Into<String>) -> ConfirmDialog
 pub fn contrast_ratio(fg: Rgba, bg: Rgba) -> f32
 pub fn cross(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
+pub fn date_picker(label: impl Into<String>) -> DatePicker
 pub fn days_in_month(year: i32, month: u32) -> u32
 pub fn decode_image(image: &ClipboardImage) -> Result<RasterImage, AssetError>
 pub fn deliver_long_presses( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, ) -> bool
@@ -2578,6 +2625,7 @@ pub fn slider_input(ev: &mut EventCx<'_>, node: NodeId, focus: Thumb) -> Option<
 pub fn snapshot_ui( store: &NodeStore, root: NodeId, batches: InspectBatches, stats: FrameStats, ) -> InspectSnapshot
 pub fn splice_estimated( lists: &mut VirtualLists, viewport: NodeId, at: usize, removed: usize, inserted: usize, )
 pub fn splice_items( lists: &mut VirtualLists, viewport: NodeId, at: usize, removed: usize, extents: &[f32], )
+pub fn step(now: usize, len: usize, key: Key) -> Option<usize>
 pub fn stepper_input(ev: &mut EventCx<'_>, node: NodeId) -> Option<StepInput>
 pub fn submit(job: impl FnOnce() + Send + 'static)
 pub fn submit_in(lane: Lane, job: impl FnOnce() + Send + 'static)
@@ -2588,11 +2636,13 @@ pub fn take_sites(out: &mut Vec<(StateId, &'static Location<'static>)>)
 pub fn take_tags( tags: &mut Vec<String>, typed: &str, separator: char, max: Option<usize>, whole: bool, ) -> (bool, String)
 pub fn take_withdrawn() -> bool
 pub fn threads() -> usize
+pub fn time_picker(label: impl Into<String>) -> TimePicker
 pub fn title(cx: &mut BuildCx<'_>, label: &str, enabled: bool, style: &MenuBarStyle) -> TitleLook
 pub fn unpark_focus(store: &mut NodeStore, parked: ParkedFocus)
 pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool
 pub fn version_bits(version: u8) -> u32
 pub fn watch_across(lists: &mut VirtualLists, viewport: NodeId, watch: AcrossWatch)
+pub fn wheel_picker<S: Into<String>>(options: impl IntoIterator<Item = S>) -> WheelPicker
 pub mod access
 pub mod adaptive
 pub mod anchored
@@ -2716,6 +2766,7 @@ pub mod viewer
 pub mod virtual_grid
 pub mod virtual_list
 pub mod wheel
+pub mod wheel_picker
 pub mod window
 pub mod work
 pub struct AbsoluteStyle
@@ -2827,6 +2878,16 @@ pub struct Buffer :: pub spans: Vec<TextSpan>
 pub struct Buffer :: pub style: TextStyle
 pub struct Buffer :: pub text: String
 pub struct BuildCx<'a>
+pub struct Calendar
+pub struct CalendarStyle
+pub struct CalendarStyle :: pub accent: Rgba
+pub struct CalendarStyle :: pub cell: f32
+pub struct CalendarStyle :: pub font_size: f32
+pub struct CalendarStyle :: pub hover: Rgba
+pub struct CalendarStyle :: pub ink: Rgba
+pub struct CalendarStyle :: pub quiet: Rgba
+pub struct CalendarStyle :: pub selected_ink: Rgba
+pub struct CalendarStyle :: pub title_size: f32
 pub struct Camera
 pub struct Camera :: pub choice: CameraChoice
 pub struct Camera :: pub frame_rate: u32
@@ -2948,6 +3009,31 @@ pub struct CycleEffect
 pub struct CycleEffect :: pub node: NodeId
 pub struct CycleEffect :: pub origin: EffectOrigin
 pub struct Date
+pub struct DateNames
+pub struct DateNames :: pub long: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub months: [String; 12]
+pub struct DateNames :: pub next: String
+pub struct DateNames :: pub previous: String
+pub struct DateNames :: pub short: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub short_months: [String; 12]
+pub struct DateNames :: pub short_weekdays: [String; 7]
+pub struct DateNames :: pub title: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub today: String
+pub struct DateNames :: pub unavailable: String
+pub struct DateNames :: pub week: String
+pub struct DateNames :: pub weekdays: [String; 7]
+pub struct DatePicker
+pub struct DatePickerStyle
+pub struct DatePickerStyle :: pub calendar: CalendarStyle
+pub struct DatePickerStyle :: pub field: BoxStyle
+pub struct DatePickerStyle :: pub field_hover: BoxStyle
+pub struct DatePickerStyle :: pub field_padding: Inset
+pub struct DatePickerStyle :: pub font_size: f32
+pub struct DatePickerStyle :: pub ink: Rgba
+pub struct DatePickerStyle :: pub padding: Inset
+pub struct DatePickerStyle :: pub panel: BoxStyle
+pub struct DatePickerStyle :: pub quiet: Rgba
+pub struct DatePickerStyle :: pub shadow: Option<Shadow>
 pub struct Days
 pub struct Days :: pub accent: Rgba
 pub struct Days :: pub hover: Option<u8>
@@ -3842,6 +3928,23 @@ pub struct Tilt :: pub perspective: f32
 pub struct Tilt :: pub x: f32
 pub struct Tilt :: pub y: f32
 pub struct Time
+pub struct TimeNames
+pub struct TimeNames :: pub am: String
+pub struct TimeNames :: pub hours: String
+pub struct TimeNames :: pub minutes: String
+pub struct TimeNames :: pub period: String
+pub struct TimeNames :: pub placeholder: String
+pub struct TimeNames :: pub pm: String
+pub struct TimeNames :: pub seconds: String
+pub struct TimePicker
+pub struct TimePickerStyle
+pub struct TimePickerStyle :: pub accent: Rgba
+pub struct TimePickerStyle :: pub field: BoxStyle
+pub struct TimePickerStyle :: pub field_padding: Inset
+pub struct TimePickerStyle :: pub font_size: f32
+pub struct TimePickerStyle :: pub ink: Rgba
+pub struct TimePickerStyle :: pub quiet: Rgba
+pub struct TimePickerStyle :: pub selected_ink: Rgba
 pub struct Timeline
 pub struct TimelineId(u64)
 pub struct TimerId(u64)
@@ -3968,6 +4071,15 @@ pub struct VirtualListStyle :: pub style: BoxStyle
 pub struct VirtualListStyle :: pub tail: bool
 pub struct VirtualLists
 pub struct WavePeaks
+pub struct WheelParts
+pub struct WheelPicker
+pub struct WheelPickerStyle
+pub struct WheelPickerStyle :: pub band: Rgba
+pub struct WheelPickerStyle :: pub font_size: f32
+pub struct WheelPickerStyle :: pub ink: Rgba
+pub struct WheelPickerStyle :: pub row: f32
+pub struct WheelPickerStyle :: pub rows: u32
+pub struct WheelPickerStyle :: pub width: f32
 pub struct WheelSample
 pub struct WheelSample :: pub at: Vec2
 pub struct WheelSample :: pub delta: Vec2
@@ -4115,6 +4227,7 @@ pub use context::
 pub use control::
 pub use corner_radii::CornerRadii
 pub use cursor::
+pub use date_picker::
 pub use dirty::
 pub use drag::
 pub use drag_drop::
@@ -4138,6 +4251,7 @@ pub use links::LinkPointer
 pub use load::
 pub use long_press::
 pub use meter::
+pub use month::
 pub use navigation::PageTransition
 pub use node::
 pub use notice::
@@ -4177,6 +4291,7 @@ pub use text_lines::
 pub use text_style::
 pub use theme::
 pub use tilt::Tilt
+pub use time_picker::
 pub use timeline::
 pub use timer::
 pub use transform::

@@ -7,10 +7,11 @@
 //! chosen option is the one the viewport snapped to; each change fires
 //! `on_change` with its index. The band, a tinted bar over the viewport's
 //! middle, is drawn under the options and takes no input. Its role is a slider
-//! whose value is the chosen option's text.
+//! whose value is the chosen option's text. The `WheelPicker` widget and the
+//! view's `WheelPicker` node both build it.
 //!
 //! ```
-//! use viso_widgets::wheel_picker;
+//! use viso_ui::wheel_picker::wheel_picker;
 //! use viso_ui::{SemanticProjector, BuildCx, BindingTable, Component, NodeStore, StateStore, TextEdits, VirtualLists};
 //!
 //! let hour = wheel_picker((1..=12).map(|h| h.to_string())).chosen(8).on_change(|_ev, at| {
@@ -30,15 +31,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use viso_ui::{
-    Align, Axis, BoxStyle, BuildCx, ColorToken, Component, EventCx, FlexStyle, Haptic, Inset,
-    Justify, Key, LeafStyle, Length, Rgba, Role, ScrollSnap, SemanticState, Semantics, Sizing,
-    SnapAlign, StackStyle, StateValue,
+use crate::part_writes::PartWrites;
+use crate::{
+    Align, Axis, BoxStyle, BuildCx, ColorToken, Component, EventCx, FlexStyle, FontSize, Haptic,
+    Inset, Justify, Key, LeafStyle, Length, NodeId, Rgba, Role, ScrollBars, ScrollSnap,
+    ScrollStyle, SemanticState, Semantics, Sizing, SnapAlign, StackStyle, StateId, StateValue,
+    StructureCx, TextRequest, TextStyle,
 };
-
-use super::pressable::{pressed_key, stack};
-use crate::scroll::{ScrollViewStyle, scroll};
-use crate::text::label;
 
 type OnChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx<'_>, usize)>>>>;
 
@@ -93,7 +92,7 @@ pub fn wheel_picker<S: Into<String>>(options: impl IntoIterator<Item = S>) -> Wh
 }
 
 /// The option after `key` from `now`, of `len`.
-pub(crate) fn step(now: usize, len: usize, key: Key) -> Option<usize> {
+pub fn step(now: usize, len: usize, key: Key) -> Option<usize> {
     let last = len.saturating_sub(1);
     Some(match key {
         Key::Down => (now + 1).min(last),
@@ -132,30 +131,56 @@ impl WheelPicker {
     }
 }
 
-impl Component for WheelPicker {
-    fn build(&self, cx: &mut BuildCx<'_>) {
+/// A built wheel: its viewport and the cell holding the chosen index.
+#[derive(Debug, Clone, Copy)]
+pub struct WheelParts {
+    root: NodeId,
+    viewport: NodeId,
+    chosen: StateId,
+}
+
+impl WheelParts {
+    /// The node holding the band and the options.
+    pub fn root(&self) -> NodeId {
+        self.root
+    }
+
+    /// The chosen option's index.
+    pub fn chosen(&self, w: &dyn PartWrites) -> usize {
+        match w.get(self.chosen) {
+            Some(StateValue::Int(n)) => n.max(0) as usize,
+            _ => 0,
+        }
+    }
+
+    /// Scroll option `at` under the band, choosing it without telling
+    /// `on_change`.
+    pub fn choose(&self, s: &mut StructureCx<'_>, at: usize) {
+        s.set(self.chosen, StateValue::Int(at as i32));
+        s.store.snap_to_item(self.viewport, at);
+    }
+}
+
+impl WheelPicker {
+    /// Builds the wheel into `cx`, returning its parts.
+    pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> WheelParts {
         let style = self.style;
         let len = self.options.len();
-        let chosen = cx.state(StateValue::Int(
-            self.chosen.min(len.saturating_sub(1)) as i32
-        ));
+        let start = self.chosen.min(len.saturating_sub(1));
+        let chosen = cx.state(StateValue::Int(start as i32));
         let rows = style.rows.max(1) | 1;
         let height = style.row * rows as f32;
         // Room above the first and below the last, so each can rest centered.
         let pad = style.row * (rows / 2) as f32;
-        let options = Rc::clone(&self.options);
-        let viewport: Rc<std::cell::Cell<Option<viso_ui::NodeId>>> = Rc::default();
-        let on_change = Rc::clone(&self.on_change);
+        let mut viewport = None;
         let root = cx.stack(
             StackStyle {
                 size: Sizing::fixed(style.width, height),
                 ..StackStyle::default()
             },
             |cx| {
-                let band = cx.flex(
+                cx.flex(
                     FlexStyle {
-                        axis: Axis::Column,
-                        gap: 0.0,
                         padding: Inset {
                             left: 0.0,
                             top: pad,
@@ -163,9 +188,8 @@ impl Component for WheelPicker {
                             bottom: pad,
                         },
                         align: Align::Stretch,
-                        justify: Justify::Start,
                         size: Sizing::fixed(style.width, height),
-                        style: BoxStyle::NONE,
+                        ..FlexStyle::default()
                     },
                     |cx| {
                         cx.leaf(LeafStyle {
@@ -177,82 +201,92 @@ impl Component for WheelPicker {
                         });
                     },
                 );
-                let _ = band;
-                let opts = Rc::clone(&options);
-                let vp = Rc::clone(&viewport);
-                let scroller = scroll(ScrollViewStyle {
-                    size: Sizing::fixed(style.width, height),
-                    bars: viso_ui::ScrollBars::Hidden,
-                    snap: Some(ScrollSnap {
-                        align: SnapAlign::Center,
-                        paging: false,
-                        proximity: false,
-                        inset: 0.0,
-                    }),
-                    ..ScrollViewStyle::default()
-                })
-                .content(move |cx| {
-                    let opts = Rc::clone(&opts);
-                    let vp = Rc::clone(&vp);
-                    cx.flex(
-                        FlexStyle {
-                            padding: Inset {
-                                left: 0.0,
-                                top: pad,
-                                right: 0.0,
-                                bottom: pad,
+                let mut rows = Vec::with_capacity(len);
+                let vp = cx.scroll(
+                    ScrollStyle {
+                        axis: Axis::Column,
+                        size: Sizing::fixed(style.width, height),
+                        bars: ScrollBars::Hidden,
+                        snap: Some(ScrollSnap {
+                            align: SnapAlign::Center,
+                            paging: false,
+                            proximity: false,
+                            inset: 0.0,
+                        }),
+                        ..ScrollStyle::default()
+                    },
+                    |cx| {
+                        cx.flex(
+                            FlexStyle {
+                                axis: Axis::Column,
+                                padding: Inset {
+                                    left: 0.0,
+                                    top: pad,
+                                    right: 0.0,
+                                    bottom: pad,
+                                },
+                                align: Align::Stretch,
+                                size: Sizing {
+                                    width: Length::fill(),
+                                    height: Length::Fit,
+                                },
+                                ..FlexStyle::default()
                             },
-                            ..stack(Axis::Column, 0.0, Align::Stretch)
-                        },
-                        move |cx| {
-                            for (i, option) in opts.iter().enumerate() {
-                                let row = cx.flex(
-                                    FlexStyle {
-                                        axis: Axis::Row,
-                                        gap: 0.0,
-                                        padding: Inset::all(0.0),
-                                        align: Align::Center,
-                                        justify: Justify::Center,
-                                        size: Sizing {
-                                            width: Length::fill(),
-                                            height: Length::Fixed(style.row),
+                            |cx| {
+                                for option in self.options.iter() {
+                                    let row = cx.flex(
+                                        FlexStyle {
+                                            axis: Axis::Row,
+                                            align: Align::Center,
+                                            justify: Justify::Center,
+                                            size: Sizing {
+                                                width: Length::fill(),
+                                                height: Length::Fixed(style.row),
+                                            },
+                                            ..FlexStyle::default()
                                         },
-                                        style: BoxStyle::NONE,
-                                    },
-                                    |cx| {
-                                        label(option.as_str())
-                                            .font_size(style.font_size)
-                                            .color(style.ink)
-                                            .build(cx);
-                                    },
-                                );
-                                let vp = Rc::clone(&vp);
-                                cx.on_pointer(row, move |ev| {
-                                    if ev.clicked()
-                                        && let Some(vp) = vp.get()
-                                    {
-                                        ev.snap_to_item(vp, i);
-                                    }
-                                });
-                            }
-                        },
-                    );
-                })
-                .on_snap(move |ev, handle, at| {
+                                        |cx| {
+                                            let text = cx.leaf(LeafStyle {
+                                                size: Sizing {
+                                                    width: Length::Fit,
+                                                    height: Length::Fit,
+                                                },
+                                                style: BoxStyle::NONE,
+                                            });
+                                            cx.text_request(text, line(option, &style));
+                                        },
+                                    );
+                                    rows.push(row);
+                                }
+                            },
+                        );
+                    },
+                );
+                cx.tell_snaps(vp, true);
+                for (i, row) in rows.into_iter().enumerate() {
+                    let at = vp.id();
+                    cx.on_pointer(row, move |ev| {
+                        if ev.clicked() {
+                            ev.snap_to_item(at, i);
+                        }
+                    });
+                }
+                let on_change = Rc::clone(&self.on_change);
+                cx.on_key(vp, move |ev| {
+                    let Some(at) = ev.snapped() else { return };
                     if ev.get(chosen) == Some(StateValue::Int(at as i32)) {
                         return;
                     }
-                    let _ = handle;
                     ev.set(chosen, StateValue::Int(at as i32));
                     ev.feedback(Haptic::Selection);
                     if let Some(f) = on_change.borrow_mut().as_mut() {
                         f(ev, at);
                     }
                 });
-                let vp_handle = scroller.build_handle(cx);
-                viewport.set(Some(vp_handle.id()));
+                viewport = Some(vp.id());
             },
         );
+        let viewport = viewport.expect("built");
         let mut semantics = Semantics::role(Role::Slider);
         semantics.label = self.label.clone();
         cx.semantics(root, semantics);
@@ -265,21 +299,44 @@ impl Component for WheelPicker {
             };
             SemanticState::slider(at, 0.0, names.len().saturating_sub(1) as f32)
         });
-        let start = self.chosen.min(len.saturating_sub(1));
-        if let Some(vp) = viewport.get() {
-            cx.structure(|s| s.store.snap_to_item(vp, start));
-        }
+        cx.structure(|s| s.store.snap_to_item(viewport, start));
         cx.on_key(root, move |ev| {
-            let Some(key) = pressed_key(ev) else { return };
+            let Some(key) = ev.key().filter(|k| k.pressed).map(|k| k.key) else {
+                return;
+            };
             let now = match ev.get(chosen) {
                 Some(StateValue::Int(n)) => n.max(0) as usize,
                 _ => 0,
             };
-            if let (Some(to), Some(vp)) = (step(now, len, key), viewport.get()) {
+            if let Some(to) = step(now, len, key) {
                 ev.stop_propagation();
-                ev.snap_to_item(vp, to);
+                ev.snap_to_item(viewport, to);
             }
         });
+        WheelParts {
+            root: root.id(),
+            viewport,
+            chosen,
+        }
+    }
+}
+
+/// An option's text.
+fn line(text: &str, style: &WheelPickerStyle) -> TextRequest {
+    TextRequest {
+        text: text.to_owned(),
+        font_size: FontSize::Fixed(style.font_size),
+        color: style.ink,
+        soft_wrap: false,
+        locale: None,
+        style: TextStyle::default(),
+        spans: Vec::new(),
+    }
+}
+
+impl Component for WheelPicker {
+    fn build(&self, cx: &mut BuildCx<'_>) {
+        self.build_parts(cx);
     }
 }
 

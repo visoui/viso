@@ -84,6 +84,10 @@ impl Drive for Control {
             | ControlKind::SelectField
             | ControlKind::MultiSelect
             | ControlKind::TagField
+            | ControlKind::Calendar
+            | ControlKind::DatePicker
+            | ControlKind::TimePicker
+            | ControlKind::WheelPicker
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

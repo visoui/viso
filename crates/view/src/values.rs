@@ -35,6 +35,9 @@ use viso_behavior::{Fault, FaultKind, Value};
 use viso_schema::view::route::EventRoute;
 use viso_ui::backdrop::Backdrop;
 use viso_ui::background::FillLayer;
+use viso_ui::calendar::{
+    Date, NO_DATE, NO_TIME, Time, calendar as month_calendar, date_picker, time_picker,
+};
 use viso_ui::code_field::{CodeParts, CodeSpec, Report as CodeReport};
 use viso_ui::color_picker::{
     ColorPickerParts, ColorPickerStyle, DEFAULT_COLOR, PickSink, PickerSpec,
@@ -55,6 +58,7 @@ use viso_ui::tag_field::{TagFieldParts, TagFieldSpec, TagsChange};
 use viso_ui::text_shadow::TextShadow;
 use viso_ui::tooltip::{TooltipParts, TooltipStyle};
 use viso_ui::video_controls::{VideoControls, VideoControlsStyle, VideoLabels};
+use viso_ui::wheel_picker::{WheelParts, wheel_picker};
 use viso_ui::{
     Alignment2D, BoundSize, Camera, CameraFacing, FontWeight, LayoutValue, LengthTerms, Playback,
     VideoSource,
@@ -1763,6 +1767,232 @@ pub(crate) fn tag_field_parts(d: &mut Delivery<'_, '_>) {
     }
 }
 
+/// Which picker of a date or a time a node is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dated {
+    Calendar,
+    DatePicker,
+    TimePicker,
+}
+
+pub(crate) fn calendar_parts(d: &mut Delivery<'_, '_>) {
+    dated(d, Dated::Calendar);
+}
+
+pub(crate) fn date_picker_parts(d: &mut Delivery<'_, '_>) {
+    dated(d, Dated::DatePicker);
+}
+
+pub(crate) fn time_picker_parts(d: &mut Delivery<'_, '_>) {
+    dated(d, Dated::TimePicker);
+}
+
+/// The date a `Date` record holds.
+pub(crate) fn date_of(value: &Value) -> Option<Date> {
+    let [year, month, day] = value.fields()? else {
+        return None;
+    };
+    let int = |v: &Value| v.as_int();
+    Date::new(
+        i32::try_from(int(year)?).ok()?,
+        u32::try_from(int(month)?).ok()?,
+        u32::try_from(int(day)?).ok()?,
+    )
+}
+
+/// The time a `Time` record holds.
+pub(crate) fn time_of(value: &Value) -> Option<Time> {
+    let [hour, minute, second] = value.fields()? else {
+        return None;
+    };
+    let int = |v: &Value| v.as_int().and_then(|n| u32::try_from(n).ok());
+    Time::new(int(hour)?, int(minute)?, int(second)?)
+}
+
+/// A date as a `Date` record.
+fn date_value(date: Date) -> Value {
+    Value::record([
+        Value::Int(i64::from(date.year())),
+        Value::Int(i64::from(date.month())),
+        Value::Int(i64::from(date.day())),
+    ])
+}
+
+/// A time as a `Time` record.
+fn time_value(time: Time) -> Value {
+    Value::record([
+        Value::Int(i64::from(time.hour())),
+        Value::Int(i64::from(time.minute())),
+        Value::Int(i64::from(time.second())),
+    ])
+}
+
+/// A calendar, a date picker or a time picker: its date or time lives in a
+/// cell of its parts, which a new value writes; its other inputs build it
+/// again.
+fn dated(d: &mut Delivery<'_, '_>, kind: Dated) {
+    use viso_ui::Component;
+    let s = d.showing;
+    let [
+        value,
+        min,
+        max,
+        marks,
+        caption,
+        placeholder,
+        precision,
+        step,
+    ] = shown!(
+        s,
+        Value,
+        Min,
+        Max,
+        Marks,
+        Caption,
+        Placeholder,
+        Precision,
+        Step
+    );
+    let stale = [
+        ControlInput::Min,
+        ControlInput::Max,
+        ControlInput::Marks,
+        ControlInput::Caption,
+        ControlInput::Placeholder,
+        ControlInput::Precision,
+        ControlInput::Step,
+    ]
+    .into_iter()
+    .any(|input| s.changed(at(input)));
+    let held = match kind {
+        Dated::TimePicker => {
+            time_of(value).map_or(viso_ui::StateValue::Int(NO_TIME), Time::to_state)
+        }
+        _ => date_of(value).map_or(viso_ui::StateValue::Int(NO_DATE), Date::to_state),
+    };
+    if let Some(Parts::Dated { cell, .. }) = d
+        .parts
+        .as_ref()
+        .filter(|p| !stale && p.live(d.node, d.cx.store))
+    {
+        let cell = *cell;
+        if d.cx.states.get(cell) != Some(held) {
+            d.cx.states.set(cell, held);
+        }
+        return;
+    }
+    unbuild(d.parts, d.node, d.cx);
+    d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+    let (this, node) = (d.host.this.clone(), d.node);
+    let fire = move |ev: &mut viso_ui::EventCx<'_>, value: Value| {
+        let Some(host) = this.upgrade() else { return };
+        let Ok(mut host) = host.try_borrow_mut() else {
+            return;
+        };
+        host.fire(node, EventRoute::Changed, field(value), ev);
+    };
+    let label = caption.as_str().unwrap_or_default().to_owned();
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let cell = build.state(held);
+    match kind {
+        Dated::Calendar | Dated::DatePicker => {
+            let on = move |ev: &mut viso_ui::EventCx<'_>, date: Date| fire(ev, date_value(date));
+            let (min, max) = (date_of(min), date_of(max));
+            if kind == Dated::Calendar {
+                let mut month = month_calendar(label)
+                    .bind(cell)
+                    .week_numbers(truth(marks, false));
+                if let Some(min) = min {
+                    month = month.min(min);
+                }
+                if let Some(max) = max {
+                    month = month.max(max);
+                }
+                month.on_change(on).build(&mut build);
+            } else {
+                let mut picker = date_picker(label)
+                    .bind(cell)
+                    .week_numbers(truth(marks, false));
+                if let Some(text) = placeholder.as_str() {
+                    picker = picker.placeholder(text);
+                }
+                if let Some(min) = min {
+                    picker = picker.min(min);
+                }
+                if let Some(max) = max {
+                    picker = picker.max(max);
+                }
+                picker.on_change(on).build(&mut build);
+            }
+        }
+        Dated::TimePicker => {
+            let mut picker = time_picker(label)
+                .bind(cell)
+                .seconds(truth(precision, false))
+                .minute_step(
+                    step.as_int()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|&n| n > 0)
+                        .unwrap_or(1),
+                );
+            if let Some(min) = time_of(min) {
+                picker = picker.min(min);
+            }
+            if let Some(max) = time_of(max) {
+                picker = picker.max(max);
+            }
+            picker
+                .on_change(move |ev, time| fire(ev, time_value(time)))
+                .build(&mut build);
+        }
+    }
+    if let Some(root) = d.cx.store.arena().children(d.node).last() {
+        *d.parts = Some(Parts::Dated { root, cell });
+    }
+}
+
+pub(crate) fn wheel_picker_parts(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [value, options, caption] = shown!(s, Value, Options, Caption);
+    let stale = [ControlInput::Options, ControlInput::Caption]
+        .into_iter()
+        .any(|input| s.changed(at(input)));
+    let at = value
+        .as_int()
+        .and_then(|i| usize::try_from(i).ok())
+        .unwrap_or(0);
+    if let Some(Parts::Wheel(built)) = d
+        .parts
+        .as_ref()
+        .filter(|p| !stale && p.live(d.node, d.cx.store))
+    {
+        let built = *built;
+        if built.chosen(d.cx) != at {
+            built.choose(d.cx, at);
+        }
+        return;
+    }
+    unbuild(d.parts, d.node, d.cx);
+    d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+    let (this, node) = (d.host.this.clone(), d.node);
+    let mut wheel = wheel_picker(labels(options))
+        .chosen(at)
+        .on_change(move |ev, at| {
+            let Some(host) = this.upgrade() else { return };
+            let Ok(mut host) = host.try_borrow_mut() else {
+                return;
+            };
+            let at = Value::Int(at as i64);
+            host.fire(node, EventRoute::SelectedChanged, field(at), ev);
+        });
+    if let Some(label) = caption.as_str().filter(|l| !l.is_empty()) {
+        wheel = wheel.label(label);
+    }
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let built = wheel.build_parts(&mut build);
+    *d.parts = Some(Parts::Wheel(built));
+}
+
 /// The indices a list of ints holds, ascending, each once.
 fn indices(list: &Value) -> Vec<usize> {
     let mut at: Vec<usize> = match list {
@@ -3022,6 +3252,13 @@ enum Parts {
     Select(SelectParts),
     MultiSelect(MultiSelectParts),
     Tags(TagFieldParts),
+    /// A calendar's, a date picker's or a time picker's root, and the cell
+    /// its date or time lives in.
+    Dated {
+        root: NodeId,
+        cell: viso_ui::StateId,
+    },
+    Wheel(WheelParts),
     Search(SearchParts),
     Code(CodeParts),
     Tip(TooltipParts),
@@ -3046,6 +3283,8 @@ impl Parts {
             Parts::Select(parts) => Some(parts.root()),
             Parts::MultiSelect(parts) => Some(parts.root()),
             Parts::Tags(parts) => Some(parts.root()),
+            Parts::Dated { root, .. } => Some(*root),
+            Parts::Wheel(parts) => Some(parts.root()),
             Parts::Search(parts) => Some(parts.root().id()),
             Parts::Code(parts) => Some(parts.root().id()),
             Parts::Tip(parts) => Some(parts.bubble()),
