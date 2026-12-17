@@ -97,6 +97,7 @@ pub mod scroll_bar;
 pub mod scroll_motion;
 pub mod search_field;
 pub mod segments;
+pub mod select;
 pub mod semantics;
 pub mod shader;
 pub mod shadow;

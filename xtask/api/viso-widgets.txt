@@ -604,13 +604,6 @@ impl SelectHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
 impl SelectHandle :: pub fn open(self, ev: &mut EventCx<'_>)
 impl SelectHandle :: pub fn select(self, ev: &mut EventCx<'_>, index: Option<usize>)
 impl SelectHandle :: pub fn selected(self, cx: &impl Controls) -> Option<usize>
-impl SelectKind :: pub fn native() -> Self
-impl SelectOption :: pub fn enabled(mut self, enabled: bool) -> Self
-impl SelectParts :: pub fn close(&self, ev: &mut EventCx<'_>)
-impl SelectParts :: pub fn is_open(&self) -> bool
-impl SelectParts :: pub fn open(&self, ev: &mut EventCx<'_>)
-impl SelectParts :: pub fn select(&self, ev: &mut EventCx<'_>, index: Option<usize>)
-impl SelectParts :: pub fn selected(&self) -> Option<usize>
 impl Sheet :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SheetHandle
 impl Sheet :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl Sheet :: pub fn detent(mut self, detent: usize) -> Self
@@ -914,9 +907,6 @@ pub enum PropertyValue :: Choice
 pub enum PropertyValue :: Color(Rgba)
 pub enum PropertyValue :: Number
 pub enum PropertyValue :: Text(String)
-pub enum SelectKind
-pub enum SelectKind :: DropDown
-pub enum SelectKind :: PopUp
 pub enum SelectMode
 pub enum SelectMode :: Multi
 pub enum SelectMode :: Single
@@ -1453,23 +1443,6 @@ pub struct SegmentedStyle :: pub size: Sizing
 pub struct SegmentedStyle :: pub thumb: Rgba
 pub struct SegmentedStyle :: pub track: Rgba
 pub struct Select
-pub struct SelectOption
-pub struct SelectStyle
-pub struct SelectStyle :: pub disabled: f32
-pub struct SelectStyle :: pub field: BoxStyle
-pub struct SelectStyle :: pub field_hover: BoxStyle
-pub struct SelectStyle :: pub field_padding: Inset
-pub struct SelectStyle :: pub font_size: f32
-pub struct SelectStyle :: pub highlight: BoxStyle
-pub struct SelectStyle :: pub ink: Rgba
-pub struct SelectStyle :: pub item_padding: Inset
-pub struct SelectStyle :: pub kind: SelectKind
-pub struct SelectStyle :: pub max_height: f32
-pub struct SelectStyle :: pub min_width: f32
-pub struct SelectStyle :: pub padding: Inset
-pub struct SelectStyle :: pub panel: BoxStyle
-pub struct SelectStyle :: pub quiet: Rgba
-pub struct SelectStyle :: pub shadow: Option<Shadow>
 pub struct Sheet
 pub struct SheetStyle
 pub struct SheetStyle :: pub background: BoxStyle
@@ -1733,5 +1706,6 @@ pub use viso_ui::color_picker::
 pub use viso_ui::combo_box::ComboBoxStyle
 pub use viso_ui::menu::
 pub use viso_ui::search_field::SearchFieldStyle
+pub use viso_ui::select::
 pub use viso_ui::tooltip::
 pub use wheel_picker::

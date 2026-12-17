@@ -1235,6 +1235,16 @@ impl SearchParts :: pub fn suggestions(&self) -> Vec<String>
 impl SearchParts :: pub fn text(&self) -> String
 impl Segments :: pub fn new(thumb: Rgba, divider: Rgba, selected: Option<u32>) -> Self
 impl Segments :: pub fn shown(&self) -> f32
+impl SelectKind :: pub fn native() -> Self
+impl SelectOption :: pub fn enabled(mut self, enabled: bool) -> Self
+impl SelectOption :: pub fn new(label: impl Into<String>) -> SelectOption
+impl SelectParts :: pub fn build( cx: &mut BuildCx<'_>, spec: &SelectSpec, cell: Option<StateId>, on_change: Option<Change>, ) -> SelectParts
+impl SelectParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl SelectParts :: pub fn is_open(&self) -> bool
+impl SelectParts :: pub fn open(&self, ev: &mut EventCx<'_>)
+impl SelectParts :: pub fn root(&self) -> NodeId
+impl SelectParts :: pub fn select(&self, w: &mut dyn PartWrites, index: Option<usize>)
+impl SelectParts :: pub fn selected(&self) -> Option<usize>
 impl SemanticProjector :: pub fn adopt(&mut self, states: &StateStore, store: &mut crate::NodeStore) -> u32
 impl SemanticProjector :: pub fn alloc( &mut self, node: NodeId, project: impl FnMut(&mut ComputeCx<'_>) -> SemanticState + 'static, ) -> ProjectId
 impl SemanticProjector :: pub fn free(&mut self, id: ProjectId) -> bool
@@ -2288,6 +2298,9 @@ pub enum ScrollRequest
 pub enum ScrollRequest :: By(Vec2)
 pub enum ScrollRequest :: Reveal
 pub enum ScrollRequest :: To(Vec2)
+pub enum SelectKind
+pub enum SelectKind :: DropDown
+pub enum SelectKind :: PopUp
 pub enum SelectionEnd
 pub enum SelectionEnd :: End
 pub enum SelectionEnd :: Start
@@ -2650,6 +2663,7 @@ pub mod scroll_bar
 pub mod scroll_motion
 pub mod search_field
 pub mod segments
+pub mod select
 pub mod semantics
 pub mod shader
 pub mod shadow
@@ -3556,6 +3570,33 @@ pub struct Segments
 pub struct Segments :: pub divider: Rgba
 pub struct Segments :: pub selected: Option<u32>
 pub struct Segments :: pub thumb: Rgba
+pub struct SelectOption
+pub struct SelectOption :: pub enabled: bool
+pub struct SelectOption :: pub label: String
+pub struct SelectParts(Rc<SelectState>)
+pub struct SelectSpec
+pub struct SelectSpec :: pub label: Option<String>
+pub struct SelectSpec :: pub options: Vec<SelectOption>
+pub struct SelectSpec :: pub placeholder: Option<String>
+pub struct SelectSpec :: pub selected: Option<usize>
+pub struct SelectSpec :: pub size: Sizing
+pub struct SelectSpec :: pub style: SelectStyle
+pub struct SelectStyle
+pub struct SelectStyle :: pub disabled: f32
+pub struct SelectStyle :: pub field: BoxStyle
+pub struct SelectStyle :: pub field_hover: BoxStyle
+pub struct SelectStyle :: pub field_padding: Inset
+pub struct SelectStyle :: pub font_size: f32
+pub struct SelectStyle :: pub highlight: BoxStyle
+pub struct SelectStyle :: pub ink: Rgba
+pub struct SelectStyle :: pub item_padding: Inset
+pub struct SelectStyle :: pub kind: SelectKind
+pub struct SelectStyle :: pub max_height: f32
+pub struct SelectStyle :: pub min_width: f32
+pub struct SelectStyle :: pub padding: Inset
+pub struct SelectStyle :: pub panel: BoxStyle
+pub struct SelectStyle :: pub quiet: Rgba
+pub struct SelectStyle :: pub shadow: Option<Shadow>
 pub struct SemanticProjector
 pub struct Semantics
 pub struct Semantics :: pub heading_level: Option<u8>
@@ -4003,6 +4044,7 @@ pub trait StateWriter: crate::StateRead :: fn set(&mut self, id: StateId, value:
 pub type AcrossWatch = Box<dyn FnMut(&mut StructureCx<'_>, AcrossView, &[(usize, NodeId)])>
 pub type AnimationEndHandler = Box<dyn FnOnce(&AnimationEnd, &mut crate::state::StateStore)>
 pub type Answer = Option<usize>
+pub type Change = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, usize)>>
 pub type Cleanup = Box<dyn FnOnce()>
 pub type Close = Rc<RefCell<dyn FnMut(&mut EventCx<'_>)>>
 pub type Commit = Box<dyn FnMut(&mut EventCx<'_>, &str)>

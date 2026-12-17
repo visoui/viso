@@ -67,8 +67,8 @@ where
         .map(|option| {
             let option: SelectOption = option.into();
             ComboOption {
-                label: option.label().to_owned(),
-                enabled: option.is_enabled(),
+                label: option.label,
+                enabled: option.enabled,
             }
         })
         .collect();
