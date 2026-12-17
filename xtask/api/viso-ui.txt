@@ -402,6 +402,13 @@ impl Mnemonic :: pub fn spans(&self) -> Vec<TextSpan>
 impl MotionScale :: pub fn duration(&self, token: MotionToken) -> Duration
 impl MotionScale :: pub fn easing(&self, token: EasingToken) -> Easing
 impl MotionToken :: pub const fn timing(self, easing: EasingToken) -> crate::animation::Timing
+impl MultiSelectParts :: pub fn build( cx: &mut BuildCx<'_>, spec: &MultiSelectSpec, on_change: Option<ChosenChange>, ) -> MultiSelectParts
+impl MultiSelectParts :: pub fn choose(&self, w: &mut dyn PartWrites, indices: &[usize])
+impl MultiSelectParts :: pub fn chosen(&self) -> Vec<usize>
+impl MultiSelectParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl MultiSelectParts :: pub fn is_open(&self) -> bool
+impl MultiSelectParts :: pub fn open(&self, ev: &mut EventCx<'_>)
+impl MultiSelectParts :: pub fn root(&self) -> NodeId
 impl NodeArena :: pub const SLOT_BYTES: usize = size_of::<u32>() + size_of::<NodeLinks>()
 impl NodeArena :: pub fn alloc(&mut self) -> NodeId
 impl NodeArena :: pub fn alloc_at(&mut self, index: u32) -> NodeId
@@ -2570,6 +2577,7 @@ pub fn splice_items( lists: &mut VirtualLists, viewport: NodeId, at: usize, remo
 pub fn stepper_input(ev: &mut EventCx<'_>, node: NodeId) -> Option<StepInput>
 pub fn submit(job: impl FnOnce() + Send + 'static)
 pub fn submit_in(lane: Lane, job: impl FnOnce() + Send + 'static)
+pub fn summary(names: &[String], chosen: &[bool], after: usize) -> Option<String>
 pub fn take_allocations(out: &mut Vec<(StateId, StateKey)>)
 pub fn take_asked(out: &mut Vec<Request>)
 pub fn take_sites(out: &mut Vec<(StateId, &'static Location<'static>)>)
@@ -2635,6 +2643,7 @@ pub mod long_press
 pub mod menu
 pub mod meter
 pub mod mnemonic
+pub mod multi_select
 pub mod native
 pub mod navigation
 pub mod node
@@ -3284,6 +3293,15 @@ pub struct MotionScale :: pub standard: Easing
 pub struct MountedView<N>
 pub struct MountedView<N> :: pub nodes: N
 pub struct MountedView<N> :: pub root: Handle
+pub struct MultiSelectParts(Rc<SelectState>)
+pub struct MultiSelectSpec
+pub struct MultiSelectSpec :: pub chosen: Vec<usize>
+pub struct MultiSelectSpec :: pub label: Option<String>
+pub struct MultiSelectSpec :: pub options: Vec<SelectOption>
+pub struct MultiSelectSpec :: pub placeholder: Option<String>
+pub struct MultiSelectSpec :: pub size: Sizing
+pub struct MultiSelectSpec :: pub style: SelectStyle
+pub struct MultiSelectSpec :: pub summary_after: usize
 pub struct NativePlace
 pub struct NativePlace :: pub clip: Rect
 pub struct NativePlace :: pub frame: Rect
@@ -4045,6 +4063,7 @@ pub type AcrossWatch = Box<dyn FnMut(&mut StructureCx<'_>, AcrossView, &[(usize,
 pub type AnimationEndHandler = Box<dyn FnOnce(&AnimationEnd, &mut crate::state::StateStore)>
 pub type Answer = Option<usize>
 pub type Change = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, usize)>>
+pub type ChosenChange = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, &[usize])>>
 pub type Cleanup = Box<dyn FnOnce()>
 pub type Close = Rc<RefCell<dyn FnMut(&mut EventCx<'_>)>>
 pub type Commit = Box<dyn FnMut(&mut EventCx<'_>, &str)>

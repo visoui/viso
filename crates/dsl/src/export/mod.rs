@@ -607,6 +607,17 @@ dialog.vx-layer:not([open]), .vx-layer[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) { .vx-code.vx-shake .vx-code-cells { animation: none; } }
 select.vx-select { display: block; box-sizing: border-box; min-width: 120px; margin: 0; padding: 5px 8px; font: inherit; color: inherit; border: 1px solid #c4c7cf; border-radius: 6px; background-color: var(--colors-background, #fff); }
 select.vx-select:focus-visible { outline: 2px solid #417ed9; outline-offset: 1px; }
+.vx-multi-field { display: flex; align-items: center; gap: 6px; box-sizing: border-box; min-width: 120px; width: 100%; margin: 0; padding: 5px 8px 5px 10px; font: inherit; color: inherit; text-align: start; border: 1px solid var(--colors-outline, #c4c7cf); border-radius: 6px; background: var(--colors-background, #fff); cursor: default; }
+.vx-multi-field:hover, .vx-multi-field[aria-expanded=\"true\"] { background: var(--colors-surface, #f4f5f7); }
+.vx-multi-field:focus-visible { outline: 2px solid #417ed9; outline-offset: 1px; }
+.vx-multi-caption { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vx-multi-none { color: var(--colors-muted, #777); }
+.vx-multi-chevron { flex: none; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-2px) rotate(45deg); opacity: 0.6; }
+.vx-multi-panel { box-sizing: border-box; padding: 5px; max-height: 320px; overflow: auto; background: var(--colors-surface, #fff); color: var(--colors-foreground, inherit); border: 1px solid var(--colors-outline, #c4c7cf); border-radius: var(--radius-medium, 8px); box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); font-size: 14px; }
+.vx-multi-panel:not(:popover-open) { display: none; }
+.vx-multi-option { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 8px; border-radius: 5px; white-space: nowrap; user-select: none; -webkit-user-select: none; }
+.vx-multi-option:hover, .vx-multi-option:has(:focus-visible) { background: color-mix(in srgb, var(--colors-primary, #417ed9) 14%, transparent); }
+.vx-multi-option > input { margin: 0; accent-color: var(--colors-primary, #417ed9); }
 .vx-combo, .vx-search { display: inline-flex; flex-direction: column; min-width: 160px; }
 .vx-search { min-width: 200px; }
 .vx-listed-value { box-sizing: border-box; width: 100%; font: inherit; padding: 6px 10px; border: 1px solid #c4c7cf; border-radius: 6px; background: #fff; color: inherit; }

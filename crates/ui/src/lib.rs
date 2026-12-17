@@ -69,6 +69,7 @@ pub mod long_press;
 pub mod menu;
 pub mod meter;
 pub mod mnemonic;
+pub mod multi_select;
 pub mod native;
 pub mod navigation;
 pub mod node;

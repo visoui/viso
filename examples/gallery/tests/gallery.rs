@@ -522,6 +522,26 @@ fn the_country_select_chooses_from_its_list() {
     );
 }
 
+/// The toppings' multi-select names what starts checked, opens its check
+/// boxes and keeps them open while checking another.
+#[test]
+fn the_toppings_multi_select_checks_several() {
+    let mut script = opened("choices", 1180, 1400);
+    let app = drive(&script);
+    assert!(shows(&app, "Basil, Tomato"), "names what starts checked");
+    assert!(shows(&app, "2 of 7"));
+    let field = center_of(&app, "Toppings");
+    script.extend(click(field));
+    let app = drive(&script);
+    assert!(shows(&app, "Mushroom"), "the list");
+    then_click(&mut script, "Olive");
+    let app = drive(&script);
+    shoot(&app, "multi-select");
+    assert!(shows(&app, "Mushroom"), "kept open");
+    assert!(shows(&app, "Basil, Olive, Tomato"), "named in the field");
+    assert!(shows(&app, "3 of 7"), "read by the page");
+}
+
 /// A rest on a toolbar button shows what it does in a bubble.
 #[test]
 fn a_toolbar_button_says_what_it_does_after_a_rest() {

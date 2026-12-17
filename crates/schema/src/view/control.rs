@@ -231,11 +231,16 @@ pub enum ControlKind {
     /// `placeholder`, and the list it opens to choose another; parts the
     /// framework builds inside it. Reports each choice.
     SelectField = 55,
+    /// `MultiSelect`: a field naming the `chosen` ones of its `options`, or
+    /// its `placeholder`, and the list of check boxes it opens to choose any
+    /// number of them; parts the framework builds inside it. Reports each
+    /// change.
+    MultiSelect = 56,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 56] = [
+    pub const ALL: [ControlKind; 57] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -292,6 +297,7 @@ impl ControlKind {
         ControlKind::Separator,
         ControlKind::MenuBar,
         ControlKind::SelectField,
+        ControlKind::MultiSelect,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -339,6 +345,7 @@ impl ControlKind {
             "Separator" => ControlKind::Separator,
             "MenuBar" => ControlKind::MenuBar,
             "Select" => ControlKind::SelectField,
+            "MultiSelect" => ControlKind::MultiSelect,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -394,6 +401,7 @@ impl ControlKind {
                 | ControlKind::ColorPicker
                 | ControlKind::ComboBox
                 | ControlKind::SelectField
+                | ControlKind::MultiSelect
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -434,6 +442,7 @@ impl ControlKind {
             ControlKind::ColorPicker
                 | ControlKind::ComboBox
                 | ControlKind::SelectField
+                | ControlKind::MultiSelect
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -459,6 +468,7 @@ impl ControlKind {
                     | ControlKind::ColorPicker
                     | ControlKind::ComboBox
                     | ControlKind::SelectField
+                    | ControlKind::MultiSelect
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -496,6 +506,7 @@ impl ControlKind {
                     | ControlKind::ComboBox
                     | ControlKind::SearchField
                     | ControlKind::CodeField
+                    | ControlKind::MultiSelect
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -680,6 +691,7 @@ impl ControlKind {
                 "selected",
             )
             | (ControlKind::Pages, "current")
+            | (ControlKind::MultiSelect, "chosen")
             | (
                 ControlKind::TextInput
                 | ControlKind::Number
@@ -695,10 +707,14 @@ impl ControlKind {
                 ControlKind::TextInput
                 | ControlKind::ComboBox
                 | ControlKind::SearchField
-                | ControlKind::SelectField,
+                | ControlKind::SelectField
+                | ControlKind::MultiSelect,
                 "placeholder",
             ) => ControlInput::Placeholder,
-            (ControlKind::ComboBox | ControlKind::SelectField, "options")
+            (
+                ControlKind::ComboBox | ControlKind::SelectField | ControlKind::MultiSelect,
+                "options",
+            )
             | (ControlKind::SearchField, "suggestions") => ControlInput::Options,
             (ControlKind::ComboBox, "free_text") => ControlInput::FreeText,
             (ControlKind::ComboBox, "empty_text") => ControlInput::EmptyText,
@@ -755,7 +771,9 @@ impl ControlKind {
                 "tint",
             ) => ControlInput::Tint,
             (ControlKind::Badge, "count") | (ControlKind::Avatar, "image") => ControlInput::Value,
-            (ControlKind::Badge, "max") => ControlInput::Max,
+            (ControlKind::Badge, "max") | (ControlKind::MultiSelect, "summary_after") => {
+                ControlInput::Max
+            }
             (ControlKind::Avatar, "name") => ControlInput::Caption,
             (
                 ControlKind::Check
@@ -769,6 +787,7 @@ impl ControlKind {
                 | ControlKind::ColorPicker
                 | ControlKind::ComboBox
                 | ControlKind::SelectField
+                | ControlKind::MultiSelect
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Meter
@@ -911,6 +930,7 @@ impl ControlKind {
             ControlKind::Separator => "Separator",
             ControlKind::MenuBar => "MenuBar",
             ControlKind::SelectField => "SelectField",
+            ControlKind::MultiSelect => "MultiSelect",
         }
     }
 

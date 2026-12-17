@@ -43,6 +43,7 @@ use viso_ui::color_plane::rgba32;
 use viso_ui::combo_box::{ComboOption, ComboParts, ComboSpec, Commit, Pick};
 use viso_ui::content::Content;
 use viso_ui::meter::{Meter, MeterInk, MeterKind};
+use viso_ui::multi_select::{ChosenChange, MultiSelectParts, MultiSelectSpec};
 use viso_ui::plate::{BADGE_FILL, BADGE_INK, avatar_fill, badge_count, initials};
 use viso_ui::resource::{ResourceId, ResourceRevision};
 use viso_ui::search_field::{Report as SearchReport, SearchParts, SearchSpec};
@@ -1637,6 +1638,81 @@ pub(crate) fn select_parts(d: &mut Delivery<'_, '_>) {
     }
 }
 
+pub(crate) fn multi_select_parts(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [value, options, placeholder, caption, after] =
+        shown!(s, Value, Options, Placeholder, Caption, Max);
+    let stale = [
+        ControlInput::Options,
+        ControlInput::Placeholder,
+        ControlInput::Caption,
+        ControlInput::Max,
+    ]
+    .into_iter()
+    .any(|input| s.changed(at(input)));
+    let chosen = indices(value);
+    let built = match d
+        .parts
+        .as_ref()
+        .filter(|p| !stale && p.live(d.node, d.cx.store))
+    {
+        Some(Parts::MultiSelect(built)) => built.clone(),
+        _ => {
+            unbuild(d.parts, d.node, d.cx);
+            d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+            let (this, node) = (d.host.this.clone(), d.node);
+            let change: ChosenChange = Rc::new(RefCell::new(
+                move |ev: &mut viso_ui::EventCx<'_>, chosen: &[usize]| {
+                    let Some(host) = this.upgrade() else { return };
+                    let Ok(mut host) = host.try_borrow_mut() else {
+                        return;
+                    };
+                    let chosen = chosen.iter().map(|&i| Value::Int(i as i64)).collect();
+                    host.fire(
+                        node,
+                        EventRoute::Changed,
+                        field(Value::List(Rc::new(chosen))),
+                        ev,
+                    );
+                },
+            ));
+            let spec = MultiSelectSpec {
+                options: labels(options).into_iter().map(SelectOption::new).collect(),
+                chosen,
+                placeholder: placeholder.as_str().map(str::to_owned),
+                label: caption.as_str().map(str::to_owned),
+                summary_after: after
+                    .as_int()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .unwrap_or(3),
+                size: parts_size(d.cx.store, d.node),
+                ..MultiSelectSpec::default()
+            };
+            let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+            let built = MultiSelectParts::build(&mut build, &spec, Some(change));
+            *d.parts = Some(Parts::MultiSelect(built));
+            return;
+        }
+    };
+    if built.chosen() != chosen {
+        built.choose(d.cx, &chosen);
+    }
+}
+
+/// The indices a list of ints holds, ascending, each once.
+fn indices(list: &Value) -> Vec<usize> {
+    let mut at: Vec<usize> = match list {
+        Value::List(items) => items
+            .iter()
+            .filter_map(|item| item.as_int().and_then(|i| usize::try_from(i).ok()))
+            .collect(),
+        _ => Vec::new(),
+    };
+    at.sort_unstable();
+    at.dedup();
+    at
+}
+
 pub(crate) fn router_parts(d: &mut Delivery<'_, '_>) {
     let [value] = shown!(d.showing, Value);
     show_router(d.parts, d.node, d.cx, d.host, value);
@@ -2880,6 +2956,7 @@ enum Parts {
     Picker(ColorPickerParts),
     Combo(ComboParts),
     Select(SelectParts),
+    MultiSelect(MultiSelectParts),
     Search(SearchParts),
     Code(CodeParts),
     Tip(TooltipParts),
@@ -2902,6 +2979,7 @@ impl Parts {
             Parts::Picker(parts) => Some(parts.column().id()),
             Parts::Combo(parts) => Some(parts.root().id()),
             Parts::Select(parts) => Some(parts.root()),
+            Parts::MultiSelect(parts) => Some(parts.root()),
             Parts::Search(parts) => Some(parts.root().id()),
             Parts::Code(parts) => Some(parts.root().id()),
             Parts::Tip(parts) => Some(parts.bubble()),

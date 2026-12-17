@@ -37,14 +37,15 @@ use std::rc::Rc;
 use crate::ColorToken;
 use crate::glyphs::{GLYPH, check, chevron_down, chevrons_up_down, glyph_slot};
 use crate::menu::TYPE_AHEAD;
+use crate::multi_select::{Many, ManySeed};
 use crate::part_writes::PartWrites;
 use crate::theme::LengthToken;
 use crate::{
-    Align, AnchorAlign, Anchoring, Axis, BoxRules, BoxStyle, BuildCx, DispatchPhase, EventCx,
-    FlexStyle, FontSize, Handle, ImeEvent, Inset, InteractionStyle, Justify, Key, KeyEvent,
-    LeafStyle, Length, NodeId, PointerButtons, PointerPhase, Rgba, Role, ScrollStyle,
-    SemanticState, Semantics, Shadow, Side, Sizing, Span, StateId, StateValue, TextOverflow,
-    TextRequest, TextStyle, Vec2, primary_is_logo,
+    Align, AnchorAlign, Anchoring, Axis, BoxRules, BoxStyle, BuildCx, CheckMark, CheckShape,
+    DispatchPhase, EventCx, FlexStyle, FontSize, Handle, ImeEvent, Inset, InteractionStyle,
+    Justify, Key, KeyEvent, LeafStyle, Length, NodeId, PointerButtons, PointerPhase, Rgba, Role,
+    ScrollStyle, SemanticState, Semantics, Shadow, Side, Sizing, Span, StateId, StateValue,
+    TextOverflow, TextRequest, TextStyle, Vec2, primary_is_logo,
 };
 
 /// How far a release lands from the press that opened the list before it
@@ -241,7 +242,7 @@ fn with(shared: &Shared, f: impl FnOnce(&SelectState)) {
 }
 
 /// The text request of `text` in `ink` at the style's size, on one line.
-fn line(text: &str, ink: Rgba, style: &SelectStyle) -> TextRequest {
+pub(crate) fn line(text: &str, ink: Rgba, style: &SelectStyle) -> TextRequest {
     TextRequest {
         text: text.to_owned(),
         font_size: FontSize::Fixed(style.font_size),
@@ -257,14 +258,16 @@ fn line(text: &str, ink: Rgba, style: &SelectStyle) -> TextRequest {
     }
 }
 
-fn build(
+pub(crate) fn build(
     cx: &mut BuildCx<'_>,
     select: &SelectSpec,
     cell: Option<StateId>,
     on_change: Option<Change>,
+    many: Option<ManySeed>,
 ) -> Rc<SelectState> {
     let style = &select.style;
     let n = select.options.len();
+    let many = many.map(|seed| Many::new(cx, select, seed));
     let (chosen, chosen_cell) = match cell {
         Some(cell) => {
             let held = crate::State::<i32>::from_id(cell).get(cx);
@@ -292,6 +295,10 @@ fn build(
             style.quiet,
             style,
         ),
+    };
+    let first = match &many {
+        Some(many) => many.caption(),
+        None => shown(chosen),
     };
     let mut parts = None;
     let wrapper = cx.flex(
@@ -338,7 +345,7 @@ fn build(
                                 size: FIT,
                                 style: BoxStyle::NONE,
                             });
-                            let request = shown(chosen);
+                            let request = first.clone();
                             cx.semantics(
                                 leaf,
                                 Semantics::role(Role::Label).with_label(request.text.clone()),
@@ -372,7 +379,15 @@ fn build(
                 },
             );
             cx.unhit_below(field);
-            let (panel, scroller, rows) = panel(cx, select, field, chosen, chosen_cell, &shared);
+            let (panel, scroller, rows) = panel(
+                cx,
+                select,
+                field,
+                chosen,
+                chosen_cell,
+                many.as_ref(),
+                &shared,
+            );
             parts = Some((field, text.expect("built"), panel, scroller, rows));
         },
     );
@@ -380,6 +395,9 @@ fn build(
     cx.focusable(field, true);
     let mut semantics = Semantics::role(Role::ComboBox);
     semantics.label = select.label.clone();
+    if many.is_some() {
+        semantics.value = Some(first.text.clone());
+    }
     cx.semantics(field, semantics);
     cx.bind_semantic_state(field, move |cx| SemanticState {
         expanded: Some(matches!(cx.get(open_cell), Some(StateValue::Bool(true)))),
@@ -421,8 +439,10 @@ fn build(
         pressed: Cell::new(None),
         typed: RefCell::new(String::new()),
         typed_tick: Cell::new(0),
-        over: style.kind == SelectKind::PopUp,
+        over: many.is_none() && style.kind == SelectKind::PopUp,
         on_change,
+        label: select.label.clone(),
+        many,
     });
     let _ = shared.set(Rc::clone(&state));
     if cell.is_some() {
@@ -449,6 +469,7 @@ fn panel(
     field: Handle,
     chosen: Option<usize>,
     chosen_cell: StateId,
+    many: Option<&Many>,
     shared: &Shared,
 ) -> (Handle, NodeId, Vec<Opt>) {
     let style = &select.style;
@@ -482,19 +503,32 @@ fn panel(
                         },
                         |cx| {
                             for (i, option) in select.options.iter().enumerate() {
-                                let (opt, node) = row(cx, option, style, chosen == Some(i));
+                                let boxed = many.map(|m| m.on[i]);
+                                let (opt, node) = row(cx, option, style, chosen == Some(i), boxed);
                                 let s = Rc::clone(shared);
                                 cx.on_pointer(node, move |ev| {
                                     with(&s, |state| state.row_pointer(ev, i))
                                 });
-                                cx.bind_semantic_state(node, move |cx| SemanticState {
-                                    selected: Some(matches!(
-                                        cx.get(chosen_cell),
-                                        Some(StateValue::Int(c)) if c == i as i32
-                                    )),
-                                    position: Some((i as u32 + 1, n as u32)),
-                                    ..SemanticState::default()
-                                });
+                                let position = Some((i as u32 + 1, n as u32));
+                                match boxed {
+                                    Some(on) => {
+                                        cx.bind_semantic_state(node, move |cx| SemanticState {
+                                            position,
+                                            ..SemanticState::checked(matches!(
+                                                cx.get(on),
+                                                Some(StateValue::Bool(true))
+                                            ))
+                                        })
+                                    }
+                                    None => cx.bind_semantic_state(node, move |cx| SemanticState {
+                                        selected: Some(matches!(
+                                            cx.get(chosen_cell),
+                                            Some(StateValue::Int(c)) if c == i as i32
+                                        )),
+                                        position,
+                                        ..SemanticState::default()
+                                    }),
+                                };
                                 options.push(opt);
                             }
                         },
@@ -541,7 +575,14 @@ fn panel(
     });
     cx.set_hidden(panel, true);
     cx.focusable(panel, true);
-    cx.semantics(panel, Semantics::role(Role::ListBox));
+    let role = if many.is_some() {
+        Role::Group
+    } else {
+        Role::ListBox
+    };
+    let mut semantics = Semantics::role(role);
+    semantics.label = select.label.clone();
+    cx.semantics(panel, semantics);
     (panel, scroller.expect("built"), options)
 }
 
@@ -557,11 +598,14 @@ struct Opt {
     key: String,
 }
 
+/// One option's row: a check glyph before its label over the field, a check
+/// box drawing `boxed`'s state in a multi-select.
 fn row(
     cx: &mut BuildCx<'_>,
     option: &SelectOption,
     style: &SelectStyle,
     chosen: bool,
+    boxed: Option<StateId>,
 ) -> (Opt, Handle) {
     let lit = cx.state(StateValue::Bool(false));
     let mut mark = None;
@@ -591,6 +635,20 @@ fn row(
                 style: BoxStyle::NONE,
             });
             cx.text_request(text, line(&option.label, style.ink, style));
+            if let Some(on) = boxed {
+                let checked = crate::State::<bool>::from_id(on).get(cx).unwrap_or(false);
+                cx.check_mark(
+                    text,
+                    CheckMark {
+                        shape: CheckShape::Box,
+                        checked,
+                    },
+                );
+                // The box follows the cell through the label's state.
+                cx.bind_semantic_state(text, move |cx| {
+                    SemanticState::checked(matches!(cx.get(on), Some(StateValue::Bool(true))))
+                });
+            }
         },
     );
     cx.unhit_below(node);
@@ -612,10 +670,12 @@ fn row(
             hover_cell: Some(lit),
         },
     );
-    cx.semantics(
-        node,
-        Semantics::role(Role::ListOption).with_label(option.label.clone()),
-    );
+    let role = if boxed.is_some() {
+        Role::CheckBox
+    } else {
+        Role::ListOption
+    };
+    cx.semantics(node, Semantics::role(role).with_label(option.label.clone()));
     let opt = Opt {
         node: node.id(),
         lit,
@@ -635,8 +695,8 @@ enum Step {
 }
 
 /// A select, shared by its handlers.
-struct SelectState {
-    wrapper: NodeId,
+pub(crate) struct SelectState {
+    pub(crate) wrapper: NodeId,
     field: NodeId,
     panel: NodeId,
     scroller: NodeId,
@@ -649,7 +709,7 @@ struct SelectState {
     open_cell: StateId,
     chosen: Cell<Option<usize>>,
     lit: Cell<Option<usize>>,
-    open: Cell<bool>,
+    pub(crate) open: Cell<bool>,
     /// Where the press that opened the list landed, until it lifts.
     sweep: Cell<Option<Vec2>>,
     /// The option a press landed on.
@@ -659,10 +719,14 @@ struct SelectState {
     /// Whether it is a [`SelectKind::PopUp`].
     over: bool,
     on_change: Option<Change>,
+    /// The field's name.
+    label: Option<String>,
+    /// What a multi-select chooses.
+    pub(crate) many: Option<Many>,
 }
 
 impl SelectState {
-    fn open(&self, ev: &mut EventCx<'_>, sweep: Option<Vec2>) {
+    pub(crate) fn open(&self, ev: &mut EventCx<'_>, sweep: Option<Vec2>) {
         if self.open.replace(true) {
             return;
         }
@@ -676,15 +740,17 @@ impl SelectState {
         ev.anchor_over(self.panel, over);
         ev.request_focus(self.panel);
         self.sweep.set(sweep);
-        let start = self
-            .chosen
-            .get()
+        let chosen = match &self.many {
+            Some(many) => many.first(),
+            None => self.chosen.get(),
+        };
+        let start = chosen
             .filter(|&i| self.options[i].enabled)
             .or_else(|| self.end(Step::First));
         self.light(ev, start);
     }
 
-    fn close(&self, ev: &mut EventCx<'_>) {
+    pub(crate) fn close(&self, ev: &mut EventCx<'_>) {
         if !self.open.replace(false) {
             return;
         }
@@ -749,9 +815,31 @@ impl SelectState {
         true
     }
 
-    /// Choose option `row` and close the list.
+    /// Show a multi-select's choice: the field's caption and its value.
+    pub(crate) fn show_many(&self, w: &mut dyn PartWrites) {
+        let Some(many) = &self.many else { return };
+        let caption = many.caption();
+        let mut semantics = Semantics::role(Role::ComboBox);
+        semantics.label = self.label.clone();
+        semantics.value = Some(caption.text.clone());
+        w.set_semantics(self.field, semantics);
+        w.set_semantics(
+            self.text,
+            Semantics::role(Role::Label).with_label(caption.text.clone()),
+        );
+        w.set_text(self.text, caption);
+    }
+
+    /// Choose option `row` and close the list; in a multi-select, flip it
+    /// and keep the list open.
     fn pick(&self, ev: &mut EventCx<'_>, row: usize) {
         if !self.options[row].enabled {
+            return;
+        }
+        if let Some(many) = &self.many {
+            many.flip(ev, row);
+            self.show_many(ev);
+            many.tell(ev);
             return;
         }
         self.close(ev);
@@ -934,6 +1022,9 @@ impl SelectState {
         match k.key {
             // Mid-word, a space is typed.
             Key::Space if !self.typed.borrow().is_empty() => {}
+            // A multi-select flips with Enter and Space, and closes with the
+            // others.
+            Key::Up | Key::Down | Key::F4 if self.many.is_some() => self.close(ev),
             Key::Enter | Key::Space | Key::Up | Key::Down | Key::F4 if !k.repeat => {
                 match self.lit.get() {
                     Some(row) => self.pick(ev, row),
@@ -950,7 +1041,7 @@ impl SelectState {
         let alt = k.modifiers.alt;
         let opens = match k.key {
             Key::Space => self.typed.borrow().is_empty(),
-            Key::Up | Key::Down => alt || self.over,
+            Key::Up | Key::Down => alt || self.over || self.many.is_some(),
             Key::F4 => !self.over,
             _ => false,
         };
@@ -960,7 +1051,7 @@ impl SelectState {
             }
             return true;
         }
-        if self.over {
+        if self.over || self.many.is_some() {
             return k.key == Key::Space;
         }
         let step = match k.key {
@@ -984,6 +1075,10 @@ impl SelectState {
     /// last second: highlight it in the open list, choose it in the closed
     /// one. Whether the text was taken.
     fn type_ahead(&self, ev: &mut EventCx<'_>, text: &str) -> bool {
+        // A closed multi-select chooses nothing by typing.
+        if self.many.is_some() && !self.open.get() {
+            return false;
+        }
         let typed = {
             let mut typed = self.typed.borrow_mut();
             // A space starts nothing.
@@ -1048,7 +1143,7 @@ impl SelectParts {
         cell: Option<StateId>,
         on_change: Option<Change>,
     ) -> SelectParts {
-        SelectParts(build(cx, spec, cell, on_change))
+        SelectParts(build(cx, spec, cell, on_change, None))
     }
 
     /// The node holding the field and its list.

@@ -296,6 +296,17 @@ const SELECT: &[WidgetProperty] = &[
     prop("label", "String").localizable(),
 ];
 
+/// A `MultiSelect`'s `chosen` options — their indices among `options`,
+/// ascending — what it shows while none is, the `label` that names it, and
+/// how many it names before it counts them (`summary_after`).
+const MULTI_SELECT: &[WidgetProperty] = &[
+    two_way("chosen", "List<U32>"),
+    prop("options", "List<String>"),
+    prop("placeholder", "String").localizable(),
+    prop("label", "String").localizable(),
+    prop("summary_after", "U32"),
+];
+
 /// A `SearchField`'s `value` — its query — the `suggestions` it shows, how
 /// long the typing rests before the query is reported (`debounce`), what it
 /// shows while empty, and the `label` that names it.
@@ -646,6 +657,7 @@ const TEXT_INPUT_EVENTS: &[WidgetEvent] = &[
 ];
 const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "SelectionChanged")];
 const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
+const CHOSEN_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChosenChanged")];
 const CURRENT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("current_changed", "SelectionChanged")];
 const SHEET_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ToggleChanged"),
@@ -914,6 +926,13 @@ pub const STANDARD: &[NativeWidget] = &[
     layout("Select", COLUMN, &[SELECT, LAYOUT, TRANSFORM, FOCUS])
         .events(&[CHOICE_EVENTS, STANDARD_EVENTS])
         .interactive(),
+    layout(
+        "MultiSelect",
+        COLUMN,
+        &[MULTI_SELECT, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[CHOSEN_EVENTS, STANDARD_EVENTS])
+    .interactive(),
     layout(
         "SearchField",
         COLUMN,

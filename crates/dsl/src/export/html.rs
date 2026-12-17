@@ -97,6 +97,9 @@ pub(super) enum Wire {
     /// Makes the element a popup: its children after the first are
     /// popovers placed against the first while open.
     Popup,
+    /// Makes the element a multi-select: its field opens its panel of check
+    /// boxes and names what they check.
+    MultiSelect,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -190,6 +193,11 @@ pub(super) enum Prop {
     /// `<select>`'s chosen option, the options after its placeholder's, the
     /// placeholder's text and its name.
     Choice(&'static str),
+    /// A multi-select's `chosen`, `options`, `placeholder`, `label` or
+    /// `summary_after`: its check boxes' marks, the options they stand for,
+    /// what its field shows while none is checked, its name, and how many
+    /// it names before it counts them.
+    Chosen(&'static str),
     /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
@@ -2100,6 +2108,127 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a multi-select as a button naming what is chosen and a manual
+    /// popover of check boxes, one an option; what the field shows while none
+    /// is, and how many it names, in `data-placeholder` and `data-after`.
+    fn multi_select(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-multi".to_owned());
+        wires.push(Wire::MultiSelect);
+        let options = match self.bind(
+            wires,
+            control.options,
+            Prop::Chosen("options"),
+            "the options",
+            at,
+        ) {
+            Some(Fixed::Value(Value::List(items))) => items.iter().map(text_of).collect(),
+            _ => Vec::new(),
+        };
+        let placeholder = self
+            .bind(
+                wires,
+                control.placeholder,
+                Prop::Chosen("placeholder"),
+                "the placeholder",
+                at,
+            )
+            .map(|f| f.text())
+            .unwrap_or_default();
+        let after = self
+            .bind(
+                wires,
+                control.max,
+                Prop::Chosen("summary_after"),
+                "how many it names",
+                at,
+            )
+            .and_then(|f| f.int())
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(3);
+        let chosen: Vec<bool> = match self.bind(
+            wires,
+            control.value,
+            Prop::Chosen("chosen"),
+            "the chosen options",
+            at,
+        ) {
+            Some(Fixed::Value(Value::List(items))) => {
+                let picked: Vec<i64> = items.iter().filter_map(Value::as_int).collect();
+                (0..options.len())
+                    .map(|i| picked.contains(&(i as i64)))
+                    .collect()
+            }
+            _ => vec![false; options.len()],
+        };
+        let label = match control.semantics.label {
+            Some(_) => None,
+            None => self
+                .bind(
+                    wires,
+                    control.caption,
+                    Prop::Chosen("label"),
+                    "the label",
+                    at,
+                )
+                .map(|f| f.text())
+                .filter(|l| !l.is_empty()),
+        };
+        el.attr("data-placeholder", &placeholder);
+        el.attr("data-after", &after.to_string());
+        let names: Vec<&str> = options
+            .iter()
+            .zip(&chosen)
+            .filter(|(_, c)| **c)
+            .map(|(o, _)| o.as_str())
+            .collect();
+        let caption = match names.len() {
+            0 => placeholder.clone(),
+            n if n > after => format!("{n} chosen"),
+            _ => names.join(", "),
+        };
+        let mut markup = String::from(
+            "<button type=\"button\" class=\"vx-multi-field\" aria-haspopup=\"true\" aria-expanded=\"false\"",
+        );
+        if let Some(label) = &label {
+            markup.push_str(" aria-label=\"");
+            escape_attr(label, &mut markup);
+            markup.push('"');
+        }
+        markup.push_str("><span class=\"vx-multi-caption");
+        if names.is_empty() {
+            markup.push_str(" vx-multi-none");
+        }
+        markup.push_str("\">");
+        escape_text(&caption, &mut markup);
+        markup.push_str(
+            "</span><span class=\"vx-multi-chevron\" aria-hidden=\"true\"></span></button>\
+             <div class=\"vx-multi-panel vx-popover\" popover=\"manual\" role=\"group\" tabindex=\"-1\"",
+        );
+        if let Some(label) = &label {
+            markup.push_str(" aria-label=\"");
+            escape_attr(label, &mut markup);
+            markup.push('"');
+        }
+        markup.push('>');
+        for (option, on) in options.iter().zip(&chosen) {
+            markup.push_str("<label class=\"vx-multi-option\"><input type=\"checkbox\"");
+            if *on {
+                markup.push_str(" checked");
+            }
+            markup.push_str("><span>");
+            escape_text(option, &mut markup);
+            markup.push_str("</span></label>");
+        }
+        markup.push_str("</div>");
+        el.markup = Some(markup);
+    }
+
     /// Writes a menu, a context menu or a menu bar as its kind in
     /// `data-menu`, a menu's placement in `data-placement`, for the script
     /// that opens its panels.
@@ -3122,6 +3251,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             }
             ControlKind::Separator => el.classes.push("vx-menu-rule".to_owned()),
             ControlKind::SelectField => self.select_field(control, el, wires, at),
+            ControlKind::MultiSelect => self.multi_select(control, el, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [

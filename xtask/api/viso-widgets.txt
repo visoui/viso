@@ -437,8 +437,9 @@ impl ModalHandle :: pub fn close(self, ev: &mut EventCx<'_>)
 impl ModalHandle :: pub fn open(self, ev: &mut EventCx<'_>)
 impl ModalHandle :: pub fn toggle(self, ev: &mut EventCx<'_>)
 impl MultiSelect :: pub fn chosen(mut self, indices: impl IntoIterator<Item = usize>) -> Self
-impl MultiSelect :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, &[usize]) + 'static) -> Self
+impl MultiSelect :: pub fn on_change(mut self, handler: impl FnMut(&mut EventCx<'_>, &[usize]) + 'static) -> Self
 impl MultiSelect :: pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self
+impl MultiSelect :: pub fn size(mut self, size: Sizing) -> Self
 impl MultiSelect :: pub fn summary_after(mut self, after: usize) -> Self
 impl NavHandle :: pub fn pop(self, ev: &mut EventCx<'_>)
 impl NavHandle :: pub fn push(self, ev: &mut EventCx<'_>)

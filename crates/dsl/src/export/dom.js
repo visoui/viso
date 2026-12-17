@@ -651,6 +651,87 @@ const popping = (el) => {
   addEventListener("scroll", () => el.$place(), true);
   el.$show(el.dataset.open === "true");
 };
+// A multi-select: its field names the checked options, counts them past
+// `data-after`, or shows `data-placeholder` while none is; a press on it,
+// or Up or Down, opens its panel of check boxes below it, as wide as it at
+// least. The panel stays open while checking: Up, Down, Home and End move
+// among the boxes, Space and Enter flip one, and Escape, Tab or a press
+// outside close it. Each flip is a `viso-chosen` with the checked indices.
+const picking = (el) => {
+  if (el.$picking) return;
+  el.$picking = true;
+  const field = el.querySelector(":scope > .vx-multi-field");
+  const panel = el.querySelector(":scope > .vx-multi-panel");
+  if (!field || !panel) return;
+  const boxes = () => [...panel.querySelectorAll("input")];
+  const open = () => panel.matches(":popover-open");
+  let width = innerWidth;
+  el.$show = () => {
+    const names = boxes().filter((b) => b.checked).map((b) => b.nextElementSibling?.textContent ?? "");
+    const after = Number(el.dataset.after ?? 3);
+    const span = field.querySelector(".vx-multi-caption");
+    span.textContent = !names.length ? el.dataset.placeholder ?? "" : names.length > after ? names.length + " chosen" : names.join(", ");
+    span.classList.toggle("vx-multi-none", !names.length);
+  };
+  const place = () => {
+    if (!open()) return;
+    const a = field.getBoundingClientRect();
+    panel.style.minWidth = a.width + "px";
+    const rtl = getComputedStyle(el).direction === "rtl";
+    const { x, y } = against(a, panel.getBoundingClientRect(), 1, 4, rtl);
+    panel.style.left = x + "px";
+    panel.style.top = y + "px";
+  };
+  const show = (on, focus) => {
+    if (on === open()) return;
+    if (on) {
+      panel.showPopover();
+      width = innerWidth;
+      place();
+      const all = boxes().filter((b) => !b.disabled);
+      (all.find((b) => b.checked) ?? all[0])?.focus();
+    } else {
+      panel.hidePopover();
+      if (focus) field.focus();
+    }
+    field.setAttribute("aria-expanded", on ? "true" : "false");
+  };
+  field.addEventListener("click", () => show(!open(), true));
+  field.addEventListener("keydown", (e) => {
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !open()) {
+      e.preventDefault();
+      show(true);
+    }
+  });
+  panel.addEventListener("keydown", (e) => {
+    const all = boxes().filter((b) => !b.disabled);
+    const at = all.indexOf(document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      show(false, true);
+    } else if (to !== undefined) {
+      e.preventDefault();
+      all[Math.min(Math.max(to, 0), all.length - 1)]?.focus();
+    } else if (e.key === "Enter" && at >= 0) {
+      e.preventDefault();
+      all[at].click();
+    }
+  });
+  panel.addEventListener("change", () => {
+    const chosen = boxes().flatMap((b, i) => (b.checked ? [i] : []));
+    el.$chosen = new Set(chosen);
+    el.$show();
+    el.dispatchEvent(new CustomEvent("viso-chosen", { detail: chosen.map(BigInt) }));
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (open() && !el.contains(e.target)) show(false);
+  }, true);
+  addEventListener("resize", () => { if (innerWidth !== width) show(false); else place(); });
+  addEventListener("scroll", place, true);
+  el.$show();
+};
 // The text a shortcut's chord, as `data-chord` holds it, shows: Apple's
 // modifier signs and key signs there, else the modifiers' names each
 // followed by `+`.
@@ -1223,6 +1304,38 @@ const P = {
     } else el.$chosen = v === null ? -1 : Number(v);
     const at = el.$chosen ?? el.selectedIndex - 1;
     el.selectedIndex = at >= 0 && at < el.options.length - 1 ? at + 1 : 0;
+  },
+  // A multi-select's checked options, its options, its placeholder, its
+  // name or how many it names; its field then names what is checked.
+  chosen(el, v, name) {
+    picking(el);
+    const field = el.querySelector(":scope > .vx-multi-field");
+    const panel = el.querySelector(":scope > .vx-multi-panel");
+    if (!field || !panel) return;
+    if (name === "label") {
+      const label = v === null || v === "" ? null : String(v);
+      attr(field, "aria-label", label);
+      attr(panel, "aria-label", label);
+      return;
+    }
+    if (name === "placeholder") attr(el, "data-placeholder", v === null ? "" : String(v));
+    else if (name === "summary_after") attr(el, "data-after", v === null ? null : String(v));
+    else if (name === "options") {
+      const held = [...panel.querySelectorAll("input")].map((b) => b.checked);
+      panel.replaceChildren(...(Array.isArray(v) ? v : []).map((label, i) => {
+        const row = document.createElement("label");
+        row.className = "vx-multi-option";
+        const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: el.$chosen ? el.$chosen.has(i) : !!held[i] });
+        const text = document.createElement("span");
+        text.textContent = String(label);
+        row.append(box, text);
+        return row;
+      }));
+    } else {
+      el.$chosen = new Set((Array.isArray(v) ? v : []).map(Number));
+      panel.querySelectorAll("input").forEach((b, i) => { b.checked = el.$chosen.has(i); });
+    }
+    el.$show();
   },
   // A menu's placement, or a menu item's or title's label or mark.
   menu(el, v, name) {
@@ -2640,6 +2753,10 @@ const listen = (el, route, capture, control, fire) => {
       if (control === CONTROL.Sheet) el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
     }
     else if (control === CONTROL.MenuItem) el.addEventListener("viso-checked", (e) => fire(rec([bool(e.detail)])), capture);
+    else if (control === CONTROL.MultiSelect) {
+      picking(el);
+      el.addEventListener("viso-chosen", (e) => fire(rec([e.detail])), capture);
+    }
     else if (control === CONTROL.Popup) {
       popping(el);
       el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
@@ -2893,6 +3010,9 @@ const sync = (el, control, value) => {
   else if (control === CONTROL.Number) P.number(el, v);
   else if (control === CONTROL.Select || control === CONTROL.Segmented) select(el, v === null ? 0n : v, el.$radio);
   else if (control === CONTROL.Pages) page(el, v);
+  // A select left unbound keeps what was chosen.
+  else if (control === CONTROL.SelectField) { if (value) P.choice(el, v, "selected"); }
+  else if (control === CONTROL.MultiSelect) { if (value) P.chosen(el, v, "chosen"); }
   else if (v !== null) P.input(el, v);
 };
 

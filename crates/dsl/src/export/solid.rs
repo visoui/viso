@@ -730,6 +730,9 @@ impl Jsx<'_> {
                         Prop::Choice(name) => refs.push(format!(
                             "st.effect(() => show.choice(el, {v}, \"{name}\"));"
                         )),
+                        Prop::Chosen(name) => refs.push(format!(
+                            "st.effect(() => show.chosen(el, {v}, \"{name}\"));"
+                        )),
                         Prop::Menu(name) => {
                             refs.push(format!("st.effect(() => show.menu(el, {v}, \"{name}\"));"))
                         }
@@ -892,6 +895,7 @@ impl Jsx<'_> {
                 Wire::CodeField => refs.push("st.coding(el);".to_owned()),
                 Wire::Popup => refs.push("st.popping(el);".to_owned()),
                 Wire::Menu => refs.push("st.menuing(el);".to_owned()),
+                Wire::MultiSelect => refs.push("st.picking(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),
                 Wire::Camera => refs.push("st.camera(el);".to_owned()),

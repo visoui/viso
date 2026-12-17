@@ -970,6 +970,73 @@ fn a_select_exports_as_the_pages_select_its_placeholder_never_offered() {
     );
 }
 
+const COLORS: &str = r#"
+export component Colors {
+    state colors: List<U32> = [2];
+    state picks = 0;
+    view {
+        Column {
+            padding: 20dp;
+            gap: 20dp;
+            MultiSelect {
+                label: "Colors";
+                placeholder: "None";
+                options: ["Red", "Green", "Blue"];
+                bind chosen <=> colors;
+                on changed(e) { picks += 1; }
+            }
+            Button("Green") { on click { colors = [1]; } }
+            Text("n={colors.len()} picks={picks}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_multi_select_exports_as_a_popover_of_check_boxes_its_script_names_what_they_check() {
+    let page = export(COLORS, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-multi",
+        "data-after=\"3\"",
+        "data-placeholder=\"None\"",
+        "<button type=\"button\" class=\"vx-multi-field\" aria-haspopup=\"true\" aria-expanded=\"false\" aria-label=\"Colors\"><span class=\"vx-multi-caption vx-multi-none\">None</span>",
+        "popover=\"manual\" role=\"group\"",
+        "<label class=\"vx-multi-option\"><input type=\"checkbox\"><span>Blue</span></label>",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("picking("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const field = document.querySelector(\".vx-multi-field\");\n\
+         const panel = document.querySelector(\".vx-multi-panel\");\n\
+         const boxes = () => [...panel.querySelectorAll(\"input\")];\n\
+         const green = [...document.querySelectorAll(\"button\")].find((b) => b.textContent === \"Green\");\n\
+         const caption = () => field.querySelector(\".vx-multi-caption\").textContent;\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(caption()); field.click(); }});\n\
+         at(200, () => {{ log.push(panel.matches(\":popover-open\"), document.activeElement === boxes()[2]); boxes()[0].click(); }});\n\
+         at(300, () => {{ log.push(caption(), said()); panel.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"Escape\", bubbles: true }})); }});\n\
+         at(400, () => {{ log.push(panel.matches(\":popover-open\"), document.activeElement === field); green.click(); }});\n\
+         at(500, () => {{ log.push(caption(), boxes().map((b) => (b.checked ? 1 : 0)).join(\"\"), said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-multi-select", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"Blue/true/true/Red, Blue/n=2 picks=1/false/true/Green/010/n=1 picks=1\""
+        ),
+        "{dom}"
+    );
+}
+
 const PULSED: &str = r#"
 export component Pulsed {
     state scaled = false;

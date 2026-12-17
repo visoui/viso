@@ -224,6 +224,9 @@ class Store {
   menuing(el) {
     menuing(el);
   }
+  picking(el) {
+    picking(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -333,6 +336,7 @@ export const show = {
   popup: P.popup,
   menu: P.menu,
   choice: P.choice,
+  chosen: P.chosen,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),
