@@ -668,6 +668,7 @@ impl Stepper :: pub fn style(mut self, style: StepperStyle) -> Self
 impl Stepper :: pub fn wrap(mut self, wrap: bool) -> Self
 impl SwipeAction :: pub fn color(mut self, color: Rgba) -> Self
 impl SwipeAction :: pub fn destructive(self) -> Self
+impl SwipeAction :: pub fn icon(mut self, icon: crate::Icon) -> Self
 impl SwipeAction :: pub fn on_tap(mut self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
 impl SwipeAction :: pub fn tint(mut self, tint: Rgba) -> Self
 impl SwipeRow :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> SwipeRowHandle

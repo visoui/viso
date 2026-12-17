@@ -17,8 +17,14 @@
 //!
 //! One row stands open at a time: a drag on another closes it, and a press
 //! anywhere but on its actions does, the press clicking nothing within the
-//! row's list; a press on one of its actions shuts it as it lifts. The focus coming to one of its actions opens the row on them
-//! and leaving them closes it again; Escape closes the row the focus is in.
+//! row's list; a press on one of its actions shuts it as it lifts. The
+//! focus coming to one of its actions opens the row on them and leaving
+//! them closes it again; Escape closes the row the focus is in.
+//!
+//! Past a full swipe's mark the row arms, as Mail's does: a haptic ticks,
+//! the outermost action slides in to the content's edge and the others go
+//! under the content, so the outermost's fill (its panel's, behind it)
+//! covers the row, until the content comes back short of the mark.
 //! Leading is the left edge in a row read left to right, the right one read
 //! right to left. Under reduced motion it moves at once.
 
@@ -50,6 +56,8 @@ pub(super) const SETTLE_STILL: f64 = 10.0;
 /// How much more across than along a trackpad's swipe must start to be the
 /// row's.
 const PAD_ACROSS: f32 = 1.5;
+/// How long arming or disarming past a full swipe's mark takes (seconds).
+const ARM_TIME: f32 = 0.2;
 
 /// An edge of a swipe row, in the way it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +116,12 @@ struct Swipe {
     by_focus: bool,
     /// The pointer pressing one of its actions, which shuts it once lifted.
     acting: Option<crate::input::PointerId>,
+    /// Whether it stands past a full swipe's mark, or carries off.
+    armed: bool,
+    /// How far its actions have moved to show it armed, `0` to `1`.
+    arm: f32,
+    /// Whether its actions stand moved, so they are put back.
+    arm_shown: bool,
 }
 
 impl Swipe {
@@ -121,7 +135,7 @@ impl Swipe {
     }
 
     fn moving(&self) -> bool {
-        self.run != Run::Still
+        self.run != Run::Still || self.arm != f32::from(u8::from(self.armed))
     }
 }
 
@@ -207,6 +221,9 @@ impl NodeStore {
                     full: None,
                     by_focus: false,
                     acting: None,
+                    armed: false,
+                    arm: 0.0,
+                    arm_shown: false,
                 });
                 self.row_gestures.swipes.list.len() - 1
             }
@@ -512,7 +529,7 @@ impl NodeStore {
     }
 
     /// Writes swipe row `i`'s offset as its content's and panels'
-    /// translates.
+    /// translates, and its actions' as it arms.
     fn show_swipe(&mut self, i: usize) {
         let s = self.row_gestures.swipes.list[i];
         let w = self.swipe_width(i);
@@ -525,6 +542,84 @@ impl NodeStore {
                 self.set_translate(panel, Vec2::new(s.offset - away, 0.0));
             }
         }
+        let armed = self.swipe_armed(i);
+        let instant = self.reduced_motion();
+        let row = &mut self.row_gestures.swipes.list[i];
+        row.armed = armed;
+        if instant {
+            row.arm = f32::from(u8::from(armed));
+        }
+        self.show_swipe_arm(i);
+    }
+
+    /// Whether swipe row `i` stands past a full swipe's mark, or carries
+    /// off.
+    fn swipe_armed(&self, i: usize) -> bool {
+        let s = self.row_gestures.swipes.list[i];
+        if s.full.is_some() || matches!(s.run, Run::Hold { .. }) {
+            return true;
+        }
+        if s.offset == 0.0 {
+            return false;
+        }
+        let edge = self.swipe_edge_of(i, s.offset);
+        self.swipe_full(i, edge) && s.offset.abs() >= self.swipe_mark(i, edge)
+    }
+
+    /// Moves the actions of swipe row `i` as far as it has armed: the
+    /// outermost of the edge it shows in to the content's edge, the others
+    /// under the content; the other edge's stay put.
+    fn show_swipe_arm(&mut self, i: usize) {
+        let s = self.row_gestures.swipes.list[i];
+        if s.arm == 0.0 && !s.arm_shown {
+            return;
+        }
+        // Eased in and out.
+        let a = s.arm * s.arm * (3.0 - 2.0 * s.arm);
+        let shown = if s.offset != 0.0 {
+            Some(self.swipe_edge_of(i, s.offset))
+        } else {
+            None
+        };
+        for edge in [SwipeEdge::Leading, SwipeEdge::Trailing] {
+            let Some(panel) = self.swipe_panel(i, edge) else {
+                continue;
+            };
+            let sign = self.swipe_sign(i, edge);
+            let p = self.bounds(panel);
+            // The panel's side the content's edge meets.
+            let near = if sign > 0.0 { p.x + p.w } else { p.x };
+            // How far child `c` sits from the content's edge, to its near and
+            // its far side.
+            let span = |store: &NodeStore, c: NodeId| {
+                let b = store.bounds(c);
+                if sign > 0.0 {
+                    (near - (b.x + b.w), near - b.x)
+                } else {
+                    (b.x - near, b.x + b.w - near)
+                }
+            };
+            let mut outermost = None;
+            let mut farthest = f32::NEG_INFINITY;
+            for c in self.arena().children(panel) {
+                if !self.is_chrome(c) && span(self, c).0 > farthest {
+                    farthest = span(self, c).0;
+                    outermost = Some(c);
+                }
+            }
+            let a = if shown == Some(edge) { a } else { 0.0 };
+            let mut next = self.arena().first_child(panel);
+            while let Some(c) = next {
+                next = self.arena().next_sibling(c);
+                if self.is_chrome(c) {
+                    continue;
+                }
+                let (from, to) = span(self, c);
+                let by = if Some(c) == outermost { from } else { to };
+                self.set_translate(c, Vec2::new(sign * by * a, 0.0));
+            }
+        }
+        self.row_gestures.swipes.list[i].arm_shown = s.arm != 0.0;
     }
 
     /// Springs swipe row `i` to `to`, from `v` (pt/s); at once under
@@ -627,9 +722,14 @@ impl NodeStore {
         let raw = self.row_gestures.swipes.list[i].raw + s.delta.x;
         let offset = self.swipe_shape(i, raw);
         let row = &mut self.row_gestures.swipes.list[i];
+        let was = row.armed;
         row.raw = raw;
         row.offset = offset;
         self.show_swipe(i);
+        // A tick as it passes the mark.
+        if !was && self.row_gestures.swipes.list[i].armed {
+            self.request_haptic(crate::feedback::Haptic::Medium);
+        }
         if s.phase == DragPhase::End {
             self.release_swipe(i, s.velocity.x);
         }
@@ -836,6 +936,19 @@ impl NodeStore {
             if !self.arena().is_live(s.node) {
                 self.row_gestures.swipes.list.swap_remove(i);
                 continue;
+            }
+            let aim = f32::from(u8::from(s.armed));
+            if s.arm != aim {
+                let step = dt as f32 / ARM_TIME;
+                let arm = if aim > s.arm {
+                    (s.arm + step).min(aim)
+                } else {
+                    (s.arm - step).max(aim)
+                };
+                self.row_gestures.swipes.list[i].arm = arm;
+                if s.run == Run::Still {
+                    self.show_swipe_arm(i);
+                }
             }
             match s.run {
                 Run::Still => continue,
@@ -1082,6 +1195,46 @@ mod tests {
         assert_eq!(told, [(root, RowGesture::Swiped(SwipeEdge::Trailing))]);
         settle(&mut store);
         assert_eq!(store.swipe_offset(root), Some(0.0));
+    }
+
+    #[test]
+    fn past_a_full_swipes_mark_it_arms_with_a_tick_the_outermost_covering_the_row() {
+        let (mut store, root, row) = row(true);
+        let trail = row.trailing.unwrap();
+        let actions: Vec<NodeId> = store.arena().children(trail).collect();
+        let step = |store: &mut NodeStore, phase, d: f32| {
+            store.steer_swipe_drag(
+                root,
+                DragSample {
+                    phase,
+                    at: Vec2::ZERO,
+                    delta: Vec2::new(d, 0.0),
+                    total: Vec2::ZERO,
+                    velocity: Vec2::ZERO,
+                },
+            );
+        };
+        let frames = |store: &mut NodeStore, n: usize| {
+            for _ in 0..n {
+                store.tick_swipes(FRAME);
+            }
+        };
+        step(&mut store, DragPhase::Start, -100.0);
+        assert_eq!(store.take_haptic(), None, "short of the mark");
+        step(&mut store, DragPhase::Move, -100.0);
+        assert_eq!(store.take_haptic(), Some(crate::feedback::Haptic::Medium));
+        frames(&mut store, 20);
+        // The outermost (the farther, 70..140) in to the content's edge, the
+        // other (0..70) under the content.
+        assert_eq!(store.translate(actions[1]), Vec2::new(-70.0, 0.0));
+        assert_eq!(store.translate(actions[0]), Vec2::new(-70.0, 0.0));
+        step(&mut store, DragPhase::Move, -10.0);
+        assert_eq!(store.take_haptic(), None, "one tick a crossing");
+
+        step(&mut store, DragPhase::Move, 60.0);
+        frames(&mut store, 20);
+        assert_eq!(store.translate(actions[1]), Vec2::ZERO, "short of it again");
+        assert_eq!(store.translate(actions[0]), Vec2::ZERO);
     }
 
     #[test]

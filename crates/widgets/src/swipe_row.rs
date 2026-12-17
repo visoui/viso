@@ -65,6 +65,7 @@ pub struct SwipeAction {
     label: String,
     tint: Rgba,
     color: Rgba,
+    icon: Option<crate::Icon>,
     on_tap: Option<TapHandler>,
 }
 
@@ -74,6 +75,7 @@ pub fn swipe_action(label: impl Into<String>) -> SwipeAction {
         label: label.into(),
         tint: NEUTRAL,
         color: CAPTION,
+        icon: None,
         on_tap: None,
     }
 }
@@ -90,9 +92,17 @@ impl SwipeAction {
         self.tint(DESTRUCTIVE)
     }
 
-    /// Draw its caption in `color`.
+    /// Draw its caption, and its icon, in `color`.
     pub fn color(mut self, color: Rgba) -> Self {
         self.color = color;
+        self.icon = self.icon.map(|icon| icon.fill(color));
+        self
+    }
+
+    /// Show `icon` above the caption, as Mail's actions do, in the
+    /// caption's color.
+    pub fn icon(mut self, icon: crate::Icon) -> Self {
+        self.icon = Some(icon.fill(self.color));
         self
     }
 
@@ -323,10 +333,34 @@ impl SwipeRow {
                 },
                 style: BoxStyle::solid(action.tint),
             },
-            |cx| {
-                crate::label(action.label.clone())
-                    .color(action.color)
-                    .build(cx);
+            |cx| match &action.icon {
+                Some(icon) => {
+                    cx.flex(
+                        FlexStyle {
+                            axis: Axis::Column,
+                            gap: 4.0,
+                            align: Align::Center,
+                            justify: Justify::Center,
+                            size: Sizing {
+                                width: Length::Fit,
+                                height: Length::Fit,
+                            },
+                            ..FlexStyle::default()
+                        },
+                        |cx| {
+                            icon.build(cx);
+                            crate::label(action.label.clone())
+                                .color(action.color)
+                                .font_size(13.0)
+                                .build(cx);
+                        },
+                    );
+                }
+                None => {
+                    crate::label(action.label.clone())
+                        .color(action.color)
+                        .build(cx);
+                }
             },
         );
         cx.set_box_rules(

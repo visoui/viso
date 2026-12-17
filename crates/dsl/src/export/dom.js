@@ -1474,7 +1474,7 @@ const swipeRow = (el) => {
   draggable(el);
   if (getComputedStyle(el).position === "static") el.style.position = "relative";
   el.style.isolation = "isolate";
-  const v = { x: 0, raw: 0, run: null, full: null, focus: false, pad: null };
+  const v = { x: 0, raw: 0, run: null, full: null, focus: false, pad: null, armed: false };
   el.$swipe = v;
   const panel = (edge) => [...el.children].find((c) => c.dataset.swipeEdge === String(edge));
   const content = () => [...el.children].find((c) => c.dataset.swipeEdge === undefined);
@@ -1516,6 +1516,31 @@ const swipeRow = (el) => {
     for (const [n, away] of parts()) n.style.transform = "translateX(" + (x + away * width()) + "px)";
   };
   const show = () => put(v.x);
+  // Past a full swipe's mark the row arms, with a tick where the device
+  // vibrates: the outermost action slides in to the content's edge and the
+  // others go under the content, the panel's fill covering the row.
+  const arm = (on) => {
+    if (on === v.armed) return;
+    v.armed = on;
+    if (on && navigator.vibrate) navigator.vibrate(10);
+    const shown = edgeOf(v.x);
+    for (const edge of [0, 1]) {
+      const p = panel(edge);
+      if (!p) continue;
+      const s = sign(edge), near = s > 0 ? p.offsetWidth : 0;
+      const span = (c) => (s > 0
+        ? [near - c.offsetLeft - c.offsetWidth, near - c.offsetLeft]
+        : [c.offsetLeft - near, c.offsetLeft + c.offsetWidth - near]);
+      const kids = [...p.children];
+      const outer = kids.reduce((o, c) => (!o || span(c)[0] > span(o)[0] ? c : o), null);
+      for (const c of kids) {
+        const [from, to] = span(c);
+        c.style.transition = reduced.matches ? "" : "transform 200ms ease-in-out";
+        c.style.transform = on && edge === shown ? "translateX(" + s * (c === outer ? from : to) + "px)" : "";
+      }
+    }
+  };
+  const aim = () => arm(v.x !== 0 && full(edgeOf(v.x)) && Math.abs(v.x) >= mark(edgeOf(v.x)));
   // Ends the spring under way where it has come to.
   const stop = () => {
     if (!v.run) return;
@@ -1549,6 +1574,7 @@ const swipeRow = (el) => {
   const shut = () => {
     v.full = null;
     v.focus = false;
+    arm(false);
     if (swiped === el) swiped = null;
     spring(0, 0);
   };
@@ -1586,6 +1612,7 @@ const swipeRow = (el) => {
     v.raw += d.dx;
     v.x = shape(v.raw);
     show();
+    aim();
     if (d.phase === 2) release(d.vx);
   });
   // A trackpad's swipe across, until it rests a moment.
@@ -1605,6 +1632,7 @@ const swipeRow = (el) => {
     v.x = shape(v.raw);
     v.pad.seen.push([e.timeStamp, v.raw]);
     show();
+    aim();
     v.pad.timer = setTimeout(() => {
       const seen = v.pad.seen;
       v.pad = null;

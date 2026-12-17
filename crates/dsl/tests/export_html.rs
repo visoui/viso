@@ -1041,7 +1041,8 @@ fn a_swipe_row_exports_as_a_clipped_row_its_script_slides_open() {
         setTimeout(() => document.body.append('opened=' + content().style.transform + '.'), 1500);\n\
         setTimeout(() => [...row().querySelectorAll('button')].find((b) => b.textContent === 'Delete').click(), 1600);\n\
         setTimeout(() => document.body.append('shut=' + content().style.transform + '.'), 2500);\n\
-        drag(2600, 290, 20);\n";
+        drag(2600, 290, 20);\n\
+        setTimeout(() => document.body.append('armed=' + [...row().querySelectorAll('button')].map((b) => b.style.transform).join(',') + '.'), 3150);\n";
     let dom = run_in_chrome(&page, &(script + swipe), "export-swipe-row", &[], chrome);
     assert!(
         dom.contains("opened=translateX(-140px)."),
@@ -1054,6 +1055,10 @@ fn a_swipe_row_exports_as_a_clipped_row_its_script_slides_open() {
     assert!(
         dom.contains(">deleted=11<"),
         "the action ran, then a full swipe: {dom}"
+    );
+    assert!(
+        dom.contains("armed=translateX(-70px),translateX(-70px)."),
+        "past the mark Delete slid in to the content's edge, Flag under it: {dom}"
     );
 }
 
