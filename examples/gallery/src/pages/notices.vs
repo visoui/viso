@@ -3,7 +3,7 @@
 
 import gallery::Route
 import viso::time
-import kit::{Page, Sample, Readout, Note, Filled, Tonal, Outlined}
+import kit::{Page, Sample, Readout, Filled, Tonal, Outlined}
 
 export component NoticesPage {
     state message = ""
@@ -49,10 +49,21 @@ export component NoticesPage {
                 }
                 Sample {
                     title: "Tooltips"
-                    caption: "A tooltip shows a node's label after the pointer rests on it, or at once while the focus is on it by keyboard; it moves to stay on screen and is the node's description to assistive tech."
-                    TooltipSample {}
+                    caption: "A Tooltip says its text by its content after the pointer rests on it, at once along a row of them, or while the focus is in it by keyboard; it moves to stay on screen and is the content's description to assistive tech."
+                    Row {
+                        gap: 4dp
+                        padding: 4dp
+                        corner_radius: 10dp
+                        background: theme.colors.surface
+                        border: { width: 1dp, color: theme.colors.outline }
+                        semantics.role: group
+                        semantics.label: "Formatting"
+                        Tooltip("Bold (⌘B)") { Button("B") {} }
+                        Tooltip("Italic (⌘I)") { Button("I") {} }
+                        Tooltip("Underline (⌘U)") { Button("U") {} }
+                        Tooltip("Insert a link") { Button("Link") {} }
+                    }
                 }
-                Note { text: "Tooltips are a Rust widget in viso::widgets, shown through the samples package." }
             }
 
             Toast {

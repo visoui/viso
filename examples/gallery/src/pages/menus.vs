@@ -1,11 +1,13 @@
 // Menus: off a button, at the pointer, along a menu bar, and a popover of
-// richer content. Each reports the item picked.
+// richer content. Each menu reports the item picked; the popover is a
+// `Popup` whose first child, a button, opens the card after it.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note}
 
 export component MenusPage {
     state picked = "nothing yet"
+    state sharing = false
 
     view {
         Page {
@@ -31,10 +33,31 @@ export component MenusPage {
             }
             Sample {
                 title: "Popover"
-                caption: "A popup of any content anchored to a node, with an arrow toward it. It takes the focus and gives it back when closed; a click outside closes it."
-                PopoverSample { label: "Sharing" }
+                caption: "A Popup's first child is its anchor and the rest its content, shown against the anchor while open: here below it from its leading edge, with an arrow toward its middle. Opening takes the focus into it and closing gives it back; a press outside or Escape closes it."
+                Popup {
+                    placement: Placement::bottom_start
+                    arrow: theme.colors.background
+                    bind open <=> sharing
+                    Button("Sharing") { on click { sharing = !sharing } }
+                    Column {
+                        width: 240dp
+                        gap: 8dp
+                        padding: 14dp
+                        corner_radius: 12dp
+                        background: theme.colors.background
+                        shadow: { y: 6dp, blur: 20dp, color: #00000030 }
+                        Text("Shared with 3 people") { font_size: 14sp; font_weight: semibold }
+                        Text("Anyone with the link can view. Only editors can change it.") {
+                            width: fill
+                            font_size: 12sp
+                            soft_wrap: true
+                            color: theme.colors.muted
+                        }
+                        Button("Done") { on click { sharing = false } }
+                    }
+                }
             }
-            Note { text: "Popups, menus and tooltips are Rust widgets in viso::widgets; .vs does not name them yet, so these come through the samples package." }
+            Note { text: "Menus are Rust widgets in viso::widgets; .vs does not name them yet, so these come through the samples package." }
         }
     }
 }

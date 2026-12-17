@@ -1,15 +1,9 @@
-//! Overlays: a menu off a button, a context menu over an area, a menu bar, a
-//! popover and tooltips, each reporting the item picked by its label.
+//! Menus: one off a button, a context menu over an area and a menu bar,
+//! each reporting the item picked by its label.
 
 use viso::native::{Value, WidgetEvent, WidgetProperty};
-use viso::ui::{
-    Align, Axis, BuildCx, ColorToken, Component, EventCx, Justify, Key, Length, NodeId, Role,
-    Semantics, Sizing, StructureCx,
-};
-use viso::widgets::{
-    MenuItem, PopupHandle, Shortcut, button, context_menu, menu, menu_bar, menu_item, popover,
-    tooltip,
-};
+use viso::ui::{Axis, BuildCx, ColorToken, Key, NodeId, Role, Semantics, Sizing, StructureCx};
+use viso::widgets::{MenuItem, Shortcut, context_menu, menu, menu_bar, menu_item};
 
 use crate::kit::{Events, Sample, boxed, centered, filled, fitted, rebuild, strong, text};
 use viso::ui::glyphs::chevron_down;
@@ -202,111 +196,5 @@ impl Sample for MenuBarSample {
                 });
             },
         );
-    }
-}
-
-/// A button opening a popover of a title, a line and a close button.
-#[derive(Default)]
-pub struct PopoverSample {
-    node: Option<NodeId>,
-    label: String,
-}
-
-impl PopoverSample {
-    fn make(&self, cx: &mut BuildCx<'_>) {
-        let popup: PopupHandle = cx.handle();
-        let title = if self.label.is_empty() {
-            "Details".to_owned()
-        } else {
-            self.label.clone()
-        };
-        popover()
-            .anchor(move |cx| {
-                Component::build(
-                    &button(title.clone()).on_click(move |ev: &mut EventCx<'_>| popup.toggle(ev)),
-                    cx,
-                );
-            })
-            .content(move |cx| {
-                cx.flex(
-                    viso::ui::FlexStyle {
-                        size: Sizing {
-                            width: Length::Fixed(240.0),
-                            height: Length::Fit,
-                        },
-                        align: Align::Start,
-                        justify: Justify::Start,
-                        ..filled(Axis::Column, 8.0, 14.0, viso::ui::BoxStyle::NONE)
-                    },
-                    |cx| {
-                        strong(cx, "Shared with 3 people", 14.0);
-                        Component::build(
-                            &viso::widgets::label(
-                                "Anyone with the link can view. Only editors can change it.",
-                            )
-                            .font_size(12.0)
-                            .wrap()
-                            .color(ColorToken::Muted.rgba()),
-                            cx,
-                        );
-                        Component::build(
-                            &button("Done").on_click(move |ev: &mut EventCx<'_>| popup.close(ev)),
-                            cx,
-                        );
-                    },
-                );
-            })
-            .handle(popup)
-            .build(cx);
-    }
-}
-
-impl Sample for PopoverSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, node: NodeId, _events: Events) {
-        self.node = Some(node);
-        self.make(cx);
-    }
-
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
-        if property == 0 {
-            self.label = crate::kit::string(value);
-            if let Some(node) = self.node {
-                rebuild(cx, node, |b| self.make(b));
-            }
-        }
-    }
-}
-
-/// A toolbar whose buttons name themselves in tooltips.
-#[derive(Default)]
-pub struct TooltipSample;
-
-impl Sample for TooltipSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, _node: NodeId, _events: Events) {
-        let bar = cx.flex(
-            fitted(
-                Axis::Row,
-                4.0,
-                4.0,
-                boxed(ColorToken::Surface, 10.0, Some(ColorToken::Outline)),
-            ),
-            |cx| {
-                for (glyph, tip) in [
-                    ("B", "Bold (⌘B)"),
-                    ("I", "Italic (⌘I)"),
-                    ("U", "Underline (⌘U)"),
-                    ("🔗", "Insert a link"),
-                ] {
-                    let glyph = if glyph == "🔗" { "Link" } else { glyph };
-                    Component::build(
-                        &tooltip(tip).content(move |cx| {
-                            Component::build(&button(glyph), cx);
-                        }),
-                        cx,
-                    );
-                }
-            },
-        );
-        cx.semantics(bar, Semantics::role(Role::Group).with_label("Formatting"));
     }
 }

@@ -11,7 +11,7 @@ mod pickers;
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
 use content::{GlyphsSample, HtmlSample, MarkdownSample, SkeletonSample};
-use menus::{ContextMenuSample, MenuBarSample, MenuButtonSample, PopoverSample, TooltipSample};
+use menus::{ContextMenuSample, MenuBarSample, MenuButtonSample};
 use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
     SplitterSample,
@@ -29,8 +29,6 @@ kit::rust_widgets!(
     MenuButtonSample,
     ContextMenuSample,
     MenuBarSample,
-    PopoverSample,
-    TooltipSample,
     SplitterSample,
     DockSample,
     DataGridSample,
@@ -79,14 +77,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
     WidgetImpl {
         name: "MenuBarSample",
         new: || Box::<MenuBarSample>::default(),
-    },
-    WidgetImpl {
-        name: "PopoverSample",
-        new: || Box::<PopoverSample>::default(),
-    },
-    WidgetImpl {
-        name: "TooltipSample",
-        new: || Box::<TooltipSample>::default(),
     },
     WidgetImpl {
         name: "SplitterSample",
@@ -159,8 +149,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
             .events(&[&menus::CHOSEN_EVENTS]),
         NativeWidget::rust("ContextMenuSample").events(&[&menus::CHOSEN_EVENTS]),
         NativeWidget::rust("MenuBarSample").events(&[&menus::CHOSEN_EVENTS]),
-        NativeWidget::rust("PopoverSample").properties(&[&menus::LABEL_PROPS]),
-        NativeWidget::rust("TooltipSample"),
         NativeWidget::rust("SplitterSample")
             .properties(&[&panes::SPLITTER_PROPS])
             .events(&[&panes::SPLITTER_EVENTS]),
@@ -254,12 +242,6 @@ mod tests {
                 vec![],
             ),
             ("menu bar", Box::<super::MenuBarSample>::default(), vec![]),
-            (
-                "popover",
-                Box::<super::PopoverSample>::default(),
-                vec![Value::str("Share")],
-            ),
-            ("tooltip", Box::<super::TooltipSample>::default(), vec![]),
             (
                 "splitter",
                 Box::<super::SplitterSample>::default(),

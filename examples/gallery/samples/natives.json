@@ -14,8 +14,6 @@
         {"name":"MenuButtonSample","properties":[{"name":"label","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":true,"primary":false}],"events":[{"name":"chosen","payload":"String"}],"interactive":false},
         {"name":"ContextMenuSample","properties":[],"events":[{"name":"chosen","payload":"String"}],"interactive":false},
         {"name":"MenuBarSample","properties":[],"events":[{"name":"chosen","payload":"String"}],"interactive":false},
-        {"name":"PopoverSample","properties":[{"name":"label","ty":"String","two_way":false,"percent_basis":false,"styleable":false,"localizable":true,"primary":false}],"events":[],"interactive":false},
-        {"name":"TooltipSample","properties":[],"events":[],"interactive":false},
         {"name":"SplitterSample","properties":[{"name":"vertical","ty":"Bool","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"moved","payload":"F64"}],"interactive":false},
         {"name":"DockSample","properties":[],"events":[],"interactive":false},
         {"name":"DataGridSample","properties":[{"name":"rows","ty":"I64","two_way":false,"percent_basis":false,"styleable":false,"localizable":false,"primary":false}],"events":[{"name":"selected_changed","payload":"I64"}],"interactive":false},

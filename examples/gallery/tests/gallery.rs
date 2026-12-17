@@ -419,6 +419,40 @@ fn a_verification_code_is_checked_as_its_last_cell_fills() {
     assert!(shows(&app, "246810"), "verified");
 }
 
+/// The sharing popover opens below its button, and its Done closes it.
+#[test]
+fn the_sharing_popover_opens_below_its_button_and_done_closes_it() {
+    let card = "Shared with 3 people";
+    let mut script = opened("menus", 1180, 1400);
+    assert!(!shows(&drive(&script), card), "closed at first");
+    then_click(&mut script, "Sharing");
+    let app = drive(&script);
+    shoot(&app, "popover");
+    assert!(shows(&app, card), "opened");
+    let (_, button) = center_of(&app, "Sharing");
+    let (_, title) = center_of(&app, card);
+    assert!(
+        title > button + 20.0,
+        "below its button: {title} vs {button}"
+    );
+    then_click(&mut script, "Done");
+    assert!(!shows(&drive(&script), card), "closed again");
+}
+
+/// A rest on a toolbar button shows what it does in a bubble.
+#[test]
+fn a_toolbar_button_says_what_it_does_after_a_rest() {
+    let tip = "Bold (⌘B)";
+    let mut script = opened("notices", 1180, 1400);
+    let at = center_of(&drive(&script), "B");
+    assert!(!shows(&drive(&script), tip), "no bubble before the rest");
+    script.push(mouse(at, PointerButtons::NONE, PointerPhase::Moved));
+    script.extend(frames(60));
+    let app = drive(&script);
+    shoot(&app, "tooltip");
+    assert!(shows(&app, tip), "the bubble after the rest");
+}
+
 /// The theme page's switch draws the window dark and back.
 #[test]
 fn the_theme_switch_draws_the_window_dark() {
