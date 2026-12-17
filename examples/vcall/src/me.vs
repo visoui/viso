@@ -67,6 +67,14 @@ export component MePage {
     state sound = true
     state badge = true
 
+    // Two-step verification: a six-digit PIN typed twice, the second time
+    // matching the first, as a messenger asks for one.
+    state two_step = false
+    state setting_pin = false
+    state pin = ""
+    state first_pin = ""
+    state pin_wrong = false
+
     // Logging out asks first, the way the platform asks.
     task ask(asked: ConfirmDialog) -> Bool { await confirm(asked) }
 
@@ -199,6 +207,21 @@ export component MePage {
                         }
                     }
                     Group {
+                        title: tr("me.account")
+                        ListRow {
+                            icon: asset("icons/lock.svg")
+                            tile: #2fa36b
+                            title: tr("me.two_step")
+                            value: if two_step { tr("me.two_step_on") } else { tr("me.two_step_off") }
+                            on pressed {
+                                pin = ""
+                                first_pin = ""
+                                pin_wrong = false
+                                setting_pin = true
+                            }
+                        }
+                    }
+                    Group {
                         ListRow {
                             icon: asset("icons/settings.svg")
                             tile: #69707e
@@ -228,6 +251,51 @@ export component MePage {
                                 start ask(asked) { success(yes) { if yes { emit soon(what) } } }
                             }
                             Text(tr("me.log_out")) { font_size: 15sp; color: theme.colors.error }
+                        }
+                    }
+                }
+                Sheet {
+                    bind open <=> setting_pin
+                    Column {
+                        width: fill
+                        gap: 12dp
+                        align: center
+                        padding: { start: 24dp, end: 24dp, top: 22dp, bottom: 34dp }
+                        corner_radius: 20dp
+                        background: theme.colors.surface
+                        semantics.role: dialog
+                        semantics.label: tr("me.two_step")
+                        Text(if first_pin == "" { tr("me.pin_title") } else { tr("me.pin_again") }) {
+                            font_size: 18sp
+                            font_weight: semibold
+                        }
+                        Text(if pin_wrong { tr("me.pin_mismatch") } else { tr("me.pin_detail") }) {
+                            font_size: 13sp
+                            color: if pin_wrong { theme.colors.error } else { theme.colors.muted }
+                            soft_wrap: true
+                            align: center
+                            margin: { bottom: 8dp }
+                        }
+                        // A PIN the user makes up: no code to fill it with.
+                        CodeField {
+                            label: tr("me.pin")
+                            secure: true
+                            autofill: None
+                            invalid: pin_wrong
+                            bind value <=> pin
+                            on changed(e) { pin_wrong = false }
+                            on submitted {
+                                if first_pin == "" {
+                                    first_pin = pin
+                                    pin = ""
+                                } else if pin == first_pin {
+                                    two_step = true
+                                    setting_pin = false
+                                } else {
+                                    pin_wrong = true
+                                    pin = ""
+                                }
+                            }
                         }
                     }
                 }

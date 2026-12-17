@@ -285,6 +285,22 @@ mod tests {
     }
 
     #[test]
+    fn two_step_verification_takes_a_pin_typed_twice_alike() {
+        let mut script = sized(1100, 1200);
+        then_click(&mut script, "Me");
+        then_click(&mut script, "Two-step verification");
+        assert!(shows(&drive(&script), "Create a 6-digit PIN"));
+        then_type(&mut script, "PIN", "135790");
+        assert!(shows(&drive(&script), "Confirm your PIN"));
+        then_type(&mut script, "PIN", "135791");
+        assert!(shows(&drive(&script), "The PINs don't match. Try again."));
+        then_type(&mut script, "PIN", "135790");
+        let app = drive(&script);
+        assert!(!shows(&app, "Confirm your PIN"), "the sheet goes");
+        assert!(shows(&app, "On"), "two-step is on");
+    }
+
+    #[test]
     fn the_app_follows_the_system_into_dark_and_reads_in_chinese() {
         let mut script = vec![RawEvent::AppearanceChanged(Appearance {
             color_scheme: ColorScheme::Dark,
