@@ -207,6 +207,29 @@ fn a_name_no_type_has_is_reported_where_a_type_is_written() {
     }
 }
 
+/// Calling a value that is no function is `E2103` at its name, saying what
+/// it is, whatever the arguments: a state named like the function meant
+/// hides it.
+#[test]
+fn a_value_called_is_reported_as_no_function() {
+    for (site, said) in [
+        (
+            "import viso::dialog::confirm\ncomponent C { state confirm = false; view { Button(\"x\") { on click { confirm({ title: \"a\" }) } } } }",
+            "`confirm` is a state of type `Bool`, not a function",
+        ),
+        (
+            "component C { input n: I64 = 1; view { Button(\"x\") { on click { n(2) } } } }",
+            "`n` is an input of type `I64`",
+        ),
+        (
+            "component C { state s = 0; action go() { let m = 3; s = m(1) } view { Text {} } }",
+            "`m` is a binding of type `I64`",
+        ),
+    ] {
+        one(site, "E2103", &[said]);
+    }
+}
+
 /// A component whose action runs `body` beside a `List<Option<I64>>`.
 fn optional_rows(body: &str) -> String {
     format!(

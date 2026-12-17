@@ -2377,10 +2377,19 @@ impl<'a> ModulePass<'a> {
             return;
         }
         let name = self.interner.intern(&head.text());
+        let shorthand = crate::ast::is_shorthand_site(path.syntax())
+            || crate::ast::is_shorthand_callee(path.syntax());
         if let Some(base) = self.native_base(name) {
             let rest: Vec<_> = path.segments().skip(1).collect();
-            self.resolve_native(&head, base, &rest, false);
-            return;
+            // An imported module alone names no value: where a variant may be
+            // written bare, `dialog` is the expected enum's, not `viso::dialog`.
+            let module = rest.is_empty()
+                && self.natives.function(base).is_none()
+                && self.natives.ty(base).is_none();
+            if !(module && shorthand) {
+                self.resolve_native(&head, base, &rest, false);
+                return;
+            }
         }
         // `S::idle` names a variant of the type `S`: a qualified head that is no
         // value resolves in the type namespace, and one that names no type
@@ -2412,9 +2421,7 @@ impl<'a> ModulePass<'a> {
         let builtin = BUILTIN_VALUES.contains(&text.as_str());
         if !builtin && !self.defer_unresolved_types && !self.imports.unresolved.contains(&name) {
             let diagnostic = self.unresolved_value(&head);
-            if crate::ast::is_shorthand_site(path.syntax())
-                || crate::ast::is_shorthand_callee(path.syntax())
-            {
+            if shorthand {
                 self.deferred.push(diagnostic);
             } else {
                 self.errors.push(diagnostic);

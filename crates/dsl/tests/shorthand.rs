@@ -53,6 +53,18 @@ fn view(items: &str) -> String {
     )
 }
 
+/// An imported module names no value, so a bare variant spelled like it
+/// is still the expected enum's.
+#[test]
+fn an_imported_module_leaves_a_variant_of_its_name_to_the_expected_enum() {
+    let source = "import viso::dialog\n\
+        export component C {\n\
+            task tell() -> Bool { await dialog::alert({ title: \"Saved\" }); true }\n\
+            view { Column { semantics.role: dialog; Button(\"Save\") { on click { start tell() } } } }\n\
+        }\n";
+    assert_eq!(reported(source), Vec::<String>::new());
+}
+
 #[test]
 fn a_bare_variant_stands_for_the_expected_enums() {
     for items in [

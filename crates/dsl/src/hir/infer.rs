@@ -827,6 +827,9 @@ impl<'a> InferCx<'a> {
                     }
                     Some((params, *ret))
                 }
+                Some(ty) if ty != Ty::Unknown => {
+                    return self.call_of_value(&segments[0], "a binding", &ty);
+                }
                 _ => None,
             },
             (Some(Resolution::Symbol(id)), n)
@@ -875,7 +878,26 @@ impl<'a> InferCx<'a> {
                 }
                 None
             }
-            (Some(to), 1) => self.env.callee_signature(&to),
+            (Some(to), 1) => {
+                let sig = self.env.callee_signature(&to);
+                let value = match (&sig, to) {
+                    (None, Resolution::Symbol(id)) => match self.env.symbol_kind(id) {
+                        Some(SymbolKind::State) => Some("a state"),
+                        Some(SymbolKind::Input) => Some("an input"),
+                        Some(SymbolKind::Computed) => Some("a computed"),
+                        Some(SymbolKind::Const) => Some("a const"),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(kind) = value
+                    && let Some(ty) = self.env.resolution_ty(&to)
+                    && !matches!(ty, Ty::Fn(..) | Ty::Unknown)
+                {
+                    return self.call_of_value(&segments[0], kind, &ty);
+                }
+                sig
+            }
             _ => {
                 // A method or computed callee: infer its receiver for its own diagnostics.
                 if let Some(callee) = &callee {
@@ -936,6 +958,21 @@ impl<'a> InferCx<'a> {
                 Ty::Unknown
             }
         }
+    }
+
+    /// The `E2103` of calling `name`, `kind` (`"a state"`) of type `ty` that is no
+    /// function: it may shadow the function meant, as a `state confirm`
+    /// shadows `viso::dialog::confirm`. The arguments go untyped: what they
+    /// should be is the function's to say.
+    fn call_of_value(&mut self, name: &SyntaxToken, kind: &str, ty: &Ty) -> Ty {
+        let message = format!(
+            "`{}` is {kind} of type `{}`, not a function: rename it if it hides the function meant, or reach that function by its path",
+            name.text(),
+            self.describe(ty)
+        );
+        self.diagnostics
+            .push(Diagnostic::error("E2103", name.text_range(), message));
+        Ty::Unknown
     }
 
     /// Checks `args` against a known signature and yields its return type.
