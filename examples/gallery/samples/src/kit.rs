@@ -188,14 +188,3 @@ pub fn float(value: &Value) -> f64 {
 pub fn int(value: &Value) -> i64 {
     value.as_int().unwrap_or_default()
 }
-
-/// A delivered `List<String>`.
-pub fn strings(value: &Value) -> Vec<String> {
-    match value {
-        Value::List(items) => items
-            .iter()
-            .map(|item| item.as_str().unwrap_or_default().to_owned())
-            .collect(),
-        _ => Vec::new(),
-    }
-}

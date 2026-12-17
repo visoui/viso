@@ -501,6 +501,27 @@ fn the_menus_open_and_report_what_was_picked() {
     assert!(last_picked(&drive(&script)).ends_with("Save"));
 }
 
+/// The country select opens its list, and the option pressed is what the
+/// page reads.
+#[test]
+fn the_country_select_chooses_from_its_list() {
+    let mut script = opened("choices", 1180, 1400);
+    let app = drive(&script);
+    assert!(shows(&app, "Choose a country"), "the placeholder");
+    let field = center_of(&app, "Country");
+    script.extend(click(field));
+    let app = drive(&script);
+    shoot(&app, "select");
+    assert!(shows(&app, "Brazil"), "the list");
+    then_click(&mut script, "Brazil");
+    let app = drive(&script);
+    assert!(!shows(&app, "Canada"), "closed by the choice");
+    assert!(
+        shows(&app, "Brazil"),
+        "shown in the field and read by the page"
+    );
+}
+
 /// A rest on a toolbar button shows what it does in a bubble.
 #[test]
 fn a_toolbar_button_says_what_it_does_after_a_rest() {

@@ -14,15 +14,12 @@ use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
     SplitterSample,
 };
-use pickers::{
-    CalendarSample, DatePickerSample, RangeSliderSample, SelectSample, TimePickerSample,
-};
+use pickers::{CalendarSample, DatePickerSample, RangeSliderSample, TimePickerSample};
 
 kit::rust_widgets!(
     CalendarSample,
     DatePickerSample,
     TimePickerSample,
-    SelectSample,
     RangeSliderSample,
     SplitterSample,
     DockSample,
@@ -52,10 +49,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
     WidgetImpl {
         name: "TimePickerSample",
         new: || Box::<TimePickerSample>::default(),
-    },
-    WidgetImpl {
-        name: "SelectSample",
-        new: || Box::<SelectSample>::default(),
     },
     WidgetImpl {
         name: "RangeSliderSample",
@@ -121,9 +114,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
         NativeWidget::rust("TimePickerSample")
             .properties(&[&pickers::TIME_PROPS])
             .events(&[&pickers::VALUE_EVENTS]),
-        NativeWidget::rust("SelectSample")
-            .properties(&[&pickers::SELECT_PROPS])
-            .events(&[&pickers::SELECT_EVENTS]),
         NativeWidget::rust("RangeSliderSample")
             .properties(&[&pickers::RANGE_PROPS])
             .events(&[&pickers::RANGE_EVENTS]),
@@ -146,7 +136,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
 
     use viso::native::Value;
     use viso::ui::{
@@ -170,8 +159,6 @@ mod tests {
     /// its properties.
     #[test]
     fn every_sample_builds_and_takes_its_properties() {
-        let strs =
-            |items: &[&str]| Value::List(Rc::new(items.iter().map(|s| Value::str(*s)).collect()));
         let samples: Vec<(&str, Box<dyn Sample>, Vec<Value>)> = vec![
             (
                 "calendar",
@@ -187,16 +174,6 @@ mod tests {
                 "time",
                 Box::<super::TimePickerSample>::default(),
                 vec![Value::str("09:30"), Value::Int(1)],
-            ),
-            (
-                "select",
-                Box::<super::SelectSample>::default(),
-                vec![
-                    strs(&["Apple", "Banana", "Cherry"]),
-                    Value::Int(1),
-                    Value::str("Pick a fruit"),
-                    Value::str("Fruit"),
-                ],
             ),
             (
                 "range",

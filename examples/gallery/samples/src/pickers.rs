@@ -1,5 +1,5 @@
-//! Pickers: a month calendar, a date field, a time field, a select and a
-//! range slider, each showing the value its page binds and reporting the one
+//! Pickers: a month calendar, a date field, a time field and a range
+//! slider, each showing the value its page binds and reporting the one
 //! picked.
 
 use std::cell::Cell;
@@ -8,9 +8,9 @@ use std::rc::Rc;
 use viso::native::{Value, WidgetEvent, WidgetProperty};
 use viso::ui::calendar::{Date, NO_DATE, NO_TIME, Time};
 use viso::ui::{BuildCx, Component, NodeId, Sizing, StateId, StateValue, StructureCx};
-use viso::widgets::{calendar, date_picker, range_slider, select, time_picker};
+use viso::widgets::{calendar, date_picker, range_slider, time_picker};
 
-use crate::kit::{Events, Sample, boolean, float, int, rebuild, string, strings};
+use crate::kit::{Events, Sample, boolean, float, rebuild, string};
 
 /// The day the samples ring as today, so they draw the same every day.
 pub fn today() -> Date {
@@ -206,86 +206,6 @@ impl Sample for TimePickerSample {
             }
             _ => {}
         }
-    }
-}
-
-pub static SELECT_PROPS: [WidgetProperty; 4] = [
-    WidgetProperty::new("options", "List<String>"),
-    WidgetProperty::new("selected", "I64").two_way(),
-    WidgetProperty::new("placeholder", "String").localizable(),
-    WidgetProperty::new("label", "String").localizable(),
-];
-pub static SELECT_EVENTS: [WidgetEvent; 1] = [WidgetEvent::new("selected_changed", "I64")];
-
-/// A field showing one option, the list of them opening from it.
-#[derive(Default)]
-pub struct SelectSample {
-    node: Option<NodeId>,
-    events: Events,
-    options: Vec<String>,
-    placeholder: String,
-    label: String,
-    /// The option the field shows, as its handler last heard.
-    shown: Rc<Cell<i64>>,
-}
-
-impl SelectSample {
-    fn make(&self, cx: &mut BuildCx<'_>) {
-        let events = self.events.clone();
-        let shown = Rc::clone(&self.shown);
-        let mut field = select(self.options.iter().map(String::as_str))
-            .size(Sizing {
-                width: viso::ui::Length::fill(),
-                height: viso::ui::Length::Fit,
-            })
-            .on_change(move |ev, index| {
-                shown.set(index as i64);
-                events.fire(ev, CHANGED, Value::Int(index as i64));
-            });
-        if let Ok(at) = usize::try_from(self.shown.get())
-            && at < self.options.len()
-        {
-            field = field.selected(at);
-        }
-        if !self.placeholder.is_empty() {
-            field = field.placeholder(self.placeholder.clone());
-        }
-        if !self.label.is_empty() {
-            field = field.label(self.label.clone());
-        }
-        field.build(cx);
-    }
-
-    fn again(&self, cx: &mut StructureCx<'_>) {
-        if let Some(node) = self.node {
-            rebuild(cx, node, |b| self.make(b));
-        }
-    }
-}
-
-impl Sample for SelectSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, node: NodeId, events: Events) {
-        self.node = Some(node);
-        self.events = events;
-        self.shown.set(-1);
-        self.make(cx);
-    }
-
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
-        match property {
-            0 => self.options = strings(value),
-            1 => {
-                let selected = int(value);
-                if selected == self.shown.get() {
-                    return;
-                }
-                self.shown.set(selected);
-            }
-            2 => self.placeholder = string(value),
-            3 => self.label = string(value),
-            _ => return,
-        }
-        self.again(cx);
     }
 }
 

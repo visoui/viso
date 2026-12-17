@@ -19,7 +19,7 @@ fn views() -> List<String> {
 export component ChoicesPage {
     state view_at: U32 = 1
     state alignment: U32 = 0
-    state country: I64 = -1
+    state country: Option<U32> = None
     state fruit = ""
     state tag = ""
 
@@ -27,8 +27,8 @@ export component ChoicesPage {
         Some(name) => name
         None => ""
     }
-    computed country_name: String = match countries().get(country) {
-        Some(name) => name
+    computed country_name: String = match country {
+        Some(at) => countries().get(at as I64) ?? "none"
         None => "none"
     }
 
@@ -61,8 +61,8 @@ export component ChoicesPage {
             }
             Sample {
                 title: "Select"
-                caption: "A field showing one option of a list that opens from it: a press, drag and release chooses in one gesture, type-ahead jumps to an option, and on Apple systems the list opens over the field level with the choice."
-                SelectSample {
+                caption: "A Select is a field showing one of its options, the list opening from it to choose another: a press, drag and release chooses in one gesture, type-ahead jumps to an option, and on Apple systems the list opens over the field level with the choice. selected is the option's index, None until one is chosen."
+                Select {
                     width: 280dp
                     label: "Country"
                     placeholder: "Choose a country"
@@ -70,7 +70,6 @@ export component ChoicesPage {
                     bind selected <=> country
                 }
                 Readout { label: "Country"; value: country_name }
-                Note { text: "viso::widgets::select, a Rust widget shown through the samples package." }
             }
             Sample {
                 title: "Combo box"
