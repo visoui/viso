@@ -21,7 +21,7 @@ use viso_ui::{
     StateValue,
 };
 
-use crate::controls::mnemonic::Mnemonic;
+use crate::controls::mnemonic::{Mnemonic, MnemonicLabel};
 
 /// A shared, mutable change callback carrying the new checked value, cloned
 /// into the pointer and the key handler so both drive the same one. Pointer

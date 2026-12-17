@@ -47,7 +47,7 @@ use viso_ui::{
 };
 
 use super::check::{INK, SharedChange};
-use crate::controls::mnemonic::Mnemonic;
+use crate::controls::mnemonic::{Mnemonic, MnemonicLabel};
 
 /// A shared, mutable callback with no payload, cloned into the pointer and
 /// the key handler so both drive the same one.

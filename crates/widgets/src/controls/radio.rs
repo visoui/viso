@@ -60,7 +60,7 @@ use viso_ui::{
 };
 
 use super::check::INK;
-use crate::controls::mnemonic::Mnemonic;
+use crate::controls::mnemonic::{Mnemonic, MnemonicLabel};
 
 /// A shared, mutable change callback carrying the newly-selected index. It is
 /// cloned into every option's pointer and key handler at build time so a pointer

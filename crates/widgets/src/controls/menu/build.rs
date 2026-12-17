@@ -2,19 +2,17 @@
 
 use std::cell::OnceCell;
 use std::rc::Rc;
-use viso_ui::LengthToken;
 
+use viso_ui::menu::{
+    Columns, Level, MenuState, MenuStyle, RowSpec, announce_expanded, beside, hang_panel,
+    panel_look, panel_strut, row, rule,
+};
 use viso_ui::{
-    Align, AnchorAlign, Anchoring, Axis, BoxStyle, BuildCx, Component, DispatchPhase, FlexStyle,
-    Handle, Inset, InteractionStyle, Justify, Key, LeafStyle, Length, NodeId, PointerButtons,
-    PointerPhase, Role, SemanticState, Semantics, Side, Sizing, StateValue, Vec2,
+    Align, AnchorAlign, Anchoring, Axis, BuildCx, Component, FlexStyle, Handle, Length, Side,
+    Sizing, StateValue,
 };
 
-use super::state::{Level, MarkCell, MenuState, Row, Start};
-use super::{Close, Mark, MenuEntry, MenuItem, MenuStyle};
-use crate::controls::mnemonic::Mnemonic;
-use crate::label;
-use viso_ui::glyphs::{check, chevron_end, dot, glyph_slot};
+use super::{Close, MenuEntry};
 
 /// The menu state the handlers built before it reach.
 type Shared = Rc<OnceCell<Rc<MenuState>>>;
@@ -74,44 +72,12 @@ pub(super) fn menu_button(
     let levels: Vec<Level> = levels.into_iter().map(|l| l.expect("built")).collect();
     let open = levels[0].open;
     cx.focusable(button, true);
-    cx.semantics(button, Semantics::role(Role::Button));
-    cx.bind_semantic_state(button, move |cx| SemanticState {
-        expanded: Some(matches!(cx.get(open), Some(StateValue::Bool(true)))),
-        ..SemanticState::default()
-    });
+    cx.semantics(button, viso_ui::Semantics::role(viso_ui::Role::Button));
+    announce_expanded(cx, button, open);
     let s = Rc::clone(&shared);
-    cx.on_pointer(button, move |ev| {
-        if ev.phase() == DispatchPhase::Capture {
-            return;
-        }
-        let Some(p) = ev.pointer().copied() else {
-            return;
-        };
-        if !p.buttons.contains(PointerButtons::PRIMARY) {
-            return;
-        }
-        with(&s, |state| match p.phase {
-            PointerPhase::Down if state.is_open() => state.close(ev),
-            PointerPhase::Down => state.open(ev, None, None, Some(Vec2::new(p.x, p.y))),
-            PointerPhase::Up => state.anchor_release(),
-            _ => {}
-        });
-    });
+    cx.on_pointer(button, move |ev| with(&s, |state| state.anchor_pointer(ev)));
     let s = Rc::clone(&shared);
-    cx.on_key(button, move |ev| {
-        let Some(k) = ev.key().copied() else {
-            return;
-        };
-        let start = match k.key {
-            Key::Enter | Key::Space | Key::Down => Start::First,
-            Key::Up => Start::Last,
-            _ => return,
-        };
-        ev.stop_propagation();
-        if k.pressed && !k.repeat {
-            with(&s, |state| state.open(ev, None, Some(start), None));
-        }
-    });
+    cx.on_key(button, move |ev| with(&s, |state| state.anchor_key(ev)));
     finish(shared, levels, on_close)
 }
 
@@ -160,28 +126,9 @@ pub(super) fn context_region(
     let levels: Vec<Level> = levels.into_iter().map(|l| l.expect("built")).collect();
     cx.long_pressable(held, true);
     let s = Rc::clone(&shared);
-    cx.on_pointer(held, move |ev| {
-        if ev.phase() == DispatchPhase::Capture {
-            return;
-        }
-        if let Some(at) = ev.context_menu() {
-            ev.stop_propagation();
-            let touch = ev.long_press().is_some();
-            with(&s, |state| {
-                state.close(ev);
-                state.open(ev, Some(at), None, (!touch).then_some(at));
-            });
-        }
-    });
+    cx.on_pointer(held, move |ev| with(&s, |state| state.context_pointer(ev)));
     let s = Rc::clone(&shared);
-    cx.on_key(held, move |ev| {
-        if let Some(at) = ev.context_menu() {
-            ev.stop_propagation();
-            with(&s, |state| {
-                state.open(ev, Some(at), Some(Start::First), None)
-            });
-        }
-    });
+    cx.on_key(held, move |ev| with(&s, |state| state.context_key(ev)));
     finish(shared, levels, on_close)
 }
 
@@ -213,13 +160,6 @@ const FIT: Sizing = Sizing {
     height: Length::Fit,
 };
 
-/// Which columns a panel's rows keep room for.
-#[derive(Clone, Copy)]
-struct Columns {
-    mark: bool,
-    icon: bool,
-}
-
 /// Build the panel of `entries` against `anchor` the way `how` says, its
 /// submenus inside it, and note it and them in `levels`; returns its level.
 #[allow(clippy::too_many_arguments)]
@@ -246,85 +186,65 @@ fn level(
         mark: items().any(|i| i.mark.is_some()),
         icon: items().any(|i| i.icon.is_some()),
     };
-    let mut rows: Vec<Row> = Vec::new();
-    let inner = style.padding.left + style.padding.right;
-    let panel = cx.flex(
-        FlexStyle {
-            axis: Axis::Column,
-            gap: 0.0,
-            padding: style.padding,
-            align: Align::Stretch,
-            justify: Justify::Start,
-            size: FIT,
-            style: style.panel,
-        },
-        |cx| {
-            cx.leaf(LeafStyle {
-                size: Sizing::fixed((style.min_width - inner).max(0.0), 0.0),
-                style: BoxStyle::NONE,
-            });
-            let mut section = 0;
-            let mut subs: Vec<(usize, Handle, &MenuItem)> = Vec::new();
-            for entry in entries {
-                match entry {
-                    MenuEntry::Separator => {
-                        rule(cx, style);
-                        section += 1;
-                    }
-                    MenuEntry::Item(item) => {
-                        let at = rows.len();
-                        let (row, node) = row(cx, item, style, columns, section);
-                        let s = Rc::clone(shared);
-                        cx.on_pointer(node, move |ev| {
-                            with(&s, |state| state.row_pointer(ev, index, at));
-                        });
-                        rows.push(row);
-                        if !item.entries.is_empty() {
-                            subs.push((at, node, item));
+    let mut rows = Vec::new();
+    let panel = cx.flex(panel_look(style), |cx| {
+        panel_strut(cx, style);
+        let mut section = 0;
+        let mut subs = Vec::new();
+        for entry in entries {
+            match entry {
+                MenuEntry::Separator => {
+                    rule(cx, style);
+                    section += 1;
+                }
+                MenuEntry::Item(item) => {
+                    let at = rows.len();
+                    let icon = item.icon.as_ref().map(|icon| {
+                        move |cx: &mut BuildCx<'_>| {
+                            icon.build(cx);
                         }
+                    });
+                    let spec = RowSpec {
+                        label: &item.label,
+                        shortcut: item.shortcut.as_deref(),
+                        mark: item.mark,
+                        enabled: item.enabled,
+                        icon: icon.as_ref().map(|f| f as &dyn Fn(&mut BuildCx<'_>)),
+                        pick: item.pick.clone(),
+                        submenu: !item.entries.is_empty(),
+                    };
+                    let (row, node) = row(cx, &spec, style, columns, section);
+                    let s = Rc::clone(shared);
+                    cx.on_pointer(node, move |ev| {
+                        with(&s, |state| state.row_pointer(ev, index, at));
+                    });
+                    rows.push(row);
+                    if !item.entries.is_empty() {
+                        subs.push((at, node, item));
                     }
                 }
             }
-            let beside = Anchoring {
-                side: Side::End,
-                align: AnchorAlign::Start,
-                gap: style.padding.right - 1.0,
-                offset: -style.padding.top,
-                ..Anchoring::default()
+        }
+        for (at, node, item) in subs {
+            let sub = level(
+                cx,
+                &item.entries,
+                Some((index, at)),
+                node,
+                beside(style),
+                style,
+                shared,
+                levels,
+            );
+            rows[at].sub = Some(sub);
+            let sub_open = match &levels[sub] {
+                Some(l) => l.open,
+                None => unreachable!("a level is noted when built"),
             };
-            for (at, node, item) in subs {
-                let sub = level(
-                    cx,
-                    &item.entries,
-                    Some((index, at)),
-                    node,
-                    beside,
-                    style,
-                    shared,
-                    levels,
-                );
-                rows[at].sub = Some(sub);
-                let sub_open = match &levels[sub] {
-                    Some(l) => l.open,
-                    None => unreachable!("a level is noted when built"),
-                };
-                cx.bind_semantic_state(node, move |cx| SemanticState {
-                    expanded: Some(matches!(cx.get(sub_open), Some(StateValue::Bool(true)))),
-                    ..SemanticState::default()
-                });
-            }
-        },
-    );
-    cx.anchored(panel, anchor, how);
-    if let Some(shadow) = style.shadow {
-        cx.shadow(panel, shadow);
-    }
-    if parent.is_none() {
-        cx.light_dismiss(panel);
-    }
-    cx.set_hidden(panel, true);
-    cx.focusable(panel, true);
-    cx.semantics(panel, Semantics::role(Role::Menu));
+            announce_expanded(cx, node, sub_open);
+        }
+    });
+    hang_panel(cx, panel, anchor, how, style, parent.is_none());
     let s = Rc::clone(shared);
     cx.on_key(panel, move |ev| {
         with(&s, |state| state.panel_key(ev, index))
@@ -340,167 +260,4 @@ fn level(
         open,
     });
     index
-}
-
-/// A separator: a line across the panel with room above and below.
-fn rule(cx: &mut BuildCx<'_>, style: &MenuStyle) {
-    let line = cx.flex(
-        FlexStyle {
-            axis: Axis::Column,
-            padding: Inset {
-                left: 0.0,
-                right: 0.0,
-                top: 4.0,
-                bottom: 4.0,
-            },
-            align: Align::Stretch,
-            size: Sizing {
-                width: Length::Fill { weight: 1.0 },
-                height: Length::Fit,
-            },
-            ..FlexStyle::default()
-        },
-        |cx| {
-            cx.leaf(LeafStyle {
-                size: Sizing {
-                    width: Length::Fill { weight: 1.0 },
-                    height: Length::Fixed(1.0),
-                },
-                style: BoxStyle::solid(style.rule),
-            });
-        },
-    );
-    cx.semantics(line, Semantics::role(Role::Separator));
-}
-
-/// The row of `item`, in section `section` of its level.
-fn row(
-    cx: &mut BuildCx<'_>,
-    item: &MenuItem,
-    style: &MenuStyle,
-    columns: Columns,
-    section: u32,
-) -> (Row, Handle) {
-    let lit = cx.state(StateValue::Bool(false));
-    let mut mark = None;
-    let mnemonic = Mnemonic::of(&item.label);
-    let mut shown = None;
-    let node = cx.flex(
-        FlexStyle {
-            axis: Axis::Row,
-            gap: LengthToken::SpacingMedium.dp(),
-            padding: style.item_padding,
-            align: Align::Center,
-            justify: Justify::Start,
-            size: Sizing {
-                width: Length::Fill { weight: 1.0 },
-                height: Length::Fit,
-            },
-            style: BoxStyle::NONE,
-        },
-        |cx| {
-            if columns.mark {
-                glyph_slot(cx, |cx| {
-                    if let Some(m) = item.mark {
-                        let (on, radio) = match m {
-                            Mark::Check(on) => (on, false),
-                            Mark::Radio(on) => (on, true),
-                        };
-                        let glyph = if radio {
-                            dot(cx, style.ink)
-                        } else {
-                            check(cx, style.ink)
-                        };
-                        cx.set_hidden(glyph, !on);
-                        let cell = cx.state(StateValue::Bool(on));
-                        mark = Some(MarkCell {
-                            cell,
-                            glyph: glyph.id(),
-                            radio,
-                        });
-                    }
-                });
-            }
-            if columns.icon {
-                glyph_slot(cx, |cx| {
-                    if let Some(icon) = &item.icon {
-                        icon.build(cx);
-                    }
-                });
-            }
-            let text = label(mnemonic.text.clone())
-                .font_size(style.font_size)
-                .color(style.ink)
-                .size(Sizing {
-                    width: Length::Fill { weight: 1.0 },
-                    height: Length::Fit,
-                });
-            shown = Some((text.build_node(cx).id(), text.request()));
-            if let Some(shortcut) = &item.shortcut {
-                label(shortcut.clone())
-                    .font_size(style.font_size)
-                    .color(style.quiet)
-                    .build_node(cx);
-            }
-            if !item.entries.is_empty() {
-                chevron_end(cx, style.quiet);
-            }
-        },
-    );
-    // The row takes the pointer, not what it shows.
-    cx.structure(|s| {
-        let mut stack: Vec<NodeId> = s.store.arena().children(node.id()).collect();
-        while let Some(id) = stack.pop() {
-            s.store.set_hittable(id, false);
-            stack.extend(s.store.arena().children(id));
-        }
-        // A disabled row takes no input; the pointer over it reaches the
-        // panel, which notes it is there.
-        if !item.enabled {
-            s.store.set_enabled(node.id(), false);
-            s.store.set_hittable(node.id(), false);
-            s.store.set_opacity(node.id(), style.disabled);
-        }
-    });
-    cx.focusable(node, true);
-    cx.interaction_style(
-        node,
-        InteractionStyle {
-            resting: BoxStyle::NONE,
-            hover: style.highlight,
-            pressed: style.highlight,
-            pressed_cell: None,
-            hover_cell: Some(lit),
-        },
-    );
-    let role = match item.mark {
-        Some(Mark::Check(_)) => Role::MenuItemCheckBox,
-        Some(Mark::Radio(_)) => Role::MenuItemRadio,
-        None => Role::MenuItem,
-    };
-    cx.semantics(
-        node,
-        Semantics::role(role).with_label(mnemonic.text.clone()),
-    );
-    if let Some(m) = &mark {
-        let cell = m.cell;
-        cx.bind_semantic_state(node, move |cx| {
-            SemanticState::checked(matches!(cx.get(cell), Some(StateValue::Bool(true))))
-        });
-    }
-    let (label, request) = shown.expect("the label is built");
-    let row = Row {
-        node: node.id(),
-        lit,
-        enabled: item.enabled,
-        sub: None,
-        mark,
-        key: mnemonic.text.to_lowercase(),
-        label,
-        request,
-        mnemonic,
-        pick: item.pick.clone(),
-        section,
-    };
-    (row, node)
 }

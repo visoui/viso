@@ -53,7 +53,7 @@ use viso_ui::{
 
 use super::check::INK;
 use super::radio::step;
-use crate::controls::mnemonic::Mnemonic;
+use crate::controls::mnemonic::{Mnemonic, MnemonicLabel};
 
 /// A shared, mutable change callback carrying the newly-selected index,
 /// cloned into every segment's pointer and key handler.

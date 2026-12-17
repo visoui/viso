@@ -61,29 +61,17 @@ mod state;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
-use viso_ui::ColorToken;
-use viso_ui::LengthToken;
 
+use viso_ui::menu::{Close, Mark, Pick};
 use viso_ui::{
-    Anchoring, BoxStyle, BuildCx, Component, ControlHandle, EventCx, Inset, Key, Modifiers, Rgba,
-    Shadow, Sizing, primary_is_logo,
+    Anchoring, BuildCx, Component, ControlHandle, EventCx, Key, Modifiers, Sizing, primary_is_logo,
 };
 
 use crate::Icon;
 
-pub use bar::{MenuBar, MenuBarHandle, MenuBarStyle, menu_bar};
+pub use bar::{MenuBar, MenuBarHandle, menu_bar};
 pub use state::MenuHandle;
-
-/// How long the pointer rests on an item before its submenu opens.
-pub const HOVER_OPEN: Duration = Duration::from_millis(200);
-
-/// How long a submenu stays open while the pointer heads for it across
-/// other items.
-pub const HOVER_GRACE: Duration = Duration::from_millis(300);
-
-/// How long what was typed counts toward the label it jumps to.
-pub const TYPE_AHEAD: Duration = Duration::from_millis(1000);
+pub use viso_ui::menu::{HOVER_GRACE, HOVER_OPEN, MenuBarStyle, MenuStyle, TYPE_AHEAD};
 
 /// A key with modifiers, as an item shows it beside its label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,24 +181,8 @@ fn key_name(key: Key, apple: bool) -> String {
     format!("{key:?}").trim_start_matches("Digit").to_owned()
 }
 
-/// What an item's pick runs, told whether a check or radio item is now
-/// checked.
-pub(crate) type Pick = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, bool)>>;
-
-/// What runs when the menus close.
-pub(crate) type Close = Rc<RefCell<dyn FnMut(&mut EventCx<'_>)>>;
-
 /// A builder of the content a menu hangs off or opens over.
 type Builder = Box<dyn Fn(&mut BuildCx<'_>)>;
-
-/// An item's mark.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mark {
-    /// A check, turned over by a pick.
-    Check(bool),
-    /// A radio mark, one chosen in its section.
-    Radio(bool),
-}
 
 /// One command of a menu. Construct one with [`menu_item`].
 pub struct MenuItem {
@@ -323,63 +295,6 @@ impl MenuItem {
     pub fn items(mut self, entries: impl IntoIterator<Item = MenuEntry>) -> Self {
         self.entries.extend(entries);
         self
-    }
-}
-
-/// How a menu looks.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MenuStyle {
-    /// The panel the items sit in.
-    pub panel: BoxStyle,
-    pub shadow: Option<Shadow>,
-    /// The room between the panel's edge and its items.
-    pub padding: Inset,
-    /// The room inside an item.
-    pub item_padding: Inset,
-    /// The least width of a panel.
-    pub min_width: f32,
-    pub font_size: f32,
-    pub ink: Rgba,
-    /// The ink of shortcuts and chevrons.
-    pub quiet: Rgba,
-    /// A highlighted item's box.
-    pub highlight: BoxStyle,
-    /// A separator's line.
-    pub rule: Rgba,
-    /// The opacity of a disabled item.
-    pub disabled: f32,
-    /// Where a menu sits against its anchor.
-    pub placement: Anchoring,
-}
-
-impl Default for MenuStyle {
-    fn default() -> Self {
-        MenuStyle {
-            panel: BoxStyle {
-                border: viso_ui::Border {
-                    width: 1.0,
-                    color: ColorToken::Outline.rgba(),
-                },
-                ..BoxStyle::solid(ColorToken::Surface.rgba())
-                    .with_radius(LengthToken::RadiusMedium.dp())
-            },
-            shadow: Some(Shadow::FLOATING),
-            padding: Inset::all(5.0),
-            item_padding: Inset {
-                left: 10.0,
-                right: 12.0,
-                top: 5.0,
-                bottom: 5.0,
-            },
-            min_width: 180.0,
-            font_size: 14.0,
-            ink: ColorToken::Foreground.rgba(),
-            quiet: ColorToken::Muted.rgba(),
-            highlight: BoxStyle::solid(ColorToken::Primary.alpha(0.14)).with_radius(5.0),
-            rule: ColorToken::Outline.rgba(),
-            disabled: 0.4,
-            placement: Anchoring::default(),
-        }
     }
 }
 

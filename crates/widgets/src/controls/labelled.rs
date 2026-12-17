@@ -12,7 +12,7 @@ use viso_ui::{
     Sizing,
 };
 
-use crate::controls::mnemonic::Mnemonic;
+use crate::controls::mnemonic::{Mnemonic, MnemonicLabel};
 
 /// A caption naming the field beside it. See the [module docs](self).
 pub struct Labelled<F> {

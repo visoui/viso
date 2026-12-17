@@ -48,7 +48,7 @@ use viso_ui::{
     Sizing, StateValue,
 };
 
-use crate::controls::mnemonic::Mnemonic;
+use crate::controls::mnemonic::{Mnemonic, MnemonicLabel};
 
 /// A shared, mutable click callback. It is cloned into both the pointer handler
 /// and the key handler at build time so a pointer click and a keyboard

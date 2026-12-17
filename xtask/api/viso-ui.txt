@@ -53,6 +53,18 @@ impl BackRequest :: pub fn prevent_default(&mut self)
 impl Backdrop :: pub const CLEAR: Backdrop = Backdrop
 impl Backdrop :: pub const GLASS: Backdrop = Backdrop
 impl Backdrop :: pub const REGULAR: Backdrop = Backdrop
+impl BarState :: pub fn activate(&self, ev: &mut EventCx<'_>)
+impl BarState :: pub fn bar_key(&self, ev: &mut EventCx<'_>)
+impl BarState :: pub fn closed(&self, ev: &mut EventCx<'_>, index: usize)
+impl BarState :: pub fn cross(&self, ev: &mut EventCx<'_>, from: usize, forth: bool)
+impl BarState :: pub fn leave(&self, ev: &mut EventCx<'_>)
+impl BarState :: pub fn new(row: NodeId, titles: Vec<Title>) -> Rc<BarState>
+impl BarState :: pub fn open( &self, ev: &mut EventCx<'_>, index: usize, start: Option<Start>, sweep: Option<Vec2>, keyboard: bool, )
+impl BarState :: pub fn open_menu(&self) -> Option<usize>
+impl BarState :: pub fn row(&self) -> NodeId
+impl BarState :: pub fn title_key(&self, ev: &mut EventCx<'_>, index: usize)
+impl BarState :: pub fn title_pointer(&self, ev: &mut EventCx<'_>, index: usize)
+impl BarState :: pub fn titles(&self) -> &[Title]
 impl Basis :: pub const DEFINITE: Self = Self
 impl Basis :: pub fn child(self, parent: LayoutInput, child: LayoutInput) -> Self
 impl Basis :: pub fn placed(self, size: Sizing, pinned: [bool; 2]) -> Self
@@ -359,12 +371,30 @@ impl LengthToken :: pub const fn inset(self) -> Inset
 impl LengthToken :: pub fn moves(self) -> DirtyClass
 impl LengthToken :: pub fn of(length: f32) -> Option<LengthToken>
 impl ListGrid :: pub fn lanes_in(&self, cross: f32) -> u16
+impl MenuState :: pub fn anchor_key(&self, ev: &mut EventCx<'_>)
+impl MenuState :: pub fn anchor_pointer(&self, ev: &mut EventCx<'_>)
+impl MenuState :: pub fn anchor_release(&self)
+impl MenuState :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl MenuState :: pub fn context_key(&self, ev: &mut EventCx<'_>)
+impl MenuState :: pub fn context_pointer(&self, ev: &mut EventCx<'_>)
+impl MenuState :: pub fn is_open(&self) -> bool
+impl MenuState :: pub fn join_bar(&self, bar: &Rc<BarState>, index: usize, title: NodeId)
+impl MenuState :: pub fn new(levels: Vec<Level>, on_close: Option<Close>) -> Self
+impl MenuState :: pub fn open( &self, ev: &mut EventCx<'_>, at: Option<Vec2>, start: Option<Start>, sweep: Option<Vec2>, )
+impl MenuState :: pub fn panel_key(&self, ev: &mut EventCx<'_>, level: usize)
+impl MenuState :: pub fn panel_pointer(&self, ev: &mut EventCx<'_>)
+impl MenuState :: pub fn row_pointer(&self, ev: &mut EventCx<'_>, level: usize, row: usize)
+impl MenuState :: pub fn set_cues(&self, ev: &mut EventCx<'_>, cues: bool)
 impl Meter :: pub fn level(ink: MeterInk, natural: Vec2, value: f32) -> Meter
 impl Meter :: pub fn moving(&self) -> bool
 impl Meter :: pub fn needle(ink: MeterInk, natural: Vec2, value: f32) -> Meter
 impl Meter :: pub fn voice(ink: MeterInk, natural: Vec2, bars: u16, level: f32) -> Meter
 impl Meter :: pub fn wave(ink: MeterInk, natural: Vec2, peaks: Arc<WavePeaks>, played: f32) -> Meter
 impl MeterInk :: pub const THEME: MeterInk = MeterInk
+impl Mnemonic :: pub fn char(&self) -> Option<char>
+impl Mnemonic :: pub fn cue(&self, shown: bool) -> Vec<TextSpan>
+impl Mnemonic :: pub fn of(label: &str) -> Mnemonic
+impl Mnemonic :: pub fn spans(&self) -> Vec<TextSpan>
 impl MotionScale :: pub fn duration(&self, token: MotionToken) -> Duration
 impl MotionScale :: pub fn easing(&self, token: EasingToken) -> Easing
 impl MotionToken :: pub const fn timing(self, easing: EasingToken) -> crate::animation::Timing
@@ -1393,6 +1423,7 @@ impl Timing :: pub const fn eased(duration: Duration, easing: Easing) -> Self
 impl Timing :: pub const fn reduced(self, reduced: ReducedMotion) -> Self
 impl Timing :: pub const fn spring(spring: Spring) -> Self
 impl Timing :: pub fn is_instant(&self) -> bool
+impl TitleLook :: pub fn with_menu(self, menu: Rc<MenuState>) -> Title
 impl TooltipParts :: pub fn bubble(&self) -> NodeId
 impl TooltipParts :: pub fn build( cx: &mut BuildCx<'_>, body: NodeId, text: &str, style: &TooltipStyle, ) -> TooltipParts
 impl TooltipParts :: pub fn key(&self, ev: &mut EventCx<'_>)
@@ -1750,6 +1781,8 @@ pub const FULL_LANE: u16 = u16::MAX
 pub const GLYPH: f32 = 16.0
 pub const HISTORY_BYTES: usize = 256 * 1024
 pub const HISTORY_STEPS: usize = 1000
+pub const HOVER_GRACE: Duration = Duration::from_millis(300)
+pub const HOVER_OPEN: Duration = Duration::from_millis(200)
 pub const KNOB_SIZE: Vec2 = Vec2
 pub const LIGHT: [u32; 14] = [ 0xffff_ffff, 0x1b1f_24ff, 0xf5f6_f8ff, 0x1b1f_24ff, 0x3b6c_f0ff, 0xffff_ffff, 0x2f5c_d6ff, 0x8a4f_ffff, 0x6970_7eff, 0xd0d5_ddff, 0xd93a_3aff, 0xffff_ffff, 0x3b6c_f099, 0x0000_0066, ]
 pub const LINE_STEP: f32 = 40.0
@@ -1775,6 +1808,7 @@ pub const TOOLTIP_LINGER: Duration = Duration::from_millis(120)
 pub const TOOLTIP_TOUCH: Duration = Duration::from_millis(1500)
 pub const TOUCH_SLOP: f32 = 8.0
 pub const TRAVEL: f32 = 800.0
+pub const TYPE_AHEAD: Duration = Duration::from_millis(1000)
 pub const UI_CONTRAST: f32 = 3.0
 pub const UI_PAIRS: [(ColorToken, ColorToken); 3] = [ (ColorToken::Accent, ColorToken::Background), (ColorToken::Error, ColorToken::Background), (ColorToken::Error, ColorToken::Surface), ]
 pub const WAVE_PERIOD: f32 = 1.6
@@ -2086,6 +2120,9 @@ pub enum LookValue :: TextColor(Rgba)
 pub enum LookValue :: Thumb(f32)
 pub enum LookValue :: Translate(Vec2)
 pub enum LookValue :: Width(f32)
+pub enum Mark
+pub enum Mark :: Check(bool)
+pub enum Mark :: Radio(bool)
 pub enum MeterKind
 pub enum MeterKind :: Level
 pub enum MeterKind :: Needle
@@ -2297,6 +2334,9 @@ pub enum StaggerFrom
 pub enum StaggerFrom :: Center
 pub enum StaggerFrom :: First
 pub enum StaggerFrom :: Last
+pub enum Start
+pub enum Start :: First
+pub enum Start :: Last
 pub enum StateMigration
 pub enum StateMigration :: Kept
 pub enum StateMigration :: Reset
@@ -2405,9 +2445,11 @@ pub enum WindowMaterial :: Vibrancy
 pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32
 pub fn action_sheet<S: Into<String>>(options: impl IntoIterator<Item = S>) -> ActionSheetDialog
 pub fn alert(title: impl Into<String>) -> AlertDialog
+pub fn announce_expanded(cx: &mut BuildCx<'_>, node: Handle, open: crate::StateId)
 pub fn ask(ask: Ask) -> Asking
 pub fn attach_list( store: &mut NodeStore, lists: &mut VirtualLists, viewport: NodeId, shape: ListShape, item_count: usize, builder: ItemBuilder, key_of: Option<KeyOf>, ) -> Option<Box<VirtualListState>>
 pub fn avatar_fill(name: &str) -> Rgba
+pub fn beside(style: &MenuStyle) -> Anchoring
 pub fn blank_drawing(light: Rgba) -> Drawing
 pub fn blur_node(store: &mut NodeStore, node: NodeId) -> bool
 pub fn build_aot_node( cx: &mut BuildCx<'_>, node: &AotRecord, children: impl FnOnce(&mut BuildCx<'_>), ) -> Handle
@@ -2446,6 +2488,7 @@ pub fn follow_reorders(store: &NodeStore, lists: &mut VirtualLists)
 pub fn format_bits(ecc: QrEcc, mask: u8) -> u32
 pub fn format_hex(color: Rgba, alpha: bool) -> String
 pub fn glyph_slot(cx: &mut BuildCx<'_>, inner: impl FnOnce(&mut BuildCx<'_>)) -> Handle
+pub fn hang_panel( cx: &mut BuildCx<'_>, panel: Handle, anchor: Handle, how: Anchoring, style: &MenuStyle, root: bool, )
 pub fn hit_test(store: &NodeStore, root: NodeId, px: f32, py: f32) -> Option<NodeId>
 pub fn hour_cycle(locale: &str) -> HourCycle
 pub fn image_from_raster(image: &RasterImage) -> Option<ClipboardImage>
@@ -2467,6 +2510,8 @@ pub fn paint_owned( store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>, t
 pub fn paint_ranges(store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>) -> PaintRanges
 pub fn paint_tree(store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>)
 pub fn paint_with_transforms( store: &NodeStore, root: NodeId, out: &mut Vec<Primitive>, table: &mut TransformTable, )
+pub fn panel_look(style: &MenuStyle) -> FlexStyle
+pub fn panel_strut(cx: &mut BuildCx<'_>, style: &MenuStyle) -> Handle
 pub fn park_focus(store: &mut NodeStore, attached: NodeId) -> ParkedFocus
 pub fn parse_hex(text: &str) -> Option<Rgba>
 pub fn place( anchor: Rect, natural: Vec2, bounds: Rect, how: &Anchoring, rtl: bool, ) -> AnchorPlacement
@@ -2486,6 +2531,8 @@ pub fn route_trackpad_pinch( store: &mut NodeStore, states: &mut StateStore, bin
 pub fn route_wheel( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, root: NodeId, ev: ScrollEvent, chain: &mut Vec<NodeId>, ) -> bool
 pub fn route_wheel_zoom( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, root: NodeId, (x, y, delta_y): (f32, f32, f32), chain: &mut Vec<NodeId>, ) -> Option<bool>
 pub fn router_view<R: Clone + PartialEq + 'static>( initial: R, page: impl Fn(&mut BuildCx<'_>, &R) + 'static, ) -> RouterView<R>
+pub fn row( cx: &mut BuildCx<'_>, spec: &RowSpec<'_>, style: &MenuStyle, columns: Columns, section: u32, ) -> (Row, Handle)
+pub fn rule(cx: &mut BuildCx<'_>, style: &MenuStyle) -> Handle
 pub fn run<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Work<T>
 pub fn run_effects( store: &mut NodeStore, states: &mut StateStore, effects: &mut EffectStore, ) -> EffectsRan
 pub fn run_in<T: Send + 'static>(lane: Lane, job: impl FnOnce() -> T + Send + 'static) -> Work<T>
@@ -2509,6 +2556,7 @@ pub fn take_asked(out: &mut Vec<Request>)
 pub fn take_sites(out: &mut Vec<(StateId, &'static Location<'static>)>)
 pub fn take_withdrawn() -> bool
 pub fn threads() -> usize
+pub fn title(cx: &mut BuildCx<'_>, label: &str, enabled: bool, style: &MenuBarStyle) -> TitleLook
 pub fn unpark_focus(store: &mut NodeStore, parked: ParkedFocus)
 pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool
 pub fn version_bits(version: u8) -> u32
@@ -2565,7 +2613,9 @@ pub mod length
 pub mod links
 pub mod load
 pub mod long_press
+pub mod menu
 pub mod meter
+pub mod mnemonic
 pub mod native
 pub mod navigation
 pub mod node
@@ -2702,6 +2752,7 @@ pub struct Backdrop :: pub noise: f32
 pub struct Backdrop :: pub refraction: f32
 pub struct Backdrop :: pub saturation: f32
 pub struct Backdrop :: pub tint: Rgba
+pub struct BarState
 pub struct Basis
 pub struct Basis :: pub height: bool
 pub struct Basis :: pub width: bool
@@ -2809,6 +2860,9 @@ pub struct ColorPlane :: pub focus: Option<PlanePart>
 pub struct ColorPlane :: pub hsv: Hsv
 pub struct ColorPlane :: pub natural: Vec2
 pub struct ColorPlane :: pub shape: PlaneShape
+pub struct Columns
+pub struct Columns :: pub icon: bool
+pub struct Columns :: pub mark: bool
 pub struct ComboBoxStyle
 pub struct ComboBoxStyle :: pub disabled: f32
 pub struct ComboBoxStyle :: pub field: BoxStyle
@@ -3105,6 +3159,11 @@ pub struct LengthStats :: pub nonfinite: u64
 pub struct LengthWarning
 pub struct LengthWarning :: pub issue: LengthIssue
 pub struct LengthWarning :: pub node: NodeId
+pub struct Level
+pub struct Level :: pub open: StateId
+pub struct Level :: pub panel: NodeId
+pub struct Level :: pub parent: Option<(usize, usize)>
+pub struct Level :: pub rows: Vec<Row>
 pub struct LinkBox
 pub struct LinkBox :: pub link: u16
 pub struct LinkBox :: pub rect: Rect
@@ -3127,6 +3186,10 @@ pub struct LocalConstraints :: pub min_width: f32
 pub struct LongPressSample
 pub struct LongPressSample :: pub at: Vec2
 pub struct LookTransition
+pub struct MarkCell
+pub struct MarkCell :: pub cell: StateId
+pub struct MarkCell :: pub glyph: NodeId
+pub struct MarkCell :: pub radio: bool
 pub struct MarkState
 pub struct MarkState :: pub active: bool
 pub struct MarkState :: pub caret_on: bool
@@ -3145,6 +3208,31 @@ pub struct Measured
 pub struct Measured :: pub h: f32
 pub struct Measured :: pub min_w: f32
 pub struct Measured :: pub w: f32
+pub struct MenuBarStyle
+pub struct MenuBarStyle :: pub bar: BoxStyle
+pub struct MenuBarStyle :: pub disabled: f32
+pub struct MenuBarStyle :: pub font_size: f32
+pub struct MenuBarStyle :: pub gap: f32
+pub struct MenuBarStyle :: pub highlight: BoxStyle
+pub struct MenuBarStyle :: pub ink: Rgba
+pub struct MenuBarStyle :: pub menu: MenuStyle
+pub struct MenuBarStyle :: pub padding: Inset
+pub struct MenuBarStyle :: pub title_padding: Inset
+pub struct MenuState
+pub struct MenuState :: pub levels: Vec<Level>
+pub struct MenuStyle
+pub struct MenuStyle :: pub disabled: f32
+pub struct MenuStyle :: pub font_size: f32
+pub struct MenuStyle :: pub highlight: BoxStyle
+pub struct MenuStyle :: pub ink: Rgba
+pub struct MenuStyle :: pub item_padding: Inset
+pub struct MenuStyle :: pub min_width: f32
+pub struct MenuStyle :: pub padding: Inset
+pub struct MenuStyle :: pub panel: BoxStyle
+pub struct MenuStyle :: pub placement: Anchoring
+pub struct MenuStyle :: pub quiet: Rgba
+pub struct MenuStyle :: pub rule: Rgba
+pub struct MenuStyle :: pub shadow: Option<Shadow>
 pub struct Meter
 pub struct Meter :: pub ink: MeterInk
 pub struct Meter :: pub kind: MeterKind
@@ -3159,6 +3247,9 @@ pub struct MeterInk :: pub mark: Rgba
 pub struct MeterInk :: pub needle: Rgba
 pub struct MeterInk :: pub track: Rgba
 pub struct MeterInk :: pub warn: Rgba
+pub struct Mnemonic
+pub struct Mnemonic :: pub key: Option<(Range<usize>, char)>
+pub struct Mnemonic :: pub text: String
 pub struct Modifiers
 pub struct Modifiers :: pub alt: bool
 pub struct Modifiers :: pub control: bool
@@ -3347,6 +3438,26 @@ pub struct ReorderLift :: pub row: NodeId
 pub struct ReorderLift :: pub to: usize
 pub struct Request
 pub struct RouterView<R>
+pub struct Row
+pub struct Row :: pub enabled: bool
+pub struct Row :: pub key: String
+pub struct Row :: pub label: NodeId
+pub struct Row :: pub lit: StateId
+pub struct Row :: pub mark: Option<MarkCell>
+pub struct Row :: pub mnemonic: Mnemonic
+pub struct Row :: pub node: NodeId
+pub struct Row :: pub pick: Option<Pick>
+pub struct Row :: pub request: TextRequest
+pub struct Row :: pub section: u32
+pub struct Row :: pub sub: Option<usize>
+pub struct RowSpec<'a>
+pub struct RowSpec<'a> :: pub enabled: bool
+pub struct RowSpec<'a> :: pub icon: Option<&'a dyn Fn(&mut BuildCx<'_>)>
+pub struct RowSpec<'a> :: pub label: &'a str
+pub struct RowSpec<'a> :: pub mark: Option<Mark>
+pub struct RowSpec<'a> :: pub pick: Option<Pick>
+pub struct RowSpec<'a> :: pub shortcut: Option<&'a str>
+pub struct RowSpec<'a> :: pub submenu: bool
 pub struct SceneFill<'a>
 pub struct SceneLabel
 pub struct SceneLabel :: pub at: [f32; 3]
@@ -3664,6 +3775,16 @@ pub struct Timing
 pub struct Timing :: pub delay: Duration
 pub struct Timing :: pub pace: Pace
 pub struct Timing :: pub reduced: ReducedMotion
+pub struct Title
+pub struct Title :: pub enabled: bool
+pub struct Title :: pub label: NodeId
+pub struct Title :: pub lit: StateId
+pub struct Title :: pub menu: Rc<MenuState>
+pub struct Title :: pub mnemonic: Mnemonic
+pub struct Title :: pub node: NodeId
+pub struct Title :: pub request: TextRequest
+pub struct TitleLook
+pub struct TitleLook :: pub node: Handle
 pub struct TooltipParts(Rc<TipState>)
 pub struct TooltipStyle
 pub struct TooltipStyle :: pub bubble: BoxStyle
@@ -3877,6 +3998,7 @@ pub type AcrossWatch = Box<dyn FnMut(&mut StructureCx<'_>, AcrossView, &[(usize,
 pub type AnimationEndHandler = Box<dyn FnOnce(&AnimationEnd, &mut crate::state::StateStore)>
 pub type Answer = Option<usize>
 pub type Cleanup = Box<dyn FnOnce()>
+pub type Close = Rc<RefCell<dyn FnMut(&mut EventCx<'_>)>>
 pub type Commit = Box<dyn FnMut(&mut EventCx<'_>, &str)>
 pub type Continuation = Box<dyn FnOnce(&mut UpdateCx<'_>)>
 pub type ItemBuilder = Box<dyn FnMut(usize, &mut BuildCx<'_>)>
@@ -3885,6 +4007,7 @@ pub type KeyOf = Box<dyn Fn(usize) -> ItemKey>
 pub type LineNames = Vec<(Box<str>, u16)>
 pub type NoticeHandler = Box<dyn FnMut(&Notice, &mut StateStore)>
 pub type Pick = Box<dyn FnMut(&mut EventCx<'_>, usize)>
+pub type Pick = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, bool)>>
 pub type PickSink = Box<dyn FnMut(&mut EventCx<'_>, Rgba)>
 pub type PointerHandler = Box<dyn FnMut(&mut EventCx<'_>)>
 pub type Report = Box<dyn FnMut(&mut EventCx<'_>, &str)>
@@ -3898,8 +4021,10 @@ pub use anchored::
 pub use animation::
 pub use asset::
 pub use backdrop::
+pub use bar::
 pub use binding::
 pub use border::BorderLook
+pub use build::
 pub use check_mark::
 pub use clipboard::
 pub use component::
