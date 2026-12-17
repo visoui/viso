@@ -2,16 +2,16 @@
 //! pick runs its item and closes it, a check item reports its new state, an
 //! item's own items open beside it, and the keys move through it; a
 //! `ContextMenu` opens at a secondary press; a `MenuBar`'s titles open
-//! their menus, the pointer crossing to the next; items of a `for` follow
-//! their list.
+//! their menus, the pointer crossing to the next, and Alt with a title's
+//! access key opens its; items of a `for` follow their list.
 #![cfg(feature = "headless")]
 
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, drive_scripted};
+use viso::__test_support::{DrivenApp, drive_scripted, set_alt_access};
 use viso::platform::{
     KeyCode as Key, Modifiers as RawModifiers, PointerButtons as RawButtons,
-    PointerPhase as RawPhase, RawEvent, RawKey, RawPointer, WindowId,
+    PointerPhase as RawPhase, RawEvent, RawKey, RawPointer, RawText, WindowId,
 };
 use viso::prelude::*;
 use viso::ui::{NodeId, NodeStore, Role, WindowConfig};
@@ -53,9 +53,9 @@ viso::component! {
                     }
                     MenuBar {
                         width: 300dp;
-                        MenuItem("File") {
+                        MenuItem("&File") {
                             MenuItem("New") {}
-                            MenuItem("Open") { on triggered { opened = "file"; } }
+                            MenuItem("&Open") { on triggered { opened = "file"; } }
                         }
                         MenuItem("View") {
                             MenuItem("Zoom") {}
@@ -153,6 +153,42 @@ fn key(code: Key) -> Vec<RawEvent> {
         })
     };
     vec![raw(true), raw(false), redraw(), redraw()]
+}
+
+/// `code` pressed with Alt held.
+fn alt_key(code: Key) -> Vec<RawEvent> {
+    let raw = |code: Key, pressed, alt| {
+        RawEvent::Key(RawKey {
+            window: WIN,
+            code,
+            logical: code.us_char(),
+            pressed,
+            repeat: false,
+            modifiers: RawModifiers {
+                alt,
+                ..RawModifiers::default()
+            },
+        })
+    };
+    vec![
+        raw(Key::AltLeft, true, true),
+        raw(code, true, true),
+        raw(code, false, true),
+        raw(Key::AltLeft, false, false),
+        redraw(),
+        redraw(),
+    ]
+}
+
+fn typed(text: &str) -> Vec<RawEvent> {
+    vec![
+        RawEvent::Text(RawText {
+            window: WIN,
+            text: text.to_owned(),
+        }),
+        redraw(),
+        redraw(),
+    ]
 }
 
 /// Frames for `ms` milliseconds, a wakeup before each.
@@ -352,4 +388,15 @@ fn items_of_a_for_follow_their_list() {
     let two = middle(&app, "Two");
     let app = run(&[click(more), click(edit), click(two)]);
     assert!(marked(&app, 4), "and picks");
+}
+
+#[test]
+fn alt_and_a_titles_access_key_open_its_menu_and_a_letter_picks() {
+    set_alt_access(Some(true));
+    let app = run(&[alt_key(Key::F)]);
+    assert!(shows(&app, "Open"), "Alt+F opens File");
+    let app = run(&[alt_key(Key::F), typed("o")]);
+    assert!(marked(&app, 5), "O picks Open");
+    assert!(!shows(&app, "Open"));
+    set_alt_access(None);
 }
