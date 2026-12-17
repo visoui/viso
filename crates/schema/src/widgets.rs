@@ -359,6 +359,32 @@ const WHEEL_PICKER: &[WidgetProperty] = &[
     prop("label", "String").localizable(),
 ];
 
+/// A `RangeCalendar`'s picked `value` range, the first and last days it
+/// lets be picked, the fewest and most days a range holds, whether ISO week
+/// numbers lead its weeks, and the `label` that names it.
+const RANGE_CALENDAR: &[WidgetProperty] = &[
+    two_way("value", "Option<DateRange>"),
+    prop("min", "Option<Date>"),
+    prop("max", "Option<Date>"),
+    prop("min_days", "U32"),
+    prop("max_days", "U32"),
+    prop("week_numbers", "Bool"),
+    prop("label", "String").localizable(),
+];
+
+/// A `DateRangePicker`'s range calendar's, and what its field shows before
+/// a range is picked.
+const DATE_RANGE_PICKER: &[WidgetProperty] = &[
+    two_way("value", "Option<DateRange>"),
+    prop("min", "Option<Date>"),
+    prop("max", "Option<Date>"),
+    prop("min_days", "U32"),
+    prop("max_days", "U32"),
+    prop("week_numbers", "Bool"),
+    prop("placeholder", "String").localizable(),
+    prop("label", "String").localizable(),
+];
+
 /// A `SearchField`'s `value` — its query — the `suggestions` it shows, how
 /// long the typing rests before the query is reported (`debounce`), what it
 /// shows while empty, and the `label` that names it.
@@ -713,6 +739,7 @@ const CHOSEN_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChosenChang
 const TAGS_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "TagsChanged")];
 const DATE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "DateChanged")];
 const TIME_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "TimeChanged")];
+const RANGE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "DateRangeChanged")];
 const CURRENT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("current_changed", "SelectionChanged")];
 const SHEET_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ToggleChanged"),
@@ -1014,6 +1041,20 @@ pub const STANDARD: &[NativeWidget] = &[
         &[WHEEL_PICKER, LAYOUT, TRANSFORM, FOCUS],
     )
     .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
+    .interactive(),
+    layout(
+        "RangeCalendar",
+        COLUMN,
+        &[RANGE_CALENDAR, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[RANGE_EVENTS, STANDARD_EVENTS])
+    .interactive(),
+    layout(
+        "DateRangePicker",
+        COLUMN,
+        &[DATE_RANGE_PICKER, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[RANGE_EVENTS, STANDARD_EVENTS])
     .interactive(),
     layout(
         "SearchField",

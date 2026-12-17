@@ -48,6 +48,8 @@ kinds! {
     DatePicker: Some(values::date_picker_parts), None;
     TimePicker: Some(values::time_picker_parts), None;
     WheelPicker: Some(values::wheel_picker_parts), None;
+    RangeCalendar: Some(values::range_calendar_parts), None;
+    DateRangePicker: Some(values::date_range_picker_parts), None;
     SearchField: Some(values::search_parts), None;
     CodeField: Some(values::code_parts), None;
     Tooltip: Some(values::tooltip_parts), None;

@@ -260,6 +260,8 @@ impl Content {
             Content::Days(d) => {
                 f(&mut d.accent);
                 f(&mut d.hover_fill);
+                f(&mut d.band_fill);
+                f(&mut d.end_fill);
             }
             _ => {}
         }

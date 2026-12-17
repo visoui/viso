@@ -47,7 +47,7 @@ use crate::LengthToken;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::calendar::{Date, NO_DATE, Weekday};
+use crate::calendar::{Date, DateRange, NO_DATE};
 use crate::{
     Align, AnchorAlign, Anchoring, Axis, BoxStyle, BuildCx, Component, DispatchPhase, EventCx,
     FlexStyle, FontSize, Inset, InteractionStyle, Justify, Key, LeafStyle, Length, NodeId,
@@ -55,7 +55,10 @@ use crate::{
     StateId, StateValue, TextRequest, TextStyle,
 };
 
-use super::month::{Calendar, CalendarStyle, DateNames, Month, calendar};
+use super::month::{
+    Calendar, CalendarStyle, DateNames, Month, RangeCalendar, calendar, calendar_options,
+    range_calendar,
+};
 use crate::glyphs::calendar_glyph;
 
 /// What runs with a picked date.
@@ -172,47 +175,7 @@ impl DatePicker {
         self
     }
 
-    /// Let no day before `date` be picked.
-    pub fn min(mut self, date: Date) -> Self {
-        self.calendar = self.calendar.min(date);
-        self
-    }
-
-    /// Let no day after `date` be picked.
-    pub fn max(mut self, date: Date) -> Self {
-        self.calendar = self.calendar.max(date);
-        self
-    }
-
-    /// Let no day be picked that `refuse` refuses.
-    pub fn unavailable(mut self, refuse: impl Fn(Date) -> bool + 'static) -> Self {
-        self.calendar = self.calendar.unavailable(refuse);
-        self
-    }
-
-    /// Start the calendar's weeks on `day` rather than the locale's first.
-    pub fn first_weekday(mut self, day: Weekday) -> Self {
-        self.calendar = self.calendar.first_weekday(day);
-        self
-    }
-
-    /// Lead the calendar's weeks with their ISO week numbers.
-    pub fn week_numbers(mut self, on: bool) -> Self {
-        self.calendar = self.calendar.week_numbers(on);
-        self
-    }
-
-    /// Ring `date` as today rather than the system clock's.
-    pub fn today(mut self, date: Date) -> Self {
-        self.calendar = self.calendar.today(date);
-        self
-    }
-
-    /// Name the months and days, and write dates, as `names` do.
-    pub fn names(mut self, names: DateNames) -> Self {
-        self.calendar = self.calendar.names(names);
-        self
-    }
+    calendar_options!(calendar);
 
     /// What the field shows before a date is picked (default "Select a
     /// date").
@@ -319,196 +282,337 @@ impl Picker {
     }
 }
 
+/// What a date picker or a date range picker builds its field and panel
+/// with.
+struct Field<'a> {
+    label: &'a str,
+    placeholder: &'a str,
+    names: &'a DateNames,
+    style: DatePickerStyle,
+    /// The date, or the range's first day, and the range's last.
+    start: StateId,
+    end: Option<StateId>,
+}
+
+/// Builds a picker's field and the panel below it, the calendar `inner`
+/// builds in the panel.
+fn build_field(
+    cx: &mut BuildCx<'_>,
+    f: Field<'_>,
+    inner: impl FnOnce(&mut BuildCx<'_>) -> Rc<Month>,
+) {
+    let style = f.style;
+    let (value, end) = (f.start, f.end);
+    let open_cell = cx.state(StateValue::Bool(false));
+    let hover_cell = cx.state(StateValue::Bool(false));
+    let names = f.names.clone();
+    let mut parts = None;
+    // The field is as tall as its line, the calendar as big as its month;
+    // a fill height would share out a taller parent's room between them.
+    let wrapper = cx.flex(
+        FlexStyle {
+            axis: Axis::Column,
+            align: Align::Start,
+            size: Sizing {
+                width: Length::fill(),
+                height: Length::Fit,
+            },
+            ..FlexStyle::default()
+        },
+        |cx| {
+            let mut text = None;
+            let field = cx.flex(
+                FlexStyle {
+                    axis: Axis::Row,
+                    gap: LengthToken::SpacingMedium.dp(),
+                    padding: style.field_padding,
+                    align: Align::Center,
+                    justify: Justify::Start,
+                    style: style.field,
+                    size: Sizing {
+                        width: Length::fill(),
+                        height: Length::Fit,
+                    },
+                },
+                |cx| {
+                    let leaf = cx.leaf(LeafStyle {
+                        size: Sizing {
+                            width: Length::Fit,
+                            height: Length::Fit,
+                        },
+                        style: BoxStyle::NONE,
+                    });
+                    cx.text_request(leaf, line("", style.font_size, style.ink));
+                    text = Some(leaf.id());
+                    calendar_glyph(cx, style.quiet);
+                },
+            );
+            cx.unhit_below(field);
+            let mut month = None;
+            let panel = cx.flex(
+                FlexStyle {
+                    axis: Axis::Column,
+                    padding: style.padding,
+                    style: style.panel,
+                    size: Sizing {
+                        width: Length::Fit,
+                        height: Length::Fit,
+                    },
+                    ..FlexStyle::default()
+                },
+                |cx| month = Some(inner(cx)),
+            );
+            parts = Some((field, text.expect("built"), panel, month.expect("built")));
+        },
+    );
+    let (field, text, panel, month) = parts.expect("built");
+    cx.anchored(
+        panel,
+        field,
+        Anchoring {
+            side: Side::Bottom,
+            align: AnchorAlign::Start,
+            offset: 0.0,
+            ..Anchoring::default()
+        },
+    );
+    if let Some(shadow) = style.shadow {
+        cx.shadow(panel, shadow);
+    }
+    cx.light_dismiss(panel);
+    cx.set_hidden(panel, true);
+    cx.semantics(
+        panel,
+        Semantics::role(Role::Dialog).with_label(f.label.to_owned()),
+    );
+    cx.focusable(field, true);
+    cx.bind_semantic_state(field, move |cx| SemanticState {
+        expanded: Some(matches!(cx.get(open_cell), Some(StateValue::Bool(true)))),
+        ..SemanticState::default()
+    });
+    cx.interaction_style(
+        field,
+        InteractionStyle {
+            resting: style.field,
+            hover: style.field_hover,
+            pressed: style.field_hover,
+            pressed_cell: Some(open_cell),
+            hover_cell: Some(hover_cell),
+        },
+    );
+    let picker = Rc::new(Picker {
+        field: field.id(),
+        panel: panel.id(),
+        open_cell,
+        open: Cell::new(false),
+        month: RefCell::new(Some(month)),
+    });
+    // A pick closes the panel, then reports.
+    {
+        let p = Rc::clone(&picker);
+        if let Some(month) = picker.month.borrow().as_ref() {
+            *month.done.borrow_mut() = Some(Box::new(move |ev: &mut EventCx<'_>| p.close(ev)));
+        }
+    }
+    let label = f.label.to_owned();
+    let placeholder = f.placeholder.to_owned();
+    cx.structure(|s| {
+        let show = move |s: &mut crate::StructureCx<'_>| {
+            let date = Date::of_state(s.states.get(value));
+            let last = end.map(|e| Date::of_state(s.states.get(e)));
+            let (shown, ink, said) = match (date, last) {
+                (Some(a), Some(Some(b))) => {
+                    let range = DateRange::new(a, b);
+                    (
+                        (names.range)(&names, range),
+                        style.ink,
+                        Some((names.long_range)(&names, range)),
+                    )
+                }
+                // A range whose end is still to be picked.
+                (Some(a), Some(None)) => (
+                    format!("{} –", (names.short)(&names, a)),
+                    style.quiet,
+                    Some((names.long)(&names, a)),
+                ),
+                (Some(d), None) => (
+                    (names.short)(&names, d),
+                    style.ink,
+                    Some((names.long)(&names, d)),
+                ),
+                (None, _) => (placeholder.clone(), style.quiet, None),
+            };
+            s.store.set_text(text, line(&shown, style.font_size, ink));
+            let mut semantics = Semantics::role(Role::ComboBox).with_label(label.clone());
+            semantics.value = said;
+            s.store.set_semantics(field.id(), semantics);
+        };
+        show(s);
+        let mut deps = vec![value];
+        deps.extend(end);
+        s.store
+            .add_structure_hook(field.id(), deps, move |s, _| show(s));
+    });
+    let p = Rc::clone(&picker);
+    cx.on_pointer(field, move |ev| {
+        if ev.phase() == DispatchPhase::Capture {
+            return;
+        }
+        let Some(pointer) = ev.pointer().copied() else {
+            return;
+        };
+        match pointer.phase {
+            PointerPhase::Enter => {
+                ev.set(hover_cell, StateValue::Bool(true));
+            }
+            PointerPhase::Leave => {
+                ev.set(hover_cell, StateValue::Bool(false));
+            }
+            PointerPhase::Down if pointer.buttons.contains(PointerButtons::PRIMARY) => {
+                if p.open.get() {
+                    p.close(ev);
+                } else {
+                    p.open(ev);
+                }
+            }
+            _ => {}
+        }
+    });
+    let p = Rc::clone(&picker);
+    cx.on_key(panel, move |ev| {
+        if ev.dismissed() {
+            p.close(ev);
+        }
+    });
+    let p = Rc::clone(&picker);
+    cx.on_key(wrapper, move |ev| p.key(ev));
+}
+
 impl Component for DatePicker {
     fn build(&self, cx: &mut BuildCx<'_>) {
-        let style = self.style;
         let value = self.calendar.cell.unwrap_or_else(|| {
             cx.state(StateValue::Int(
                 self.calendar.value.map_or(NO_DATE, Date::days),
             ))
         });
-        let open_cell = cx.state(StateValue::Bool(false));
-        let hover_cell = cx.state(StateValue::Bool(false));
-        let names = self.calendar.names.clone();
-        let mut parts = None;
-        // The field is as tall as its line, the calendar as big as its month;
-        // a fill height would share out a taller parent's room between them.
-        let wrapper = cx.flex(
-            FlexStyle {
-                axis: Axis::Column,
-                align: Align::Start,
-                size: Sizing {
-                    width: Length::fill(),
-                    height: Length::Fit,
-                },
-                ..FlexStyle::default()
-            },
-            |cx| {
-                let mut text = None;
-                let field = cx.flex(
-                    FlexStyle {
-                        axis: Axis::Row,
-                        gap: LengthToken::SpacingMedium.dp(),
-                        padding: style.field_padding,
-                        align: Align::Center,
-                        justify: Justify::Start,
-                        style: style.field,
-                        size: Sizing {
-                            width: Length::fill(),
-                            height: Length::Fit,
-                        },
-                    },
-                    |cx| {
-                        let leaf = cx.leaf(LeafStyle {
-                            size: Sizing {
-                                width: Length::Fit,
-                                height: Length::Fit,
-                            },
-                            style: BoxStyle::NONE,
-                        });
-                        cx.text_request(leaf, line("", style.font_size, style.ink));
-                        text = Some(leaf.id());
-                        calendar_glyph(cx, style.quiet);
-                    },
-                );
-                cx.unhit_below(field);
-                let mut month = None;
-                let panel = cx.flex(
-                    FlexStyle {
-                        axis: Axis::Column,
-                        padding: style.padding,
-                        style: style.panel,
-                        size: Sizing {
-                            width: Length::Fit,
-                            height: Length::Fit,
-                        },
-                        ..FlexStyle::default()
-                    },
-                    |cx| {
-                        let inner = Calendar {
-                            label: self.calendar.label.clone(),
-                            value: self.calendar.value,
-                            cell: Some(value),
-                            min: self.calendar.min,
-                            max: self.calendar.max,
-                            unavailable: self.calendar.unavailable.clone(),
-                            first_weekday: self.calendar.first_weekday,
-                            week_numbers: self.calendar.week_numbers,
-                            today: self.calendar.today,
-                            names: names.clone(),
-                            style: style.calendar,
-                            on_change: Rc::new(RefCell::new(None)),
-                        };
-                        month = Some((inner.build_month(cx), Rc::clone(&inner.on_change)));
-                    },
-                );
-                parts = Some((field, text.expect("built"), panel, month.expect("built")));
-            },
-        );
-        let (field, text, panel, (month, picked)) = parts.expect("built");
-        cx.anchored(
-            panel,
-            field,
-            Anchoring {
-                side: Side::Bottom,
-                align: AnchorAlign::Start,
-                offset: 0.0,
-                ..Anchoring::default()
-            },
-        );
-        if let Some(shadow) = style.shadow {
-            cx.shadow(panel, shadow);
-        }
-        cx.light_dismiss(panel);
-        cx.set_hidden(panel, true);
-        cx.semantics(
-            panel,
-            Semantics::role(Role::Dialog).with_label(self.calendar.label.clone()),
-        );
-        cx.focusable(field, true);
-        cx.bind_semantic_state(field, move |cx| SemanticState {
-            expanded: Some(matches!(cx.get(open_cell), Some(StateValue::Bool(true)))),
-            ..SemanticState::default()
+        let field = Field {
+            label: &self.calendar.label,
+            placeholder: &self.placeholder,
+            names: &self.calendar.names,
+            style: self.style,
+            start: value,
+            end: None,
+        };
+        build_field(cx, field, |cx| {
+            self.calendar
+                .inner(value, self.style.calendar, Rc::clone(&self.on_change))
+                .build_month(cx)
         });
-        cx.interaction_style(
-            field,
-            InteractionStyle {
-                resting: style.field,
-                hover: style.field_hover,
-                pressed: style.field_hover,
-                pressed_cell: Some(open_cell),
-                hover_cell: Some(hover_cell),
-            },
-        );
-        let picker = Rc::new(Picker {
-            field: field.id(),
-            panel: panel.id(),
-            open_cell,
-            open: Cell::new(false),
-            month: RefCell::new(Some(month)),
+    }
+}
+
+/// A field showing a range of dates that opens a range calendar to pick
+/// another. Construct one with [`date_range_picker`].
+///
+/// The field shows the range in brief ([`DateNames::range`]), or a
+/// placeholder before one is picked, and opens and closes as a
+/// [`DatePicker`]'s does. The panel's [`RangeCalendar`] picks the range: a
+/// first press its start, a second its end, which closes the panel.
+pub struct DateRangePicker {
+    range: RangeCalendar,
+    placeholder: String,
+    style: DatePickerStyle,
+}
+
+/// A date range picker named `label` with no range picked.
+pub fn date_range_picker(label: impl Into<String>) -> DateRangePicker {
+    DateRangePicker {
+        range: range_calendar(label),
+        placeholder: "Select dates".to_owned(),
+        style: DatePickerStyle::default(),
+    }
+}
+
+impl DateRangePicker {
+    /// Run `handler` with each range picked.
+    pub fn on_change(mut self, handler: impl FnMut(&mut EventCx<'_>, DateRange) + 'static) -> Self {
+        self.range = self.range.on_change(handler);
+        self
+    }
+
+    /// Start with `range` picked.
+    pub fn value(mut self, range: DateRange) -> Self {
+        self.range = self.range.value(range);
+        self
+    }
+
+    /// The range it starts with.
+    pub fn range(&self) -> Option<DateRange> {
+        self.range.range()
+    }
+
+    /// Keep the range in `start` and `end` ([`RangeCalendar::bind`]).
+    pub fn bind(mut self, start: StateId, end: StateId) -> Self {
+        self.range = self.range.bind(start, end);
+        self
+    }
+
+    /// Let no range hold fewer than `days` days.
+    pub fn min_days(mut self, days: u32) -> Self {
+        self.range = self.range.min_days(days);
+        self
+    }
+
+    /// Let no range hold more than `days` days.
+    pub fn max_days(mut self, days: u32) -> Self {
+        self.range = self.range.max_days(days);
+        self
+    }
+
+    calendar_options!(range.calendar);
+
+    /// What the field shows before a range is picked (default "Select
+    /// dates").
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        self.placeholder = text.into();
+        self
+    }
+
+    /// Replace the whole [`DatePickerStyle`].
+    pub fn style(mut self, style: DatePickerStyle) -> Self {
+        self.style = style;
+        self
+    }
+}
+
+impl Component for DateRangePicker {
+    fn build(&self, cx: &mut BuildCx<'_>) {
+        let calendar = &self.range.calendar;
+        let start = calendar.cell.unwrap_or_else(|| {
+            cx.state(StateValue::Int(calendar.value.map_or(NO_DATE, Date::days)))
         });
-        // A pick closes the panel, then reports.
-        {
-            let p = Rc::clone(&picker);
-            let report = Rc::clone(&self.on_change);
-            *picked.borrow_mut() = Some(Box::new(move |ev: &mut EventCx<'_>, date: Date| {
-                p.close(ev);
-                if let Some(f) = report.borrow_mut().as_mut() {
-                    f(ev, date);
-                }
-            }));
-        }
-        let label = self.calendar.label.clone();
-        let placeholder = self.placeholder.clone();
-        cx.structure(|s| {
-            let show = move |s: &mut crate::StructureCx<'_>| {
-                let date = Date::of_state(s.states.get(value));
-                let (shown, ink) = match date {
-                    Some(d) => ((names.short)(&names, d), style.ink),
-                    None => (placeholder.clone(), style.quiet),
-                };
-                s.store.set_text(text, line(&shown, style.font_size, ink));
-                let mut semantics = Semantics::role(Role::ComboBox).with_label(label.clone());
-                semantics.value = date.map(|d| (names.long)(&names, d));
-                s.store.set_semantics(field.id(), semantics);
+        let end = self.range.end_cell.unwrap_or_else(|| {
+            cx.state(StateValue::Int(self.range.end.map_or(NO_DATE, Date::days)))
+        });
+        let field = Field {
+            label: &calendar.label,
+            placeholder: &self.placeholder,
+            names: &calendar.names,
+            style: self.style,
+            start,
+            end: Some(end),
+        };
+        build_field(cx, field, |cx| {
+            let inner = RangeCalendar {
+                calendar: calendar.inner(start, self.style.calendar, Rc::new(RefCell::new(None))),
+                end_cell: Some(end),
+                end: self.range.end,
+                min_days: self.range.min_days,
+                max_days: self.range.max_days,
+                on_change: Rc::clone(&self.range.on_change),
             };
-            show(s);
-            s.store
-                .add_structure_hook(field.id(), [value], move |s, _| show(s));
+            inner.build_range(cx, Some(end))
         });
-        let p = Rc::clone(&picker);
-        cx.on_pointer(field, move |ev| {
-            if ev.phase() == DispatchPhase::Capture {
-                return;
-            }
-            let Some(pointer) = ev.pointer().copied() else {
-                return;
-            };
-            match pointer.phase {
-                PointerPhase::Enter => {
-                    ev.set(hover_cell, StateValue::Bool(true));
-                }
-                PointerPhase::Leave => {
-                    ev.set(hover_cell, StateValue::Bool(false));
-                }
-                PointerPhase::Down if pointer.buttons.contains(PointerButtons::PRIMARY) => {
-                    if p.open.get() {
-                        p.close(ev);
-                    } else {
-                        p.open(ev);
-                    }
-                }
-                _ => {}
-            }
-        });
-        let p = Rc::clone(&picker);
-        cx.on_key(panel, move |ev| {
-            if ev.dismissed() {
-                p.close(ev);
-            }
-        });
-        let p = Rc::clone(&picker);
-        cx.on_key(wrapper, move |ev| p.key(ev));
     }
 }
 

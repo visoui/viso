@@ -2336,6 +2336,10 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
     fn dated(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
         let kind = control.kind;
         let time = kind == ControlKind::TimePicker;
+        let ranged = matches!(
+            kind,
+            ControlKind::RangeCalendar | ControlKind::DateRangePicker
+        );
         let shown = |v: &Value| {
             if time {
                 time_text(v, true)
@@ -2343,18 +2347,20 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 date_text(v)
             }
         };
-        let value = self
-            .bind(
-                wires,
-                control.value,
-                Prop::Dated("value"),
-                "the date or time",
-                at,
-            )
-            .and_then(|f| match f {
-                Fixed::Value(v) => shown(&v),
-                _ => None,
-            });
+        let (value, end) = match self.bind(
+            wires,
+            control.value,
+            Prop::Dated("value"),
+            "the date, time or range",
+            at,
+        ) {
+            Some(Fixed::Value(v)) if ranged => match v.fields() {
+                Some([a, b]) => (date_text(a), date_text(b)),
+                _ => (None, None),
+            },
+            Some(Fixed::Value(v)) => (shown(&v), None),
+            _ => (None, None),
+        };
         let mut bound = |this: &mut Self, entry, prop, what| {
             this.bind(wires, entry, prop, what, at)
                 .and_then(|f| match f {
@@ -2377,15 +2383,43 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 .map(|f| f.text())
                 .filter(|l| !l.is_empty()),
         };
-        if kind == ControlKind::Calendar {
+        if ranged {
+            for (entry, name, prop, what) in [
+                (
+                    control.step,
+                    "data-min-days",
+                    Prop::Dated("min_days"),
+                    "the fewest days",
+                ),
+                (
+                    control.max_length,
+                    "data-max-days",
+                    Prop::Dated("max_days"),
+                    "the most days",
+                ),
+            ] {
+                if let Some(n) = self
+                    .bind(wires, entry, prop, what, at)
+                    .and_then(|f| f.int())
+                    .filter(|&n| n > 0)
+                {
+                    el.attr(name, &n.to_string());
+                }
+            }
+        }
+        if matches!(kind, ControlKind::Calendar | ControlKind::RangeCalendar) {
             el.classes.push("vx-calendar".to_owned());
             el.attr("role", "group");
             wires.push(Wire::Calendar);
+            if ranged {
+                el.attr("data-range", "true");
+            }
             if let Some(label) = &label {
                 el.attr("aria-label", label);
             }
             for (name, v) in [
                 ("data-value", &value),
+                ("data-end", &end),
                 ("data-min", &min),
                 ("data-max", &max),
             ] {
@@ -2435,7 +2469,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 el.attr("data-seconds", "true");
             }
         } else {
-            el.classes.push("vx-date".to_owned());
+            el.classes
+                .push(if ranged { "vx-date-range" } else { "vx-date" }.to_owned());
             // A date field shows the page's own format; its placeholder
             // and week numbers have no place there.
             for (entry, prop, what) in [
@@ -2452,6 +2487,31 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ] {
                 let _ = self.bind(wires, entry, prop, what, at);
             }
+        }
+        if ranged {
+            // A range as two of the page's date fields, its first day and
+            // its last, in a group named by its label.
+            el.attr("role", "group");
+            if let Some(label) = &label {
+                el.attr("aria-label", label);
+            }
+            let mut markup = String::new();
+            for (part, name, v) in [("start", "Start", &value), ("end", "End", &end)] {
+                if part == "end" {
+                    markup.push_str("<span class=\"vx-date-range-dash\">–</span>");
+                }
+                markup.push_str(&format!(
+                    "<input type=\"date\" class=\"vx-dated-input\" data-part=\"{part}\" aria-label=\"{name}\""
+                ));
+                for (attr, v) in [("value", v), ("min", &min), ("max", &max)] {
+                    if let Some(v) = v {
+                        markup.push_str(&format!(" {attr}=\"{v}\""));
+                    }
+                }
+                markup.push('>');
+            }
+            el.markup = Some(markup);
+            return;
         }
         let mut markup = format!(
             "<input type=\"{}\" class=\"vx-dated-input\"",
@@ -3561,7 +3621,11 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::SelectField => self.select_field(control, el, wires, at),
             ControlKind::MultiSelect => self.multi_select(control, el, wires, at),
             ControlKind::TagField => self.tag_field(control, el, wires, at),
-            ControlKind::Calendar | ControlKind::DatePicker | ControlKind::TimePicker => {
+            ControlKind::Calendar
+            | ControlKind::DatePicker
+            | ControlKind::TimePicker
+            | ControlKind::RangeCalendar
+            | ControlKind::DateRangePicker => {
                 self.dated(control, el, wires, at);
             }
             ControlKind::WheelPicker => self.wheel(control, el, wires, at),

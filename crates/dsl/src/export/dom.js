@@ -812,6 +812,14 @@ const tagging = (el) => {
 // (one of a month either side shows that month); the arrows move a day or
 // a week, Page Up and Page Down a month, Home and End to the week's ends,
 // Enter and Space pick. Each pick is a `viso-date` with the date.
+//
+// With `data-range` it picks the range from `data-value` to `data-end`: a
+// press starts one, a second (or a release after a drag) ends it, the days
+// between banded; while its end is picked the day under the pointer or the
+// focus previews it, and the days making it shorter than `data-min-days`
+// or longer than `data-max-days` show quieter, a press on one starting
+// again. Shift with the arrows moves the end it did not start from. Each
+// range picked is a `viso-range` with its first and last days.
 const DAY_MS = 86400000;
 const iso = (d) => d.toISOString().slice(0, 10);
 const dayOf = (s) => (s ? new Date(s + "T00:00:00Z") : null);
@@ -837,8 +845,39 @@ const calendaring = (el) => {
   const head = new Intl.DateTimeFormat(lang, { weekday: "narrow", timeZone: "UTC" });
   const today = () => { const n = new Date(); return new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())); };
   const firstDay = weekStart(lang);
+  const ranged = () => el.dataset.range === "true";
   const off = (d) => (el.dataset.min && iso(d) < el.dataset.min) || (el.dataset.max && iso(d) > el.dataset.max);
+  const span = (a, b) => Math.abs(b - a) / DAY_MS + 1;
+  const fits = (a, b) => {
+    const n = span(a, b);
+    return n >= Number(el.dataset.minDays || 1) && n <= Number(el.dataset.maxDays || Infinity);
+  };
+  // The range's start while its end is still to be picked.
+  const picking = () => (ranged() && el.dataset.value && !el.dataset.end ? dayOf(el.dataset.value) : null);
   el.$focus = null;
+  el.$preview = null;
+  // Marks each day: picked, in the range or its preview, today, refused.
+  el.$mark = () => {
+    const value = el.dataset.value || null;
+    const end = ranged() ? el.dataset.end || null : null;
+    const anchor = picking();
+    const preview = anchor && el.$preview && !off(el.$preview) && fits(anchor, el.$preview) ? iso(el.$preview) : null;
+    const [lo, hi] = end ? [value, end] : preview ? [value, preview].sort() : [null, null];
+    for (const b of el.querySelectorAll(".vx-cal-day")) {
+      const day = b.dataset.day;
+      const d = dayOf(day);
+      const ends = day === value || (end && day === end);
+      const within = lo && day >= lo && day <= hi;
+      b.setAttribute("aria-selected", ends || (end && within) ? "true" : "false");
+      b.classList.toggle("vx-cal-band", Boolean(within));
+      b.classList.toggle("vx-cal-preview", Boolean(preview && within));
+      b.classList.toggle("vx-cal-first", Boolean(within && day === lo));
+      b.classList.toggle("vx-cal-last", Boolean(within && day === hi));
+      b.classList.toggle("vx-cal-near", Boolean(anchor && day !== value && !fits(anchor, d)));
+      if (day === iso(today())) b.setAttribute("aria-current", "date");
+      b.disabled = Boolean(off(d));
+    }
+  };
   el.$render = (focus) => {
     const value = dayOf(el.dataset.value);
     const shown = dayOf(el.dataset.shown) || value || today();
@@ -860,6 +899,7 @@ const calendaring = (el) => {
     grid.className = "vx-cal-grid";
     grid.setAttribute("role", "grid");
     grid.setAttribute("aria-label", title.format(first));
+    if (ranged()) grid.setAttribute("aria-multiselectable", "true");
     const weeks = el.dataset.weeks === "true";
     const heads = grid.insertRow();
     if (weeks) heads.append(Object.assign(document.createElement("th"), { className: "vx-cal-week" }));
@@ -886,9 +926,6 @@ const calendaring = (el) => {
         b.setAttribute("aria-label", long.format(d));
         b.tabIndex = iso(d) === iso(want) ? 0 : -1;
         if (d.getUTCMonth() !== first.getUTCMonth()) b.classList.add("vx-cal-other");
-        if (value && iso(d) === iso(value)) b.setAttribute("aria-selected", "true");
-        if (iso(d) === iso(today())) b.setAttribute("aria-current", "date");
-        if (off(d)) b.disabled = true;
         cell.append(b);
       }
     }
@@ -897,18 +934,49 @@ const calendaring = (el) => {
       if (any) any.tabIndex = 0;
     }
     el.append(bar, grid);
+    el.$mark();
   };
   const go = (d, focus) => {
-    el.dataset.shown = iso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)));
+    const month = iso(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)));
     el.$focus = d;
-    el.$render(d);
+    if (!el.querySelector(`.vx-cal-day[data-day="${iso(d)}"]:not(.vx-cal-other)`)) {
+      el.dataset.shown = month;
+      el.$render(d);
+    } else {
+      for (const b of el.querySelectorAll(".vx-cal-day")) b.tabIndex = b.dataset.day === iso(d) ? 0 : -1;
+      el.$mark();
+    }
     if (focus) el.querySelector(`.vx-cal-day[data-day="${iso(d)}"]`)?.focus();
   };
+  const settle = (a, b) => {
+    const [lo, hi] = a <= b ? [a, b] : [b, a];
+    el.dataset.value = iso(lo);
+    el.dataset.end = iso(hi);
+    el.$preview = null;
+    el.dispatchEvent(new CustomEvent("viso-range", { detail: [lo, hi] }));
+  };
+  let pressed = null;
   const pick = (d) => {
     if (off(d)) return;
-    el.dataset.value = iso(d);
+    if (!ranged()) {
+      el.dataset.value = iso(d);
+      go(d, true);
+      el.dispatchEvent(new CustomEvent("viso-date", { detail: d }));
+      return;
+    }
+    const anchor = picking();
+    if (anchor && fits(anchor, d)) {
+      el.$anchor = anchor;
+      pressed = null;
+      settle(anchor, d);
+    } else {
+      el.$anchor = d;
+      pressed = d;
+      el.dataset.value = iso(d);
+      delete el.dataset.end;
+      el.$preview = null;
+    }
     go(d, true);
-    el.dispatchEvent(new CustomEvent("viso-date", { detail: d }));
   };
   el.addEventListener("click", (e) => {
     const nav = e.target.closest(".vx-cal-nav");
@@ -919,8 +987,27 @@ const calendaring = (el) => {
       el.$render();
       return;
     }
+    // A click a press already picked on, or one assistive technology sends.
     const day = e.target.closest(".vx-cal-day");
-    if (day && !day.disabled) pick(dayOf(day.dataset.day));
+    const down = el.$downOn;
+    el.$downOn = null;
+    if (day && !day.disabled && down !== day.dataset.day) pick(dayOf(day.dataset.day));
+  });
+  el.addEventListener("pointerdown", (e) => {
+    const day = e.target.closest(".vx-cal-day");
+    if (!day || day.disabled || e.button !== 0) return;
+    el.$downOn = day.dataset.day;
+    pick(dayOf(day.dataset.day));
+  });
+  el.addEventListener("pointerup", (e) => {
+    const from = pressed;
+    pressed = null;
+    const day = document.elementFromPoint(e.clientX, e.clientY)?.closest?.(".vx-cal-day");
+    if (from && day && el.contains(day) && day.dataset.day !== iso(from) && picking()) pick(dayOf(day.dataset.day));
+  });
+  el.addEventListener("pointerover", (e) => {
+    const day = e.target.closest(".vx-cal-day");
+    if (day && picking()) { el.$preview = dayOf(day.dataset.day); el.$mark(); }
   });
   el.addEventListener("keydown", (e) => {
     const day = e.target.closest?.(".vx-cal-day");
@@ -943,7 +1030,19 @@ const calendaring = (el) => {
       return;
     } else return;
     e.preventDefault();
+    if (off(to)) return;
+    if (ranged() && e.shiftKey && by !== undefined) {
+      // Shift with an arrow: the end it did not start from moves.
+      const value = el.dataset.value || null;
+      const end = el.dataset.end || null;
+      const kept = el.$anchor && (iso(el.$anchor) === value || iso(el.$anchor) === end) ? el.$anchor : null;
+      const anchor = kept || dayOf(value) || at;
+      go(to, true);
+      if (fits(anchor, to)) { el.$anchor = anchor; settle(anchor, to); el.$mark(); }
+      return;
+    }
     go(to, true);
+    if (picking()) { el.$preview = to; el.$mark(); }
   });
   el.$render();
 };
@@ -1624,8 +1723,19 @@ const P = {
     if (el.classList.contains("vx-calendar")) {
       calendaring(el);
       if (name === "label") return attr(el, "aria-label", v === null || v === "" ? null : String(v));
+      if (name === "min_days" || name === "max_days") {
+        attr(el, name === "min_days" ? "data-min-days" : "data-max-days", v === null || Number(v) <= 0 ? null : String(v));
+        return el.$mark();
+      }
       const key = { value: "data-value", min: "data-min", max: "data-max" }[name];
-      if (key) {
+      if (key && name === "value" && el.dataset.range === "true") {
+        const [a, b] = v && v.f ? [datePart(v.f[0]), datePart(v.f[1])] : [null, null];
+        if (a === (el.dataset.value ?? null) && b === (el.dataset.end ?? null)) return;
+        attr(el, "data-value", a);
+        attr(el, "data-end", b);
+        delete el.dataset.shown;
+        el.$focus = null;
+      } else if (key) {
         const now = datePart(v);
         if (now === (el.getAttribute(key) ?? null)) return;
         attr(el, key, now);
@@ -1635,6 +1745,21 @@ const P = {
       const inside = el.contains(document.activeElement);
       el.$render();
       if (inside) el.querySelector('.vx-cal-day[tabindex="0"]')?.focus();
+      return;
+    }
+    if (el.classList.contains("vx-date-range")) {
+      const [start, end] = el.querySelectorAll(":scope > .vx-dated-input");
+      if (name === "label") return attr(el, "aria-label", v === null || v === "" ? null : String(v));
+      if (name === "min_days" || name === "max_days") {
+        return attr(el, name === "min_days" ? "data-min-days" : "data-max-days", v === null || Number(v) <= 0 ? null : String(v));
+      }
+      if (name === "value") {
+        start.value = (v && v.f && datePart(v.f[0])) || "";
+        end.value = (v && v.f && datePart(v.f[1])) || "";
+      } else if (name === "min" || name === "max") {
+        attr(start, name, datePart(v));
+        attr(end, name, datePart(v));
+      }
       return;
     }
     const input = el.querySelector(":scope > .vx-dated-input");
@@ -3096,6 +3221,21 @@ const listen = (el, route, capture, control, fire) => {
       calendaring(el);
       el.addEventListener("viso-date", (e) => fire(rec([dateRec(e.detail)])), capture);
     }
+    else if (control === CONTROL.RangeCalendar) {
+      calendaring(el);
+      el.addEventListener("viso-range", (e) => fire(rec([rec(e.detail.map(dateRec))])), capture);
+    }
+    // A range two of the page's date fields hold once both do, in order and
+    // holding as many days as it may.
+    else if (control === CONTROL.DateRangePicker) el.addEventListener("change", () => {
+      const [start, end] = el.querySelectorAll(":scope > .vx-dated-input");
+      const [a, b] = [dayOf(start.value), dayOf(end.value)];
+      end.min = start.value || el.querySelector(":scope > .vx-dated-input").getAttribute("min") || "";
+      if (!a || !b || isNaN(a) || isNaN(b) || b < a) return;
+      const n = (b - a) / DAY_MS + 1;
+      if (n < Number(el.dataset.minDays || 1) || n > Number(el.dataset.maxDays || Infinity)) return;
+      fire(rec([rec([dateRec(a), dateRec(b)])]));
+    }, capture);
     // A date or a time the page's own field took; one it cleared is none
     // the view holds.
     else if (control === CONTROL.DatePicker) el.addEventListener("change", (e) => {
@@ -3366,7 +3506,8 @@ const sync = (el, control, value) => {
   else if (control === CONTROL.SelectField) { if (value) P.choice(el, v, "selected"); }
   else if (control === CONTROL.MultiSelect) { if (value) P.chosen(el, v, "chosen"); }
   else if (control === CONTROL.TagField) { if (value) P.tags(el, v, "tags"); }
-  else if (control === CONTROL.Calendar || control === CONTROL.DatePicker || control === CONTROL.TimePicker) {
+  else if (control === CONTROL.Calendar || control === CONTROL.DatePicker || control === CONTROL.TimePicker
+    || control === CONTROL.RangeCalendar || control === CONTROL.DateRangePicker) {
     if (value) P.dated(el, v, "value");
   }
   else if (control === CONTROL.WheelPicker) { if (value) P.wheel(el, v, "selected"); }

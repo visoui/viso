@@ -78,7 +78,7 @@ pub use controls::{
     navigation_stack, number_field, popover, popup, radio_group, range_slider, sheet, slider,
     splitter, tabs, text_input, toast, toggle,
 };
-pub use controls::{Calendar, CalendarStyle, DateNames, calendar};
+pub use controls::{Calendar, CalendarStyle, DateNames, RangeCalendar, calendar, range_calendar};
 pub use controls::{
     CellBuilder, CellText, DataGrid, DataGridHandle, DataGridStyle, GridColumn, GridRange,
     GridSelect, GridSelection, data_grid, grid_column,
@@ -91,7 +91,7 @@ pub use controls::{
     ContextMenu, Menu, MenuBar, MenuBarHandle, MenuBarStyle, MenuEntry, MenuHandle, MenuItem,
     MenuStyle, Shortcut, context_menu, menu, menu_bar, menu_item, separator,
 };
-pub use controls::{DatePicker, DatePickerStyle, date_picker};
+pub use controls::{DatePicker, DatePickerStyle, DateRangePicker, date_picker, date_range_picker};
 pub use controls::{DialogLook, DialogRoom, DialogStyle, ShownDialog};
 pub use controls::{EventState, Timeline, TimelineEvent, TimelineStyle, timeline};
 pub use controls::{

@@ -36,7 +36,8 @@ use viso_schema::view::route::EventRoute;
 use viso_ui::backdrop::Backdrop;
 use viso_ui::background::FillLayer;
 use viso_ui::calendar::{
-    Date, NO_DATE, NO_TIME, Time, calendar as month_calendar, date_picker, time_picker,
+    Date, DateRange, NO_DATE, NO_TIME, Time, calendar as month_calendar, date_picker,
+    date_range_picker, range_calendar, time_picker,
 };
 use viso_ui::code_field::{CodeParts, CodeSpec, Report as CodeReport};
 use viso_ui::color_picker::{
@@ -1773,6 +1774,8 @@ enum Dated {
     Calendar,
     DatePicker,
     TimePicker,
+    RangeCalendar,
+    DateRangePicker,
 }
 
 pub(crate) fn calendar_parts(d: &mut Delivery<'_, '_>) {
@@ -1785,6 +1788,27 @@ pub(crate) fn date_picker_parts(d: &mut Delivery<'_, '_>) {
 
 pub(crate) fn time_picker_parts(d: &mut Delivery<'_, '_>) {
     dated(d, Dated::TimePicker);
+}
+
+pub(crate) fn range_calendar_parts(d: &mut Delivery<'_, '_>) {
+    dated(d, Dated::RangeCalendar);
+}
+
+pub(crate) fn date_range_picker_parts(d: &mut Delivery<'_, '_>) {
+    dated(d, Dated::DateRangePicker);
+}
+
+/// The range a `DateRange` record holds.
+fn range_of(value: &Value) -> Option<DateRange> {
+    let [start, end] = value.fields()? else {
+        return None;
+    };
+    Some(DateRange::new(date_of(start)?, date_of(end)?))
+}
+
+/// A range as a `DateRange` record.
+fn range_value(range: DateRange) -> Value {
+    Value::record([date_value(range.start), date_value(range.end)])
 }
 
 /// The date a `Date` record holds.
@@ -1827,9 +1851,9 @@ fn time_value(time: Time) -> Value {
     ])
 }
 
-/// A calendar, a date picker or a time picker: its date or time lives in a
-/// cell of its parts, which a new value writes; its other inputs build it
-/// again.
+/// A calendar, a date picker, a time picker, a range calendar or a date
+/// range picker: its date, time or range lives in cells of its parts, which
+/// a new value writes; its other inputs build it again.
 fn dated(d: &mut Delivery<'_, '_>, kind: Dated) {
     use viso_ui::Component;
     let s = d.showing;
@@ -1842,6 +1866,7 @@ fn dated(d: &mut Delivery<'_, '_>, kind: Dated) {
         placeholder,
         precision,
         step,
+        most,
     ] = shown!(
         s,
         Value,
@@ -1851,7 +1876,8 @@ fn dated(d: &mut Delivery<'_, '_>, kind: Dated) {
         Caption,
         Placeholder,
         Precision,
-        Step
+        Step,
+        MaxLength
     );
     let stale = [
         ControlInput::Min,
@@ -1861,23 +1887,36 @@ fn dated(d: &mut Delivery<'_, '_>, kind: Dated) {
         ControlInput::Placeholder,
         ControlInput::Precision,
         ControlInput::Step,
+        ControlInput::MaxLength,
     ]
     .into_iter()
     .any(|input| s.changed(at(input)));
-    let held = match kind {
-        Dated::TimePicker => {
-            time_of(value).map_or(viso_ui::StateValue::Int(NO_TIME), Time::to_state)
-        }
-        _ => date_of(value).map_or(viso_ui::StateValue::Int(NO_DATE), Date::to_state),
+    let no_date = viso_ui::StateValue::Int(NO_DATE);
+    let ranged = matches!(kind, Dated::RangeCalendar | Dated::DateRangePicker);
+    let (held, held_end) = match kind {
+        Dated::TimePicker => (
+            time_of(value).map_or(viso_ui::StateValue::Int(NO_TIME), Time::to_state),
+            None,
+        ),
+        _ if ranged => match range_of(value) {
+            Some(r) => (r.start.to_state(), Some(r.end.to_state())),
+            None => (no_date, Some(no_date)),
+        },
+        _ => (date_of(value).map_or(no_date, Date::to_state), None),
     };
-    if let Some(Parts::Dated { cell, .. }) = d
+    if let Some(Parts::Dated { cell, end, .. }) = d
         .parts
         .as_ref()
         .filter(|p| !stale && p.live(d.node, d.cx.store))
     {
-        let cell = *cell;
+        let (cell, end) = (*cell, *end);
         if d.cx.states.get(cell) != Some(held) {
             d.cx.states.set(cell, held);
+        }
+        if let (Some(end), Some(held)) = (end, held_end)
+            && d.cx.states.get(end) != Some(held)
+        {
+            d.cx.states.set(end, held);
         }
         return;
     }
@@ -1894,7 +1933,54 @@ fn dated(d: &mut Delivery<'_, '_>, kind: Dated) {
     let label = caption.as_str().unwrap_or_default().to_owned();
     let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
     let cell = build.state(held);
+    let end = held_end.map(|held| build.state(held));
+    let days = |v: &Value| {
+        v.as_int()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0)
+    };
     match kind {
+        Dated::RangeCalendar | Dated::DateRangePicker => {
+            let end = end.expect("a range's end");
+            let on = move |ev: &mut viso_ui::EventCx<'_>, range: DateRange| {
+                fire(ev, range_value(range));
+            };
+            let (min, max) = (date_of(min), date_of(max));
+            if kind == Dated::RangeCalendar {
+                let mut month = range_calendar(label)
+                    .bind(cell, end)
+                    .week_numbers(truth(marks, false))
+                    .min_days(days(step).unwrap_or(1));
+                if let Some(most) = days(most) {
+                    month = month.max_days(most);
+                }
+                if let Some(min) = min {
+                    month = month.min(min);
+                }
+                if let Some(max) = max {
+                    month = month.max(max);
+                }
+                month.on_change(on).build(&mut build);
+            } else {
+                let mut picker = date_range_picker(label)
+                    .bind(cell, end)
+                    .week_numbers(truth(marks, false))
+                    .min_days(days(step).unwrap_or(1));
+                if let Some(most) = days(most) {
+                    picker = picker.max_days(most);
+                }
+                if let Some(text) = placeholder.as_str() {
+                    picker = picker.placeholder(text);
+                }
+                if let Some(min) = min {
+                    picker = picker.min(min);
+                }
+                if let Some(max) = max {
+                    picker = picker.max(max);
+                }
+                picker.on_change(on).build(&mut build);
+            }
+        }
         Dated::Calendar | Dated::DatePicker => {
             let on = move |ev: &mut viso_ui::EventCx<'_>, date: Date| fire(ev, date_value(date));
             let (min, max) = (date_of(min), date_of(max));
@@ -1947,7 +2033,7 @@ fn dated(d: &mut Delivery<'_, '_>, kind: Dated) {
         }
     }
     if let Some(root) = d.cx.store.arena().children(d.node).last() {
-        *d.parts = Some(Parts::Dated { root, cell });
+        *d.parts = Some(Parts::Dated { root, cell, end });
     }
 }
 
@@ -3252,11 +3338,13 @@ enum Parts {
     Select(SelectParts),
     MultiSelect(MultiSelectParts),
     Tags(TagFieldParts),
-    /// A calendar's, a date picker's or a time picker's root, and the cell
-    /// its date or time lives in.
+    /// A calendar's, a date picker's, a time picker's or a range's root,
+    /// the cell its date, time or range's first day lives in, and a range's
+    /// last.
     Dated {
         root: NodeId,
         cell: viso_ui::StateId,
+        end: Option<viso_ui::StateId>,
     },
     Wheel(WheelParts),
     Search(SearchParts),

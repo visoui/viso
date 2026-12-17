@@ -569,7 +569,7 @@ fn the_tag_field_takes_typed_tags_as_chips() {
 /// and its wheel turns to the option pressed.
 #[test]
 fn the_dates_page_picks_a_day_an_hour_and_a_size() {
-    let mut script = opened("dates", 1180, 1600);
+    let mut script = opened("dates", 1180, 2300);
     let app = drive(&script);
     assert!(shows(&app, "2026-11-12"), "the day it starts on");
     assert!(shows(&app, "M, 3 of 6"));
@@ -591,6 +591,36 @@ fn the_dates_page_picks_a_day_an_hour_and_a_size() {
     let app = drive(&script);
     shoot(&app, "wheel-picker");
     assert!(shows(&app, "L, 4 of 6"), "turned to L");
+}
+
+/// The dates page's range calendar takes a range from two presses.
+#[test]
+fn the_range_calendar_takes_a_range_from_two_presses() {
+    let mut script = opened("dates", 1180, 2000);
+    let app = drive(&script);
+    assert!(
+        shows(&app, "2026-11-12 – 2026-11-15"),
+        "the range it starts on"
+    );
+    let day = |app: &DrivenApp<Gallery>, label: &str| {
+        let store = app.store();
+        let stay =
+            find(store, app.root().unwrap(), Some(Role::Group), "Stay").expect("the calendar");
+        let node = find(store, stay, Some(Role::Cell), label)
+            .unwrap_or_else(|| panic!("no day `{label}`"));
+        let r = store.world(node);
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    };
+    let (twenty, twenty_three) = (
+        day(&app, "Friday, November 20, 2026"),
+        day(&app, "Monday, November 23, 2026"),
+    );
+    script.extend(click(twenty));
+    script.extend(click(twenty_three));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "date-range");
+    assert!(shows(&app, "2026-11-20 – 2026-11-23"), "read by the page");
 }
 
 /// A rest on a toolbar button shows what it does in a bubble.

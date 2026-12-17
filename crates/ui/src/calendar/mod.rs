@@ -14,28 +14,34 @@
 //! after the region the tag names — or the one its language is most spoken
 //! in — and the tag's `-u-fw-` and `-u-hc-` keywords, which win.
 //!
+//! A [`DateRange`] is the days from one date to another, both held.
+//!
 //! [`Days`] is a week row's content ([`Content::Days`]): under the row's
 //! days it draws a disc on the selected one, a ring round today, and a faint
-//! disc under the one the pointer is over. The row holds no dates: whoever
+//! disc under the one the pointer is over; for a range, a band under the
+//! days it holds and a disc on each end. The row holds no dates: whoever
 //! drives it — the [`Calendar`] — tells it which of its days to mark
 //! ([`NodeStore::set_days`]).
 //!
 //! The pickers built on them, shared by the widgets and the view's nodes:
-//! [`Calendar`], a month of days to pick a date from; [`DatePicker`], a
-//! field opening a calendar below it; [`TimePicker`], a time of day set a
-//! segment at a time.
+//! [`Calendar`], a month of days to pick a date from; [`RangeCalendar`],
+//! one picking a range of days; [`DatePicker`] and [`DateRangePicker`],
+//! fields opening those calendars below them; [`TimePicker`], a time of day
+//! set a segment at a time.
 
 mod date_picker;
 mod month;
 mod time_picker;
 
-pub use date_picker::{DatePicker, DatePickerStyle, date_picker};
-pub use month::{Calendar, CalendarStyle, DateNames, calendar};
+pub use date_picker::{
+    DatePicker, DatePickerStyle, DateRangePicker, date_picker, date_range_picker,
+};
+pub use month::{Calendar, CalendarStyle, DateNames, RangeCalendar, calendar, range_calendar};
 pub use time_picker::{TimeNames, TimePicker, TimePickerStyle, time_picker};
 
 use std::fmt;
 
-use viso_render::{AnalyticEllipse, Border, Primitive, Rect, Rgba};
+use viso_render::{AnalyticEllipse, Border, Primitive, Quad, Rect, Rgba};
 
 use crate::component::NodeStore;
 use crate::content::Content;
@@ -53,6 +59,33 @@ pub struct Date {
 
 /// What a date cell holds when it holds no date.
 pub const NO_DATE: i32 = i32::MIN;
+
+/// The days from `start` to `end`, both held; `start` is never after `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DateRange {
+    pub start: Date,
+    pub end: Date,
+}
+
+impl DateRange {
+    /// The days between `a` and `b`, whichever comes first.
+    pub fn new(a: Date, b: Date) -> DateRange {
+        DateRange {
+            start: a.min(b),
+            end: a.max(b),
+        }
+    }
+
+    /// How many days it holds: `1` for a range of one day.
+    pub fn days(self) -> u32 {
+        (self.end.days() - self.start.days()) as u32 + 1
+    }
+
+    /// Whether it holds `date`.
+    pub fn contains(self, date: Date) -> bool {
+        self.start <= date && date <= self.end
+    }
+}
 
 impl Date {
     /// The `day` of `month` (`1` to `12`) of `year`, if there is one.
@@ -552,10 +585,20 @@ pub struct Days {
     pub today: Option<u8>,
     /// The day the pointer is over.
     pub hover: Option<u8>,
+    /// A range's other end, beside its start as `selected`.
+    pub end: Option<u8>,
+    /// The days of a range the row holds, first and last, and whether the
+    /// range starts and ends on them: the band runs from the middle of an
+    /// end and from the row's edge where the range goes on.
+    pub band: Option<(u8, u8)>,
+    pub band_ends: (bool, bool),
     /// The selected day's disc and today's ring.
     pub accent: Rgba,
     /// The disc under the day the pointer is over.
     pub hover_fill: Rgba,
+    /// The band under a range, and the disc on its `end`.
+    pub band_fill: Rgba,
+    pub end_fill: Rgba,
 }
 
 impl Days {
@@ -566,8 +609,13 @@ impl Days {
             selected: None,
             today: None,
             hover: None,
+            end: None,
+            band: None,
+            band_ends: (false, false),
             accent,
             hover_fill,
+            band_fill: Rgba::TRANSPARENT,
+            end_fill: Rgba::TRANSPARENT,
         }
     }
 
@@ -600,12 +648,44 @@ impl Days {
                 border,
             })
         };
-        if let Some(rect) = self
-            .hover
-            .filter(|h| Some(*h) != self.selected)
-            .and_then(day)
-        {
+        let ends = |h: &u8| Some(*h) != self.selected && Some(*h) != self.end;
+        if let Some(rect) = self.hover.filter(ends).and_then(day) {
             out.push(disc(rect, self.hover_fill, Border::NONE));
+        }
+        if let Some((first, last)) = self.band
+            && let (Some(a), Some(b)) = (day(first), day(last))
+        {
+            // From the middle of an end the range has here, else from the
+            // cell's edge (a day square is a gap narrower than its cell).
+            let half = |i: u8| {
+                let child = store
+                    .arena()
+                    .children(node)
+                    .nth(usize::from(self.skip) + usize::from(i));
+                child.map_or(0.0, |c| store.bounds(c).w * 0.5)
+            };
+            let (start, end) = self.band_ends;
+            let (left, right) = if a.x <= b.x { (a, b) } else { (b, a) };
+            let (lw, rw) = if a.x <= b.x {
+                (half(first), half(last))
+            } else {
+                (half(last), half(first))
+            };
+            let (lend, rend) = if a.x <= b.x {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            let x0 = left.x + left.w * 0.5 - if lend { 0.0 } else { lw };
+            let x1 = right.x + right.w * 0.5 + if rend { 0.0 } else { rw };
+            if x1 > x0 {
+                out.push(Primitive::Quad(Quad {
+                    rect: Rect::new(x0, left.y, x1 - x0, left.h),
+                    color: self.band_fill,
+                    radius: 0.0,
+                    border: Border::NONE,
+                }));
+            }
         }
         if let Some(rect) = self
             .today
@@ -620,6 +700,9 @@ impl Days {
                     color: self.accent,
                 },
             ));
+        }
+        if let Some(rect) = self.end.and_then(day) {
+            out.push(disc(rect, self.end_fill, Border::NONE));
         }
         if let Some(rect) = self.selected.and_then(day) {
             out.push(disc(rect, self.accent, Border::NONE));
@@ -642,7 +725,15 @@ impl NodeStore {
         if !self.arena().is_live(id) {
             return;
         }
-        self.theme_part(id, [&mut days.accent, &mut days.hover_fill]);
+        self.theme_part(
+            id,
+            [
+                &mut days.accent,
+                &mut days.hover_fill,
+                &mut days.band_fill,
+                &mut days.end_fill,
+            ],
+        );
         let next = match self.days(id) {
             Some(was) => Days {
                 hover: was.hover,

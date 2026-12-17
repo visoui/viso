@@ -226,18 +226,22 @@ impl DateNames :: pub fn month(&self, date: Date) -> &str
 impl DateNames :: pub fn weekday(&self, day: Weekday) -> &str
 impl DatePicker :: pub fn bind(mut self, cell: StateId) -> Self
 impl DatePicker :: pub fn date(&self) -> Option<Date>
-impl DatePicker :: pub fn first_weekday(mut self, day: Weekday) -> Self
-impl DatePicker :: pub fn max(mut self, date: Date) -> Self
-impl DatePicker :: pub fn min(mut self, date: Date) -> Self
-impl DatePicker :: pub fn names(mut self, names: DateNames) -> Self
 impl DatePicker :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
 impl DatePicker :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
 impl DatePicker :: pub fn style(mut self, style: DatePickerStyle) -> Self
 impl DatePicker :: pub fn then_on_change(self, mut handler: impl FnMut(&mut EventCx<'_>, Date) + 'static) -> Self
-impl DatePicker :: pub fn today(mut self, date: Date) -> Self
-impl DatePicker :: pub fn unavailable(mut self, refuse: impl Fn(Date) -> bool + 'static) -> Self
 impl DatePicker :: pub fn value(mut self, date: Date) -> Self
-impl DatePicker :: pub fn week_numbers(mut self, on: bool) -> Self
+impl DateRange :: pub fn contains(self, date: Date) -> bool
+impl DateRange :: pub fn days(self) -> u32
+impl DateRange :: pub fn new(a: Date, b: Date) -> DateRange
+impl DateRangePicker :: pub fn bind(mut self, start: StateId, end: StateId) -> Self
+impl DateRangePicker :: pub fn max_days(mut self, days: u32) -> Self
+impl DateRangePicker :: pub fn min_days(mut self, days: u32) -> Self
+impl DateRangePicker :: pub fn on_change(mut self, handler: impl FnMut(&mut EventCx<'_>, DateRange) + 'static) -> Self
+impl DateRangePicker :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
+impl DateRangePicker :: pub fn range(&self) -> Option<DateRange>
+impl DateRangePicker :: pub fn style(mut self, style: DatePickerStyle) -> Self
+impl DateRangePicker :: pub fn value(mut self, range: DateRange) -> Self
 impl Days :: pub fn new(skip: u8, accent: Rgba, hover_fill: Rgba) -> Days
 impl DepCursor :: pub fn deps(&self) -> &[StateId]
 impl DirtyLists :: pub fn any(&self, class: DirtyClass, dirty: &[DirtyClass]) -> bool
@@ -1201,6 +1205,13 @@ impl QrCode :: pub fn size(&self) -> usize
 impl QrCode :: pub fn version(&self) -> u8
 impl QrEcc :: pub const ALL: [QrEcc; 4] = [QrEcc::Low, QrEcc::Medium, QrEcc::Quartile, QrEcc::High]
 impl QrMode :: pub fn of(text: &str) -> QrMode
+impl RangeCalendar :: pub fn bind(mut self, start: StateId, end: StateId) -> Self
+impl RangeCalendar :: pub fn max_days(mut self, days: u32) -> Self
+impl RangeCalendar :: pub fn min_days(mut self, days: u32) -> Self
+impl RangeCalendar :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, DateRange) + 'static) -> Self
+impl RangeCalendar :: pub fn range(&self) -> Option<DateRange>
+impl RangeCalendar :: pub fn style(mut self, style: CalendarStyle) -> Self
+impl RangeCalendar :: pub fn value(mut self, range: DateRange) -> Self
 impl ReactiveCounters :: pub fn dynamic_binding_eval(&self) -> u64
 impl ReactiveCounters :: pub fn dynamic_fallback_nodes(&self) -> u64
 impl ReactiveCounters :: pub fn dynamic_subscribe(&self) -> u64
@@ -2545,6 +2556,7 @@ pub fn confirm(title: impl Into<String>) -> ConfirmDialog
 pub fn contrast_ratio(fg: Rgba, bg: Rgba) -> f32
 pub fn cross(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
 pub fn date_picker(label: impl Into<String>) -> DatePicker
+pub fn date_range_picker(label: impl Into<String>) -> DateRangePicker
 pub fn days_in_month(year: i32, month: u32) -> u32
 pub fn decode_image(image: &ClipboardImage) -> Result<RasterImage, AssetError>
 pub fn deliver_long_presses( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, ) -> bool
@@ -2592,6 +2604,7 @@ pub fn park_focus(store: &mut NodeStore, attached: NodeId) -> ParkedFocus
 pub fn parse_hex(text: &str) -> Option<Rgba>
 pub fn place( anchor: Rect, natural: Vec2, bounds: Rect, how: &Anchoring, rtl: bool, ) -> AnchorPlacement
 pub fn plane_input(ev: &mut EventCx<'_>, node: NodeId, focus: PlanePart) -> Option<PlaneInput>
+pub fn range_calendar(label: impl Into<String>) -> RangeCalendar
 pub fn reconcile( store: &mut NodeStore, lists: &mut VirtualLists, states: &mut StateStore, bindings: &mut BindingTable, effects: &mut EffectStore, ) -> u32
 pub fn reconcile( store: &mut crate::component::NodeStore, edits: &mut TextEdits, geometry: Option<&dyn EditGeometry>, ) -> u32
 pub fn remeasure(tree: &mut impl LayoutTree, root: u32, scratch: &mut Vec<u32>) -> u32
@@ -2881,10 +2894,12 @@ pub struct BuildCx<'a>
 pub struct Calendar
 pub struct CalendarStyle
 pub struct CalendarStyle :: pub accent: Rgba
+pub struct CalendarStyle :: pub band: Rgba
 pub struct CalendarStyle :: pub cell: f32
 pub struct CalendarStyle :: pub font_size: f32
 pub struct CalendarStyle :: pub hover: Rgba
 pub struct CalendarStyle :: pub ink: Rgba
+pub struct CalendarStyle :: pub preview: Rgba
 pub struct CalendarStyle :: pub quiet: Rgba
 pub struct CalendarStyle :: pub selected_ink: Rgba
 pub struct CalendarStyle :: pub title_size: f32
@@ -3011,9 +3026,11 @@ pub struct CycleEffect :: pub origin: EffectOrigin
 pub struct Date
 pub struct DateNames
 pub struct DateNames :: pub long: fn(&DateNames, Date) -> String
+pub struct DateNames :: pub long_range: fn(&DateNames, DateRange) -> String
 pub struct DateNames :: pub months: [String; 12]
 pub struct DateNames :: pub next: String
 pub struct DateNames :: pub previous: String
+pub struct DateNames :: pub range: fn(&DateNames, DateRange) -> String
 pub struct DateNames :: pub short: fn(&DateNames, Date) -> String
 pub struct DateNames :: pub short_months: [String; 12]
 pub struct DateNames :: pub short_weekdays: [String; 7]
@@ -3034,8 +3051,17 @@ pub struct DatePickerStyle :: pub padding: Inset
 pub struct DatePickerStyle :: pub panel: BoxStyle
 pub struct DatePickerStyle :: pub quiet: Rgba
 pub struct DatePickerStyle :: pub shadow: Option<Shadow>
+pub struct DateRange
+pub struct DateRange :: pub end: Date
+pub struct DateRange :: pub start: Date
+pub struct DateRangePicker
 pub struct Days
 pub struct Days :: pub accent: Rgba
+pub struct Days :: pub band: Option<(u8, u8)>
+pub struct Days :: pub band_ends: (bool, bool)
+pub struct Days :: pub band_fill: Rgba
+pub struct Days :: pub end: Option<u8>
+pub struct Days :: pub end_fill: Rgba
 pub struct Days :: pub hover: Option<u8>
 pub struct Days :: pub hover_fill: Rgba
 pub struct Days :: pub selected: Option<u8>
@@ -3546,6 +3572,7 @@ pub struct RadiusScale
 pub struct RadiusScale :: pub large: f32
 pub struct RadiusScale :: pub medium: f32
 pub struct RadiusScale :: pub small: f32
+pub struct RangeCalendar
 pub struct ReactiveCounters
 pub struct ReactiveCycle
 pub struct ReactiveCycle :: pub across_frames: bool

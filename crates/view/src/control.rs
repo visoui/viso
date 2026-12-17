@@ -88,6 +88,8 @@ impl Drive for Control {
             | ControlKind::DatePicker
             | ControlKind::TimePicker
             | ControlKind::WheelPicker
+            | ControlKind::RangeCalendar
+            | ControlKind::DateRangePicker
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

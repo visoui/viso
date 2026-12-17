@@ -254,11 +254,18 @@ pub enum ControlKind {
     /// `selected` one resting in it; parts the framework builds inside it.
     /// Reports each choice.
     WheelPicker = 61,
+    /// `RangeCalendar`: a month of days to pick the `value` range from;
+    /// parts the framework builds inside it. Reports each range picked.
+    RangeCalendar = 62,
+    /// `DateRangePicker`: a field showing the `value` range that opens a
+    /// range calendar below it; parts the framework builds inside it.
+    /// Reports each range picked.
+    DateRangePicker = 63,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 62] = [
+    pub const ALL: [ControlKind; 64] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -321,6 +328,8 @@ impl ControlKind {
         ControlKind::DatePicker,
         ControlKind::TimePicker,
         ControlKind::WheelPicker,
+        ControlKind::RangeCalendar,
+        ControlKind::DateRangePicker,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -374,6 +383,8 @@ impl ControlKind {
             "DatePicker" => ControlKind::DatePicker,
             "TimePicker" => ControlKind::TimePicker,
             "WheelPicker" => ControlKind::WheelPicker,
+            "RangeCalendar" => ControlKind::RangeCalendar,
+            "DateRangePicker" => ControlKind::DateRangePicker,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -435,6 +446,8 @@ impl ControlKind {
                 | ControlKind::DatePicker
                 | ControlKind::TimePicker
                 | ControlKind::WheelPicker
+                | ControlKind::RangeCalendar
+                | ControlKind::DateRangePicker
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -481,6 +494,8 @@ impl ControlKind {
                 | ControlKind::DatePicker
                 | ControlKind::TimePicker
                 | ControlKind::WheelPicker
+                | ControlKind::RangeCalendar
+                | ControlKind::DateRangePicker
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -512,6 +527,8 @@ impl ControlKind {
                     | ControlKind::DatePicker
                     | ControlKind::TimePicker
                     | ControlKind::WheelPicker
+                    | ControlKind::RangeCalendar
+                    | ControlKind::DateRangePicker
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -554,6 +571,8 @@ impl ControlKind {
                     | ControlKind::Calendar
                     | ControlKind::DatePicker
                     | ControlKind::TimePicker
+                    | ControlKind::RangeCalendar
+                    | ControlKind::DateRangePicker
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -744,7 +763,11 @@ impl ControlKind {
             | (ControlKind::MultiSelect, "chosen")
             | (ControlKind::TagField, "tags")
             | (
-                ControlKind::Calendar | ControlKind::DatePicker | ControlKind::TimePicker,
+                ControlKind::Calendar
+                | ControlKind::DatePicker
+                | ControlKind::TimePicker
+                | ControlKind::RangeCalendar
+                | ControlKind::DateRangePicker,
                 "value",
             )
             | (ControlKind::WheelPicker, "selected")
@@ -766,7 +789,8 @@ impl ControlKind {
                 | ControlKind::SelectField
                 | ControlKind::MultiSelect
                 | ControlKind::TagField
-                | ControlKind::DatePicker,
+                | ControlKind::DatePicker
+                | ControlKind::DateRangePicker,
                 "placeholder",
             ) => ControlInput::Placeholder,
             (
@@ -854,6 +878,8 @@ impl ControlKind {
                 | ControlKind::DatePicker
                 | ControlKind::TimePicker
                 | ControlKind::WheelPicker
+                | ControlKind::RangeCalendar
+                | ControlKind::DateRangePicker
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Meter
@@ -871,7 +897,9 @@ impl ControlKind {
                 | ControlKind::Stepper
                 | ControlKind::Calendar
                 | ControlKind::DatePicker
-                | ControlKind::TimePicker,
+                | ControlKind::TimePicker
+                | ControlKind::RangeCalendar
+                | ControlKind::DateRangePicker,
                 "min",
             ) => ControlInput::Min,
             (
@@ -881,11 +909,23 @@ impl ControlKind {
                 | ControlKind::Stepper
                 | ControlKind::Calendar
                 | ControlKind::DatePicker
-                | ControlKind::TimePicker,
+                | ControlKind::TimePicker
+                | ControlKind::RangeCalendar
+                | ControlKind::DateRangePicker,
                 "max",
             ) => ControlInput::Max,
-            (ControlKind::Calendar | ControlKind::DatePicker, "week_numbers") => {
-                ControlInput::Marks
+            (
+                ControlKind::Calendar
+                | ControlKind::DatePicker
+                | ControlKind::RangeCalendar
+                | ControlKind::DateRangePicker,
+                "week_numbers",
+            ) => ControlInput::Marks,
+            (ControlKind::RangeCalendar | ControlKind::DateRangePicker, "min_days") => {
+                ControlInput::Step
+            }
+            (ControlKind::RangeCalendar | ControlKind::DateRangePicker, "max_days") => {
+                ControlInput::MaxLength
             }
             (ControlKind::TimePicker, "seconds") => ControlInput::Precision,
             (ControlKind::TimePicker, "minute_step") => ControlInput::Step,
@@ -1013,6 +1053,8 @@ impl ControlKind {
             ControlKind::DatePicker => "DatePicker",
             ControlKind::TimePicker => "TimePicker",
             ControlKind::WheelPicker => "WheelPicker",
+            ControlKind::RangeCalendar => "RangeCalendar",
+            ControlKind::DateRangePicker => "DateRangePicker",
         }
     }
 

@@ -58,7 +58,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::adaptive::EnvField;
-use crate::calendar::{Date, Days, NO_DATE, Weekday, first_weekday};
+use crate::calendar::{Date, DateRange, Days, NO_DATE, Weekday, first_weekday};
 use crate::{
     Access, Align, Axis, BoxStyle, BuildCx, Component, DispatchPhase, EventCx, FlexStyle, FontSize,
     FontWeight, Handle, InteractionStyle, Justify, Key, LeafStyle, Length, LengthTerms, NodeId,
@@ -70,6 +70,13 @@ use crate::glyphs::{chevron_end, chevron_start};
 
 /// What runs with a picked date.
 type SharedChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx<'_>, Date)>>>>;
+
+/// What a picker holding a calendar does once a pick is made.
+type Done = RefCell<Option<Box<dyn Fn(&mut EventCx<'_>)>>>;
+
+/// What runs with a picked range.
+pub(crate) type SharedRangeChange =
+    Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx<'_>, DateRange)>>>>;
 
 /// Which days cannot be picked.
 type Refusal = Rc<dyn Fn(Date) -> bool>;
@@ -103,6 +110,11 @@ pub struct DateNames {
     pub long: fn(&DateNames, Date) -> String,
     /// A date in brief: "Oct 24, 2026".
     pub short: fn(&DateNames, Date) -> String,
+    /// A range in brief: "Nov 12 – 18, 2026", "Nov 28 – Dec 3, 2026".
+    pub range: fn(&DateNames, DateRange) -> String,
+    /// A range in full: "Thursday, November 12, 2026 to Wednesday,
+    /// November 18, 2026".
+    pub long_range: fn(&DateNames, DateRange) -> String,
 }
 
 fn strings<const N: usize>(names: [&str; N]) -> [String; N] {
@@ -162,6 +174,33 @@ impl Default for DateNames {
                     d.year()
                 )
             },
+            range: |names, r| {
+                let (a, b) = (r.start, r.end);
+                let month = |d: Date| &names.short_months[d.month() as usize - 1];
+                if a == b {
+                    (names.short)(names, a)
+                } else if a.year() != b.year() {
+                    format!("{} – {}", (names.short)(names, a), (names.short)(names, b))
+                } else if a.month() != b.month() {
+                    format!(
+                        "{} {} – {} {}, {}",
+                        month(a),
+                        a.day(),
+                        month(b),
+                        b.day(),
+                        b.year()
+                    )
+                } else {
+                    format!("{} {} – {}, {}", month(a), a.day(), b.day(), b.year())
+                }
+            },
+            long_range: |names, r| {
+                format!(
+                    "{} to {}",
+                    (names.long)(names, r.start),
+                    (names.long)(names, r.end)
+                )
+            },
         }
     }
 }
@@ -195,6 +234,11 @@ pub struct CalendarStyle {
     pub accent: Rgba,
     /// The disc under the pointer, and under a button it is over.
     pub hover: Rgba,
+    /// The band under a range's days.
+    pub band: Rgba,
+    /// The band while a range's end is being picked, the end it would take
+    /// on the `band`'s disc.
+    pub preview: Rgba,
 }
 
 impl Default for CalendarStyle {
@@ -208,6 +252,8 @@ impl Default for CalendarStyle {
             selected_ink: ColorToken::OnPrimary.rgba(),
             accent: ColorToken::Primary.rgba(),
             hover: ColorToken::Muted.alpha(0.14),
+            band: ColorToken::Primary.alpha(0.18),
+            preview: ColorToken::Primary.alpha(0.08),
         }
     }
 }
@@ -324,8 +370,44 @@ enum Look {
     /// A day of a month either side.
     Other,
     Selected,
+    /// A day inside a range, between its ends.
+    Banded,
     /// One that cannot be picked.
     Off,
+}
+
+/// What a range calendar keeps beside its start, the value cell.
+pub(crate) struct Span {
+    /// The range's last day; [`NO_DATE`] while it is being picked.
+    pub(crate) end: StateId,
+    /// The day the pointer or the focus is on while the end is picked,
+    /// previewing the range; [`NO_DATE`] for none.
+    preview: StateId,
+    /// The day the range was started from: the end Shift with the arrows
+    /// keeps.
+    anchor: Cell<Option<Date>>,
+    /// The day a press started a range on, for its release over another to
+    /// end it.
+    pressed: Cell<Option<Date>>,
+    min_days: u32,
+    max_days: u32,
+    on_change: SharedRangeChange,
+}
+
+impl Span {
+    /// Whether a range from `anchor` to `date` holds as many days as it may.
+    fn fits(&self, anchor: Date, date: Date) -> bool {
+        let n = DateRange::new(anchor, date).days();
+        n >= self.min_days && n <= self.max_days
+    }
+}
+
+/// What a range calendar is built with.
+pub(crate) struct SpanSeed {
+    pub(crate) end: StateId,
+    pub(crate) min_days: u32,
+    pub(crate) max_days: u32,
+    pub(crate) on_change: SharedRangeChange,
 }
 
 /// What a calendar shares between its handlers and its hook.
@@ -354,9 +436,36 @@ pub(crate) struct Month {
     names: DateNames,
     style: CalendarStyle,
     on_change: SharedChange,
+    /// A range calendar's end and its picking.
+    pub(crate) span: Option<Span>,
+    /// What a picker holding it does once a date or a range is picked, before
+    /// it reports: close its panel.
+    pub(crate) done: Done,
 }
 
 impl Month {
+    /// Run what a picker holding it does once a pick is made.
+    fn finish(&self, ev: &mut EventCx<'_>) {
+        if let Some(done) = self.done.borrow().as_ref() {
+            done(ev);
+        }
+    }
+
+    /// While a range's end is picked, preview the range to `date`.
+    fn preview(&self, ev: &mut EventCx<'_>, date: Date) {
+        let Some(span) = &self.span else { return };
+        let picking = Date::of_state(ev.get(self.value)).is_some()
+            && Date::of_state(ev.get(span.end)).is_none();
+        let to = if picking {
+            date.to_state()
+        } else {
+            StateValue::Int(NO_DATE)
+        };
+        if ev.get(span.preview) != Some(to) {
+            ev.set(span.preview, to);
+        }
+    }
+
     /// Whether `date` may be picked.
     fn available(&self, date: Date) -> bool {
         self.min.is_none_or(|m| date >= m)
@@ -397,6 +506,27 @@ impl Month {
         let start = month.grid_start(first);
         self.start.set(start);
         let picked = Date::of_state(s.states.get(self.value));
+        // A range calendar's range, or the one its end being picked would
+        // make, and the day it was started from while its end is picked.
+        let mut range = None;
+        let mut anchor = None;
+        if let Some(span) = &self.span {
+            match (picked, Date::of_state(s.states.get(span.end))) {
+                (Some(a), Some(b)) => range = Some((DateRange::new(a, b), false)),
+                (Some(a), None) => {
+                    anchor = Some(a);
+                    range = Date::of_state(s.states.get(span.preview))
+                        .filter(|&p| p != a && span.fits(a, p) && self.available(p))
+                        .map(|p| (DateRange::new(a, p), true));
+                }
+                _ => {}
+            }
+        }
+        let ends_too_near = |date: Date| {
+            anchor.is_some_and(|a| {
+                date != a && self.span.as_ref().is_some_and(|span| !span.fits(a, date))
+            })
+        };
         let today = self.today.unwrap_or_else(Date::today);
         let style = &self.style;
         let title = (self.names.title)(&self.names, month);
@@ -441,20 +571,53 @@ impl Month {
         let mut shown = self.shown.borrow_mut();
         for (w, &row) in self.weeks.iter().enumerate() {
             let mut marks = Days::new(u8::from(self.numbers.is_some()), style.accent, style.hover);
+            if let Some((_, preview)) = range {
+                marks.band_fill = if preview { style.preview } else { style.band };
+                marks.end_fill = if preview { style.band } else { style.accent };
+            }
             for d in 0..DAYS {
                 let k = w * DAYS + d;
                 let date = start.add_days(k as i32);
-                let look = if !self.available(date) {
+                let in_month = date.month() == month.month();
+                let settled = range.filter(|&(_, preview)| !preview).map(|(r, _)| r);
+                let refused = !self.available(date);
+                let look = if refused {
                     Look::Off
-                } else if picked == Some(date) {
+                } else if picked == Some(date)
+                    || settled.is_some_and(|r| date == r.start || date == r.end)
+                {
                     Look::Selected
-                } else if date.month() != month.month() {
+                } else if settled.is_some_and(|r| r.contains(date)) {
+                    Look::Banded
+                } else if ends_too_near(date) {
+                    Look::Off
+                } else if !in_month {
                     Look::Other
                 } else {
                     Look::Plain
                 };
-                if picked == Some(date) && month.month() == date.month() {
+                if picked == Some(date) && in_month {
                     marks.selected = Some(d as u8);
+                }
+                if let Some((r, _)) = range.filter(|_| in_month && !refused) {
+                    let other = if picked == Some(r.start) {
+                        r.end
+                    } else {
+                        r.start
+                    };
+                    if date == other && picked != Some(other) {
+                        marks.end = Some(d as u8);
+                    }
+                    if r.contains(date) {
+                        let (first, last) = marks.band.unwrap_or((d as u8, d as u8));
+                        marks.band = Some((first.min(d as u8), last.max(d as u8)));
+                        if date == r.start {
+                            marks.band_ends.0 = true;
+                        }
+                        if date == r.end {
+                            marks.band_ends.1 = true;
+                        }
+                    }
                 }
                 if date == today && month.month() == date.month() {
                     marks.today = Some(d as u8);
@@ -464,7 +627,7 @@ impl Month {
                 }
                 let cell = self.day(k);
                 let (ink, weight) = match look {
-                    Look::Plain => (style.ink, FontWeight(400)),
+                    Look::Plain | Look::Banded => (style.ink, FontWeight(400)),
                     Look::Selected if date.month() == month.month() => {
                         (style.selected_ink, FontWeight(600))
                     }
@@ -484,7 +647,7 @@ impl Month {
                 );
                 let mut semantics =
                     Semantics::role(Role::Cell).with_label((self.names.long)(&self.names, date));
-                if look == Look::Off {
+                if refused {
                     semantics.hint = Some(self.names.unavailable.clone());
                 } else if date == today {
                     semantics.hint = Some(self.names.today.clone());
@@ -493,7 +656,7 @@ impl Month {
                 s.store.set_semantic_state(
                     cell,
                     SemanticState {
-                        selected: Some(look == Look::Selected),
+                        selected: Some(matches!(look, Look::Selected | Look::Banded)),
                         ..SemanticState::default()
                     },
                 );
@@ -533,18 +696,94 @@ impl Month {
             .set_enabled(self.next, self.max.is_none_or(|m| after <= m));
     }
 
-    /// Pick `date`, showing its month and focusing it.
+    /// Pick `date`, showing its month and focusing it. A range calendar
+    /// starts a range on it, or ends the one whose end is being picked there
+    /// when the range holds as many days as it may.
     fn pick(&self, ev: &mut EventCx<'_>, date: Date) {
         if !self.available(date) {
             return;
         }
         self.go(ev, date);
+        if let Some(span) = &self.span {
+            let start = Date::of_state(ev.get(self.value));
+            let end = Date::of_state(ev.get(span.end));
+            ev.set(span.preview, StateValue::Int(NO_DATE));
+            if let (Some(a), None) = (start, end)
+                && span.fits(a, date)
+            {
+                let range = DateRange::new(a, date);
+                span.anchor.set(Some(a));
+                span.pressed.set(None);
+                self.settle_range(ev, span, range);
+                self.finish(ev);
+                if let Some(f) = span.on_change.borrow_mut().as_mut() {
+                    f(ev, range);
+                }
+            } else {
+                span.anchor.set(Some(date));
+                span.pressed.set(Some(date));
+                ev.set(self.value, date.to_state());
+                ev.set(span.end, StateValue::Int(NO_DATE));
+            }
+            return;
+        }
         if Date::of_state(ev.get(self.value)) == Some(date) {
+            self.finish(ev);
             return;
         }
         ev.set(self.value, date.to_state());
+        self.finish(ev);
         if let Some(f) = self.on_change.borrow_mut().as_mut() {
             f(ev, date);
+        }
+    }
+
+    /// Hold `range` in the start and end cells.
+    fn settle_range(&self, ev: &mut EventCx<'_>, span: &Span, range: DateRange) {
+        if Date::of_state(ev.get(self.value)) != Some(range.start) {
+            ev.set(self.value, range.start.to_state());
+        }
+        if Date::of_state(ev.get(span.end)) != Some(range.end) {
+            ev.set(span.end, range.end.to_state());
+        }
+    }
+
+    /// A release over `date` after a press started a range on another day
+    /// ends the range there: a drag across the days picks it.
+    fn release(&self, ev: &mut EventCx<'_>, date: Date) {
+        let Some(span) = &self.span else { return };
+        let Some(from) = span.pressed.take() else {
+            return;
+        };
+        if from != date
+            && Date::of_state(ev.get(self.value)) == Some(from)
+            && Date::of_state(ev.get(span.end)).is_none()
+        {
+            self.pick(ev, date);
+        }
+    }
+
+    /// Shift with an arrow: move the end that is not the anchor to `target`,
+    /// starting a range on `from` when there is none.
+    fn extend(&self, ev: &mut EventCx<'_>, span: &Span, from: Date, target: Date) {
+        let start = Date::of_state(ev.get(self.value));
+        let end = Date::of_state(ev.get(span.end));
+        let anchor = span
+            .anchor
+            .get()
+            .filter(|&a| Some(a) == start || Some(a) == end)
+            .or(start)
+            .unwrap_or(from);
+        self.go(ev, target);
+        if !span.fits(anchor, target) {
+            return;
+        }
+        let range = DateRange::new(anchor, target);
+        span.anchor.set(Some(anchor));
+        ev.set(span.preview, StateValue::Int(NO_DATE));
+        self.settle_range(ev, span, range);
+        if let Some(f) = span.on_change.borrow_mut().as_mut() {
+            f(ev, range);
         }
     }
 
@@ -650,6 +889,22 @@ impl Month {
         let across = if ev.reads_rtl() { -1 } else { 1 };
         let into_week = (date.weekday().index() + 7 - self.first.get().index()) % 7;
         let shift = key.modifiers.shift;
+        if let Some(span) = &self.span
+            && shift
+            && matches!(key.key, Key::Left | Key::Right | Key::Up | Key::Down)
+        {
+            ev.stop_propagation();
+            let (target, way) = match key.key {
+                Key::Right => (date.add_days(across), across),
+                Key::Left => (date.add_days(-across), -across),
+                Key::Down => (date.add_days(7), 1),
+                _ => (date.add_days(-7), -1),
+            };
+            if let Some(target) = self.settle(target, way) {
+                self.extend(ev, span, date, target);
+            }
+            return;
+        }
         let (target, way) = match key.key {
             Key::Enter | Key::Space if !key.repeat => {
                 ev.stop_propagation();
@@ -673,6 +928,7 @@ impl Month {
         ev.stop_propagation();
         if let Some(target) = self.settle(target, way) {
             self.go(ev, target);
+            self.preview(ev, target);
         }
     }
 }
@@ -790,8 +1046,37 @@ fn text_leaf(cx: &mut BuildCx<'_>, size: Sizing) -> Handle {
 }
 
 impl Calendar {
+    /// The same calendar keeping its date in `cell`, drawn in `style` and
+    /// reporting to `on_change`: the one a picker's panel holds.
+    pub(crate) fn inner(
+        &self,
+        cell: StateId,
+        style: CalendarStyle,
+        on_change: SharedChange,
+    ) -> Calendar {
+        Calendar {
+            label: self.label.clone(),
+            value: self.value,
+            cell: Some(cell),
+            min: self.min,
+            max: self.max,
+            unavailable: self.unavailable.clone(),
+            first_weekday: self.first_weekday,
+            week_numbers: self.week_numbers,
+            today: self.today,
+            names: self.names.clone(),
+            style,
+            on_change,
+        }
+    }
+
     /// Builds the calendar, returning what its handlers share.
     pub(crate) fn build_month(&self, cx: &mut BuildCx<'_>) -> Rc<Month> {
+        self.build_with(cx, None)
+    }
+
+    /// Builds the calendar, picking a range when `span` says how.
+    pub(crate) fn build_with(&self, cx: &mut BuildCx<'_>, span: Option<SpanSeed>) -> Rc<Month> {
         let value = self
             .cell
             .unwrap_or_else(|| cx.state(StateValue::Int(self.value.map_or(NO_DATE, Date::days))));
@@ -951,6 +1236,16 @@ impl Calendar {
             names: self.names.clone(),
             style,
             on_change: Rc::clone(&self.on_change),
+            span: span.map(|seed| Span {
+                end: seed.end,
+                preview: cx.state(StateValue::Int(NO_DATE)),
+                anchor: Cell::new(None),
+                pressed: Cell::new(None),
+                min_days: seed.min_days.max(1),
+                max_days: seed.max_days.max(seed.min_days.max(1)),
+                on_change: seed.on_change,
+            }),
+            done: RefCell::new(None),
         });
         *shared.borrow_mut() = Some(Rc::clone(&m));
         cx.structure(|s| {
@@ -963,6 +1258,9 @@ impl Calendar {
             m.follow(s);
             m.show(s);
             let mut deps = vec![value, month];
+            if let Some(span) = &m.span {
+                deps.extend([span.end, span.preview]);
+            }
             deps.extend(s.states.env_cell(EnvField::Locale));
             let hook = Rc::clone(&m);
             s.store
@@ -985,13 +1283,17 @@ impl Calendar {
                     let Some(pointer) = ev.pointer().copied() else {
                         return;
                     };
+                    let date = p.start.get().add_days(k as i32);
                     match pointer.phase {
-                        PointerPhase::Enter => ev.hover_day(row, Some(d as u8)),
+                        PointerPhase::Enter => {
+                            ev.hover_day(row, Some(d as u8));
+                            p.preview(ev, date);
+                        }
                         PointerPhase::Leave => ev.hover_day(row, None),
                         PointerPhase::Down if pointer.buttons.contains(PointerButtons::PRIMARY) => {
-                            let date = p.start.get().add_days(k as i32);
                             p.pick(ev, date);
                         }
+                        _ if pointer.released(PointerButtons::PRIMARY) => p.release(ev, date),
                         _ => {}
                     }
                 });
@@ -1006,6 +1308,162 @@ impl Calendar {
 impl Component for Calendar {
     fn build(&self, cx: &mut BuildCx<'_>) {
         self.build_month(cx);
+    }
+}
+
+/// The builder methods a calendar's holders hand on to the calendar at
+/// `$($f).+`.
+macro_rules! calendar_options {
+    ($($f:ident).+) => {
+        /// Let no day before `date` be picked.
+        pub fn min(mut self, date: $crate::calendar::Date) -> Self {
+            self.$($f).+.min = Some(date);
+            self
+        }
+
+        /// Let no day after `date` be picked.
+        pub fn max(mut self, date: $crate::calendar::Date) -> Self {
+            self.$($f).+.max = Some(date);
+            self
+        }
+
+        /// Let no day be picked that `refuse` refuses.
+        pub fn unavailable(
+            mut self,
+            refuse: impl Fn($crate::calendar::Date) -> bool + 'static,
+        ) -> Self {
+            self.$($f).+.unavailable = Some(std::rc::Rc::new(refuse));
+            self
+        }
+
+        /// Start the calendar's weeks on `day` rather than the locale's first.
+        pub fn first_weekday(mut self, day: $crate::calendar::Weekday) -> Self {
+            self.$($f).+.first_weekday = Some(day);
+            self
+        }
+
+        /// Lead the calendar's weeks with their ISO week numbers.
+        pub fn week_numbers(mut self, on: bool) -> Self {
+            self.$($f).+.week_numbers = on;
+            self
+        }
+
+        /// Ring `date` as today rather than the system clock's.
+        pub fn today(mut self, date: $crate::calendar::Date) -> Self {
+            self.$($f).+.today = Some(date);
+            self
+        }
+
+        /// Name the months and days, and write dates, as `names` do.
+        pub fn names(mut self, names: $crate::calendar::DateNames) -> Self {
+            self.$($f).+.names = names;
+            self
+        }
+    };
+}
+pub(crate) use calendar_options;
+
+/// A month of days to pick a range of them from. Construct one with
+/// [`range_calendar`].
+///
+/// A press on a day starts a range; a press on another, or a release over
+/// it after a drag from the first, ends it there, the days between on a
+/// band. While the end is being picked the day under the pointer or the
+/// focus previews the range, and the days that would make it shorter than
+/// [`min_days`](Self::min_days) or longer than [`max_days`](Self::max_days)
+/// show quieter: a press on one starts a new range there. Shift with the
+/// arrows moves the end that is not the one the range started from. Each
+/// range picked fires `on_change`.
+pub struct RangeCalendar {
+    pub(crate) calendar: Calendar,
+    pub(crate) end_cell: Option<StateId>,
+    pub(crate) end: Option<Date>,
+    pub(crate) min_days: u32,
+    pub(crate) max_days: Option<u32>,
+    pub(crate) on_change: SharedRangeChange,
+}
+
+/// A range calendar named `label` with no range picked, showing this month.
+pub fn range_calendar(label: impl Into<String>) -> RangeCalendar {
+    RangeCalendar {
+        calendar: calendar(label),
+        end_cell: None,
+        end: None,
+        min_days: 1,
+        max_days: None,
+        on_change: Rc::new(RefCell::new(None)),
+    }
+}
+
+impl RangeCalendar {
+    /// Run `handler` with each range picked.
+    pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, DateRange) + 'static) -> Self {
+        *self.on_change.borrow_mut() = Some(Box::new(handler));
+        self
+    }
+
+    /// Start with `range` picked, showing its start's month.
+    pub fn value(mut self, range: DateRange) -> Self {
+        self.calendar.value = Some(range.start);
+        self.end = Some(range.end);
+        self
+    }
+
+    /// The range it starts with.
+    pub fn range(&self) -> Option<DateRange> {
+        Some(DateRange::new(self.calendar.value?, self.end?))
+    }
+
+    /// Keep the range's first day in `start` and its last in `end`, which
+    /// it shows and writes ([`Calendar::bind`]); `end` holds [`NO_DATE`]
+    /// while the end is being picked.
+    pub fn bind(mut self, start: StateId, end: StateId) -> Self {
+        self.calendar.cell = Some(start);
+        self.end_cell = Some(end);
+        self
+    }
+
+    /// Let no range hold fewer than `days` days (at least one).
+    pub fn min_days(mut self, days: u32) -> Self {
+        self.min_days = days.max(1);
+        self
+    }
+
+    /// Let no range hold more than `days` days.
+    pub fn max_days(mut self, days: u32) -> Self {
+        self.max_days = Some(days.max(1));
+        self
+    }
+
+    calendar_options!(calendar);
+
+    /// Replace the whole [`CalendarStyle`].
+    pub fn style(mut self, style: CalendarStyle) -> Self {
+        self.calendar.style = style;
+        self
+    }
+
+    /// Builds the calendar, its end in `end` when the picker holding it
+    /// keeps it, returning what its handlers share.
+    pub(crate) fn build_range(&self, cx: &mut BuildCx<'_>, end: Option<StateId>) -> Rc<Month> {
+        let end = end
+            .or(self.end_cell)
+            .unwrap_or_else(|| cx.state(StateValue::Int(self.end.map_or(NO_DATE, Date::days))));
+        self.calendar.build_with(
+            cx,
+            Some(SpanSeed {
+                end,
+                min_days: self.min_days,
+                max_days: self.max_days.unwrap_or(u32::MAX),
+                on_change: Rc::clone(&self.on_change),
+            }),
+        )
+    }
+}
+
+impl Component for RangeCalendar {
+    fn build(&self, cx: &mut BuildCx<'_>) {
+        self.build_range(cx, None);
     }
 }
 

@@ -139,7 +139,11 @@ pub use tooltip::{TOOLTIP_GRACE, TOOLTIP_LINGER, TOOLTIP_TOUCH, Tooltip, Tooltip
 pub use tour::{Tour, TourStep, tour};
 pub use transfer::{Transfer, transfer};
 pub use tree_select::{TreeSelect, tree_select};
-pub use viso_ui::calendar::{Calendar, CalendarStyle, DateNames, calendar};
-pub use viso_ui::calendar::{DatePicker, DatePickerStyle, date_picker};
+pub use viso_ui::calendar::{
+    Calendar, CalendarStyle, DateNames, RangeCalendar, calendar, range_calendar,
+};
+pub use viso_ui::calendar::{
+    DatePicker, DatePickerStyle, DateRangePicker, date_picker, date_range_picker,
+};
 pub use viso_ui::calendar::{TimeNames, TimePicker, TimePickerStyle, time_picker};
 pub use viso_ui::wheel_picker::{WheelPicker, WheelPickerStyle, wheel_picker};

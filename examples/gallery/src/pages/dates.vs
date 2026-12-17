@@ -1,5 +1,6 @@
 // Dates and times: a month calendar, a date field whose calendar opens
-// below it, a time picker and a wheel of options.
+// below it, a range of days on either, a time picker and a wheel of
+// options.
 
 import gallery::Route
 import kit::{Page, Sample, Readout}
@@ -11,6 +12,13 @@ fn two(n: U32) -> String {
 fn day_text(day: Option<Date>) -> String {
     match day {
         Some(d) => "{d.year}-{two(d.month)}-{two(d.day)}"
+        None => "none"
+    }
+}
+
+fn range_text(range: Option<DateRange>) -> String {
+    match range {
+        Some(r) => "{day_text(Some(r.start))} – {day_text(Some(r.end))}"
         None => "none"
     }
 }
@@ -30,6 +38,11 @@ export component DatesPage {
     state day: Option<Date> = Some(Date { year: 2026, month: 11, day: 12 })
     state due: Option<Date> = None
     state at: Option<Time> = Some(Time { hour: 9, minute: 30 })
+    state stay: Option<DateRange> = Some(DateRange {
+        start: Date { year: 2026, month: 11, day: 12 }
+        end: Date { year: 2026, month: 11, day: 15 }
+    })
+    state trip: Option<DateRange> = None
     state numbers = false
     state size: U32 = 2
 
@@ -48,6 +61,14 @@ export component DatesPage {
                 caption: "A field showing a date; a press on it, Space or Enter opens a calendar below it to pick another, and Escape closes it unchanged."
                 DatePicker { width: 260dp; label: "Due"; placeholder: "Due date"; bind value <=> due }
                 Readout { label: "due"; value: day_text(due) }
+            }
+            Sample {
+                title: "Date range"
+                caption: "A RangeCalendar picks a range: a first press its start, a second its end, the days between on a band. A drag across the days picks one too, and Shift with the arrows moves its end; min_days and max_days bound how long it is. A DateRangePicker holds one in a field."
+                RangeCalendar { label: "Stay"; min_days: 2; max_days: 14; bind value <=> stay }
+                Readout { label: "stay"; value: range_text(stay) }
+                DateRangePicker { width: 300dp; label: "Trip"; placeholder: "Trip dates"; bind value <=> trip }
+                Readout { label: "trip"; value: range_text(trip) }
             }
             Sample {
                 title: "Time picker"

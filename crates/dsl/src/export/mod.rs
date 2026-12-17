@@ -642,6 +642,16 @@ select.vx-select:focus-visible { outline: 2px solid #417ed9; outline-offset: 1px
 .vx-cal-day[aria-selected=\"true\"] { color: var(--colors-on-primary, #fff); background: var(--colors-primary, #417ed9); }
 .vx-cal-day:disabled { opacity: 0.3; cursor: default; }
 .vx-cal-day:focus-visible, .vx-cal-nav:focus-visible { outline: 2px solid #417ed9; outline-offset: 1px; }
+.vx-cal-day.vx-cal-band { border-radius: 0; color: inherit; background: color-mix(in srgb, var(--colors-primary, #417ed9) 18%, transparent); }
+.vx-cal-day.vx-cal-band.vx-cal-preview { background: color-mix(in srgb, var(--colors-primary, #417ed9) 8%, transparent); }
+.vx-cal-day.vx-cal-first { border-start-start-radius: 50%; border-end-start-radius: 50%; }
+.vx-cal-day.vx-cal-last { border-start-end-radius: 50%; border-end-end-radius: 50%; }
+.vx-cal-day.vx-cal-band:is(.vx-cal-first, .vx-cal-last):not(.vx-cal-preview), .vx-cal-day.vx-cal-preview[aria-selected=\"true\"] { color: var(--colors-on-primary, #fff); background: var(--colors-primary, #417ed9); }
+.vx-calendar[data-range] .vx-cal-grid td { padding: 1px 0; }
+.vx-calendar[data-range] .vx-cal-day { width: 36px; }
+.vx-cal-day.vx-cal-near { opacity: 0.4; }
+.vx-flex.vx-date-range { flex-direction: row; align-items: center; gap: 6px; }
+.vx-date-range-dash { color: var(--colors-muted, #777); }
 .vx-dated-input { box-sizing: border-box; min-width: 140px; margin: 0; padding: 5px 8px; font: inherit; color: inherit; border: 1px solid var(--colors-outline, #c4c7cf); border-radius: 6px; background: var(--colors-background, #fff); }
 .vx-dated-input:focus-visible { outline: 2px solid #417ed9; outline-offset: 1px; }
 .vx-wheel { position: relative; box-sizing: border-box; width: 120px; height: 160px; overflow: hidden; outline: none; user-select: none; -webkit-user-select: none; }

@@ -3692,3 +3692,78 @@ fn dates_and_a_wheel_export_as_a_drawn_month_the_page_s_date_and_time_fields_and
         "{dom}"
     );
 }
+
+const STAYED: &str = r#"
+export component Stayed {
+    state stay: Option<DateRange> = Some(DateRange {
+        start: Date { year: 2026, month: 11, day: 2 },
+        end: Date { year: 2026, month: 11, day: 4 },
+    });
+    state trip: Option<DateRange> = None;
+    state picks = 0;
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            RangeCalendar {
+                label: "Stay";
+                min_days: 2;
+                max_days: 7;
+                bind value <=> stay;
+                on changed(e) { picks += 1; }
+            }
+            DateRangePicker { label: "Trip"; bind value <=> trip; }
+            Text("picks={picks} long={stay == Some(DateRange { start: Date { year: 2026, month: 11, day: 10 }, end: Date { year: 2026, month: 11, day: 14 } })} trip={trip != None}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn date_ranges_export_as_a_banded_month_and_two_of_the_page_s_date_fields() {
+    let page = export(STAYED, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "data-range=\"true\"",
+        "data-min-days=\"2\"",
+        "data-max-days=\"7\"",
+        "vx-date-range",
+        "aria-label=\"Trip\"",
+        "<input type=\"date\" class=\"vx-dated-input\" data-part=\"start\" aria-label=\"Start\">",
+        "<input type=\"date\" class=\"vx-dated-input\" data-part=\"end\" aria-label=\"End\">",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("calendaring("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const cal = document.querySelector(\".vx-calendar\");\n\
+         const day = (n) => cal.querySelector(`.vx-cal-day[data-day=\"2026-11-${{String(n).padStart(2, \"0\")}}\"]`);\n\
+         const count = (sel) => cal.querySelectorAll(sel).length;\n\
+         const sel = () => count(\"[aria-selected=true]\");\n\
+         const down = (n) => day(n).dispatchEvent(new PointerEvent(\"pointerdown\", {{ bubbles: true, button: 0 }}));\n\
+         const over = (n) => day(n).dispatchEvent(new PointerEvent(\"pointerover\", {{ bubbles: true }}));\n\
+         const [start, end] = document.querySelectorAll(\".vx-date-range > .vx-dated-input\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const change = (input, value) => {{ input.value = value; input.dispatchEvent(new Event(\"change\", {{ bubbles: true }})); }};\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(cal.querySelector(\".vx-cal-title\").textContent, sel(), count(\".vx-cal-band\")); down(10); }});\n\
+         at(200, () => {{ log.push(cal.dataset.end === undefined, sel(), day(16).classList.contains(\"vx-cal-near\"), day(17).classList.contains(\"vx-cal-near\")); over(13); log.push(count(\".vx-cal-preview\")); down(14); }});\n\
+         at(300, () => {{ log.push(said(), sel()); day(14).dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"ArrowRight\", shiftKey: true, bubbles: true }})); }});\n\
+         at(400, () => {{ log.push(said(), cal.dataset.end); change(start, \"2026-12-01\"); change(end, \"2026-12-03\"); }});\n\
+         at(500, () => {{ log.push(said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-date-ranges", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"November 2026/3/3/true/1/false/true/4/picks=1 long=true trip=false/5/picks=2 long=false trip=false/2026-11-15/picks=2 long=false trip=true\""
+        ),
+        "{dom}"
+    );
+}
