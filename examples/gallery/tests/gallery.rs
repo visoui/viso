@@ -220,7 +220,7 @@ const PAGES_SHOWN: &[(&str, &str, &str)] = &[
     ("gestures", "Gestures", "Tap, double tap, long press"),
     ("drag_drop", "Drag & drop", "Between baskets"),
     ("menus", "Menus", "Menu button"),
-    ("dialogs", "Modals & sheets", "Modal"),
+    ("dialogs", "Dialogs & sheets", "In a line"),
     ("notices", "Toasts & tooltips", "Toast"),
     ("windows", "Windows", "Mini programs"),
     ("typography", "Typography", "Sizes"),
@@ -383,6 +383,23 @@ fn a_modal_opens_and_answers() {
     let app = drive(&script);
     assert!(!shows(&app, "Delete the album?"));
     assert!(shows(&app, "kept"));
+}
+
+/// A confirmation asked in a line shows the platform's dialog, and its task
+/// finishes with the action taken.
+#[test]
+fn a_confirmation_in_a_line_answers() {
+    let mut script = opened("dialogs", 1180, 760);
+    then_click(&mut script, "Confirm");
+    script.extend(frames(30));
+    let app = drive(&script);
+    shoot(&app, "confirm");
+    assert!(shows(&app, "Its 128 photos move to the trash."));
+    then_click(&mut script, "Delete");
+    script.extend(frames(30));
+    let app = drive(&script);
+    assert!(!shows(&app, "Its 128 photos move to the trash."));
+    assert!(shows(&app, "deleted"));
 }
 
 /// The theme page's switch draws the window dark and back.

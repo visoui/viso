@@ -1,7 +1,8 @@
-// Modals and sheets: layers over the window that take the focus, trap Tab
-// and give the focus back when they close.
+// Dialogs in a line, then modals and sheets: layers over the window that
+// take the focus, trap Tab and give the focus back when they close.
 
 import gallery::Route
+import viso::dialog
 import kit::{Page, Sample, Readout, Note, Filled, Outlined, Tonal, Field}
 
 fn edge_name(at: U32) -> String {
@@ -21,6 +22,27 @@ export component DialogsPage {
     state detent: U32 = 0
     state side = false
     state banner = false
+    state asked = "none"
+
+    task ask_delete() -> Bool {
+        await dialog::confirm({
+            title: "Delete the album?"
+            message: "Its 128 photos move to the trash."
+            action: "Delete"
+            destructive: true
+        })
+    }
+    task ask_photo() -> I64 {
+        await dialog::action_sheet({
+            title: "Profile photo"
+            options: ["Take Photo", "Choose from Library", "Remove Photo"]
+            destructive: Some(2)
+        }) ?? -1
+    }
+    task tell_saved() -> Bool {
+        await dialog::alert({ title: "Saved", message: "The album is backed up." })
+        true
+    }
 
     view {
         Stack {
@@ -28,6 +50,32 @@ export component DialogsPage {
             height: fill
             Page {
                 page: dialogs
+                Sample {
+                    title: "In a line"
+                    caption: "viso::dialog asks in a line: a task awaits alert, confirm or action_sheet with a record of what to show, and each platform draws it its way. confirm finishes with whether the action was taken, action_sheet with the index of the option picked, none when cancelled; one dialog shows at a time."
+                    Wrap {
+                        gap: 10dp
+                        row_gap: 10dp
+                        align: center
+                        Button("Confirm") {
+                            styles: [Filled]
+                            on click { start ask_delete() { success(yes) { asked = if yes { "deleted" } else { "kept" } } } }
+                        }
+                        Button("Action sheet") {
+                            styles: [Tonal]
+                            on click {
+                                start ask_photo() {
+                                    success(i) { asked = if i < 0 { "cancelled" } else { "option {i}" } }
+                                }
+                            }
+                        }
+                        Button("Alert") {
+                            styles: [Outlined]
+                            on click { start tell_saved() { success(_ok) { asked = "told" } } }
+                        }
+                        Readout { label: "asked"; value: asked }
+                    }
+                }
                 Sample {
                     title: "Modal"
                     caption: "A Modal is a layer over the window's content: a dim scrim, its content centered. It moves the focus inside and keeps Tab there; Escape or a click on the scrim asks to close it, and bind open closes it then."
