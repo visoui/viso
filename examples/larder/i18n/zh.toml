@@ -161,6 +161,7 @@ text_scale = "文字缩放"
 locale = "语言"
 data = "数据"
 reset = "恢复初始"
+reset_title = "恢复初始状态？"
 reset_detail = "采购清单、本周计划和这些设置会恢复到最初的样子。菜谱保留。"
 reset_confirm = "恢复初始"
 

@@ -2,6 +2,7 @@
 // lists are, and what the app knows of the window it runs in.
 
 import viso::i18n::{tr, MessageKey}
+import viso::dialog::confirm
 import model::{Preferences, UnitSystem}
 import kit::{Card, Section, PageHeader, Fact, Divider}
 
@@ -51,7 +52,9 @@ export component Settings {
     state servings: F64 = 2.0
     state compact = false
     state sounds = true
-    state confirming = false
+
+    // Starting afresh asks first, the way the platform asks.
+    task ask_reset(asked: ConfirmDialog) -> Bool { await confirm(asked) }
 
     effect load when (prefs) {
         transaction {
@@ -158,25 +161,16 @@ export component Settings {
                 Card {
                     Section {
                         title: tr("settings.data")
-                        Disclosure {
-                            width: fill
-                            bind expanded <=> confirming
-                            Text(tr("settings.reset")) { color: theme.colors.error }
-                            Column {
-                                width: fill
-                                gap: 8dp
-                                padding: { top: 8dp }
-                                Text(tr("settings.reset_detail")) { soft_wrap: true; width: fill }
-                                Row {
-                                    gap: 8dp
-                                    Button(tr("settings.reset_confirm")) {
-                                        on click {
-                                            confirming = false
-                                            emit reset_data()
-                                        }
-                                    }
-                                    Button(tr("common.cancel")) { on click { confirming = false } }
+                        Button(tr("settings.reset")) {
+                            color: theme.colors.error
+                            on click {
+                                let asked = ConfirmDialog {
+                                    title: tr("settings.reset_title")
+                                    message: tr("settings.reset_detail")
+                                    action: tr("settings.reset_confirm")
+                                    destructive: true
                                 }
+                                start ask_reset(asked) { success(yes) { if yes { emit reset_data() } } }
                             }
                         }
                     }

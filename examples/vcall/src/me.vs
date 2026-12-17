@@ -2,6 +2,7 @@
 // alerts, previews, how the app looks and what window it reads as.
 
 import viso::i18n::{tr, MessageKey}
+import viso::dialog::confirm
 import kit::{ACCENT, Divider, Group, ListRow, PaneHeader, Pressable}
 
 // A setting that is on or off, a switch at the row's end.
@@ -65,6 +66,9 @@ export component MePage {
     state alerts = true
     state sound = true
     state badge = true
+
+    // Logging out asks first, the way the platform asks.
+    task ask(asked: ConfirmDialog) -> Bool { await confirm(asked) }
 
     // The app's look follows the system's: the theme a view reads tells
     // which scheme it is in.
@@ -201,6 +205,29 @@ export component MePage {
                             title: tr("me.about")
                             value: tr("me.version", version: "0.1")
                             chevron: false
+                        }
+                    }
+                    Group {
+                        Row {
+                            styles: [Pressable]
+                            width: fill
+                            padding: { top: 14dp, bottom: 14dp }
+                            justify: center
+                            focusable: true
+                            cursor: pointer
+                            semantics.role: button
+                            semantics.label: tr("me.log_out")
+                            on click {
+                                let asked = ConfirmDialog {
+                                    title: tr("me.log_out_title")
+                                    message: tr("me.log_out_detail")
+                                    action: tr("me.log_out")
+                                    destructive: true
+                                }
+                                let what = tr("me.log_out")
+                                start ask(asked) { success(yes) { if yes { emit soon(what) } } }
+                            }
+                            Text(tr("me.log_out")) { font_size: 15sp; color: theme.colors.error }
                         }
                     }
                 }

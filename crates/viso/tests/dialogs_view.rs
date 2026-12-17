@@ -48,6 +48,14 @@ fn a_view_awaits_a_confirmation_an_action_sheet_and_an_alert() {
     app.settle(40);
     assert!(app.says("said picked -1"), "{:?}", app.published());
 
+    // A record built in a handler, handed to the task that asks.
+    assert!(app.click("Reset"));
+    app.settle(20);
+    assert!(app.says("Start afresh?"), "{:?}", app.published());
+    assert!(app.click("Start afresh"));
+    app.settle(30);
+    assert!(app.says("said reset true"), "{:?}", app.published());
+
     assert!(app.click("Save"));
     app.settle(20);
     assert!(app.says("Saved"));

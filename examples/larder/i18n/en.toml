@@ -161,6 +161,7 @@ text_scale = "Text scale"
 locale = "Language"
 data = "Data"
 reset = "Start afresh"
+reset_title = "Start afresh?"
 reset_detail = "The shopping list, the plan and these settings go back to how they began. Recipes stay."
 reset_confirm = "Start afresh"
 
