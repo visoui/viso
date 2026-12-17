@@ -44,6 +44,7 @@ export component GesturesPage {
     state turn_from: Angle = 0deg
     state mails: List<Mail> = inbox()
     state archived = 0
+    state flagged = 0
     state chores: List<String> = ["Water the plants", "Buy milk", "Call the bank", "Book the dentist", "Fix the bike"]
     state moves = 0
 
@@ -179,7 +180,7 @@ export component GesturesPage {
             }
             Sample {
                 title: "Swipe rows"
-                caption: "A SwipeRow's content slides aside on a horizontal drag to show the SwipeActions of that edge; past half the actions' width it stays open. Swiping a row fully across archives it. Only one row is open at a time, and a vertical drag still scrolls."
+                caption: "A SwipeRow's content slides aside on a horizontal drag to show the SwipeActions of that edge; past half the actions' width it stays open. Swiping a row fully across archives it: past the mark the row arms with a haptic tick, Archive sliding in over Flag. Only one row is open at a time, and a vertical drag still scrolls."
                 Column {
                     width: fill
                     corner_radius: 12dp
@@ -215,8 +216,18 @@ export component GesturesPage {
                                 edge: leading
                                 Button("Pin") { width: 76dp; height: fill; background: #f08c00; color: #ffffff }
                             }
+                            // The panel takes the outermost action's fill, which
+                            // covers the row past the actions and once armed.
                             SwipeActions {
                                 edge: trailing
+                                background: #3b6cf0
+                                Button("Flag") {
+                                    width: 76dp
+                                    height: fill
+                                    background: #f08c00
+                                    color: #ffffff
+                                    on click { flagged += 1 }
+                                }
                                 Button("Archive") {
                                     width: 86dp
                                     height: fill
@@ -240,6 +251,7 @@ export component GesturesPage {
                     row_gap: 8dp
                     align: center
                     Readout { label: "archived"; value: "{archived}" }
+                    Readout { label: "flagged"; value: "{flagged}" }
                     Button("Restore") { styles: [Outlined]; on click { mails = inbox(); archived = 0 } }
                 }
             }
