@@ -13,6 +13,8 @@ pub(super) struct Meta {
     pub(super) date: String,
     pub(super) machine: String,
     pub(super) rustc: String,
+    /// The platform linker, which moves a binary's sizes as rustc does.
+    pub(super) linker: String,
     pub(super) makepad: Option<String>,
     /// The board the `-board` rows ran on, when they were measured.
     pub(super) board: Option<String>,
@@ -29,6 +31,7 @@ impl Meta {
                 Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into())).arg("-V"),
             )
             .unwrap_or_else(|| "unknown".into()),
+            linker: linker(),
             makepad: makepad.and_then(|dir| {
                 let rev = output(Command::new("git").arg("-C").arg(dir).args([
                     "rev-parse",
@@ -48,6 +51,28 @@ impl Meta {
             runs,
         }
     }
+}
+
+/// The first line the platform linker gives of its version: Apple's `ld -v`
+/// on macOS, `ld --version` elsewhere.
+fn linker() -> String {
+    let (flag, stream_err) = if cfg!(target_os = "macos") {
+        ("-v", true)
+    } else {
+        ("--version", false)
+    };
+    Command::new("ld")
+        .arg(flag)
+        .output()
+        .ok()
+        .and_then(|out| {
+            let text = if stream_err { out.stderr } else { out.stdout };
+            let text = String::from_utf8_lossy(&text);
+            let line = text.lines().next()?.trim();
+            Some(line.trim_start_matches("@(#)PROGRAM:").to_owned())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "unknown".into())
 }
 
 /// A command's trimmed stdout, when it succeeds.
@@ -138,6 +163,7 @@ pub(super) fn markdown(meta: &Meta, rows: &[Row]) -> String {
     out.push_str(&format!("- Date: {}\n", meta.date));
     out.push_str(&format!("- Machine: {}\n", meta.machine));
     out.push_str(&format!("- Toolchain: {}\n", meta.rustc));
+    out.push_str(&format!("- Linker: {}\n", meta.linker));
     if let Some(makepad) = &meta.makepad {
         out.push_str(&format!("- Makepad: {makepad}\n"));
     }
@@ -213,6 +239,7 @@ fn json(meta: &Meta, rows: &[Row]) -> String {
     out.push_str(&format!("  \"date\": {},\n", quoted(&meta.date)));
     out.push_str(&format!("  \"machine\": {},\n", quoted(&meta.machine)));
     out.push_str(&format!("  \"rustc\": {},\n", quoted(&meta.rustc)));
+    out.push_str(&format!("  \"linker\": {},\n", quoted(&meta.linker)));
     if let Some(makepad) = &meta.makepad {
         out.push_str(&format!("  \"makepad\": {},\n", quoted(makepad)));
     }
@@ -261,6 +288,7 @@ pub(super) fn write(dir: &Path, meta: &Meta, rows: &[Row], table: &str) -> Resul
 pub(super) struct Recorded {
     machine: String,
     rustc: String,
+    linker: String,
     makepad: Option<String>,
     board: Option<String>,
     rows: Vec<Row>,
@@ -327,6 +355,7 @@ fn parse(text: &str) -> Result<Recorded, String> {
     Ok(Recorded {
         machine: string(&value, "machine").unwrap_or_default(),
         rustc: string(&value, "rustc").unwrap_or_default(),
+        linker: string(&value, "linker").unwrap_or_default(),
         makepad: string(&value, "makepad"),
         board: string(&value, "board"),
         rows,
@@ -447,8 +476,23 @@ fn size_change(old: &Row, row: &Row) -> Option<String> {
 /// depends on the toolchain and the build alone, so a gate against the
 /// previous commit that each step passes cannot let the sizes creep. Under
 /// the recorded toolchain each is held to its paired tolerance; under
-/// another, to its baseline one, a toolchain moving sizes a little.
+/// another rustc, to its baseline one, a toolchain moving sizes a little.
+/// Under another platform linker the sizes are not held: Apple's linkers of
+/// two Xcode releases link the same build some 2% apart, so only the commit
+/// before measured beside them holds them.
 pub(super) fn check_sizes(meta: &Meta, recorded: &Recorded, rows: &[Row]) -> Result<(), String> {
+    if recorded.linker != meta.linker {
+        println!(
+            "footprint: the baseline's sizes were linked by {}; this run links with {}, so they are held to the commit before alone",
+            if recorded.linker.is_empty() {
+                "an unrecorded linker"
+            } else {
+                &recorded.linker
+            },
+            meta.linker
+        );
+        return Ok(());
+    }
     let same = recorded.rustc == meta.rustc;
     if !same {
         println!(
@@ -484,6 +528,7 @@ mod tests {
             date: "2026-10-18".into(),
             machine: "Test CPU".into(),
             rustc: "rustc 1.0".into(),
+            linker: "ld-1".into(),
             makepad: Some("abc (2026-09-12)".into()),
             board: None,
             build: build::profile_settings(),
@@ -574,6 +619,7 @@ mod tests {
         let recorded = Recorded {
             machine: "Other CPU".into(),
             rustc: "rustc 1.0".into(),
+            linker: "ld-1".into(),
             makepad: None,
             board: None,
             rows: vec![row("viso", 5_000_000.0, 60.0)],
@@ -591,6 +637,13 @@ mod tests {
         };
         assert!(check_sizes(&other, &recorded, &crept).is_ok());
         assert!(check_sizes(&other, &recorded, &[row("viso", 5_400_000.0, 60.0)]).is_err());
+        // Another linker links the same build to other sizes: only the
+        // commit before, measured beside them, holds them.
+        let linked = Meta {
+            linker: "ld-2".into(),
+            ..meta()
+        };
+        assert!(check_sizes(&linked, &recorded, &[row("viso", 5_400_000.0, 60.0)]).is_ok());
     }
 
     #[test]
