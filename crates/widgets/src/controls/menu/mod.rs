@@ -114,71 +114,8 @@ impl Shortcut {
     /// How the platform spells it: `⌃⌥⇧⌘K` on Apple systems, `Ctrl+Alt+Shift+K`
     /// elsewhere.
     pub fn text(self) -> String {
-        let apple = primary_is_logo();
-        let m = self.modifiers;
-        let mut out = String::new();
-        if apple {
-            for (held, sign) in [
-                (m.control, '⌃'),
-                (m.alt, '⌥'),
-                (m.shift, '⇧'),
-                (m.logo, '⌘'),
-            ] {
-                if held {
-                    out.push(sign);
-                }
-            }
-        } else {
-            for (held, word) in [
-                (m.control, "Ctrl+"),
-                (m.logo, "Win+"),
-                (m.alt, "Alt+"),
-                (m.shift, "Shift+"),
-            ] {
-                if held {
-                    out.push_str(word);
-                }
-            }
-        }
-        out.push_str(&key_name(self.key, apple));
-        out
+        viso_ui::menu::shortcut_text(self.modifiers, &viso_ui::menu::key_name(self.key))
     }
-}
-
-/// The name a shortcut shows for `key`.
-fn key_name(key: Key, apple: bool) -> String {
-    let named = match (key, apple) {
-        (Key::Enter, true) => "↩",
-        (Key::Enter, false) => "Enter",
-        (Key::Escape, true) => "⎋",
-        (Key::Escape, false) => "Esc",
-        (Key::Tab, true) => "⇥",
-        (Key::Tab, false) => "Tab",
-        (Key::Space, _) => "Space",
-        (Key::Backspace, true) => "⌫",
-        (Key::Backspace, false) => "Backspace",
-        (Key::Delete, true) => "⌦",
-        (Key::Delete, false) => "Del",
-        (Key::Left, _) => "←",
-        (Key::Right, _) => "→",
-        (Key::Up, _) => "↑",
-        (Key::Down, _) => "↓",
-        (Key::Home, true) => "↖",
-        (Key::Home, false) => "Home",
-        (Key::End, true) => "↘",
-        (Key::End, false) => "End",
-        (Key::PageUp, true) => "⇞",
-        (Key::PageUp, false) => "PgUp",
-        (Key::PageDown, true) => "⇟",
-        (Key::PageDown, false) => "PgDn",
-        (Key::Insert, _) => "Ins",
-        _ => "",
-    };
-    if !named.is_empty() {
-        return named.to_owned();
-    }
-    // Letters, digits and function keys spell themselves.
-    format!("{key:?}").trim_start_matches("Digit").to_owned()
 }
 
 /// A builder of the content a menu hangs off or opens over.

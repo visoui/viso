@@ -449,6 +449,56 @@ pub(crate) fn chord_hears(chord: &Value, ev: &KeyEvent) -> bool {
     }
 }
 
+/// How the platform spells the `KeyChord` `chord`, as a menu item shows its
+/// shortcut: `⇧⌘S` on Apple systems, `Ctrl+Shift+S` elsewhere; `None` for
+/// no chord.
+pub(crate) fn chord_text(chord: &Value) -> Option<String> {
+    let Some([want, primary, shift, alt, control]) = chord.fields() else {
+        return None;
+    };
+    let flag = |v: &Value| v.as_int().is_some_and(|v| v != 0);
+    let apple = viso_ui::primary_is_logo();
+    let primary = flag(primary);
+    let held = Modifiers {
+        shift: flag(shift),
+        control: flag(control) || (primary && !apple),
+        alt: flag(alt),
+        logo: primary && apple,
+    };
+    let name = match want {
+        Value::Agg(agg) if agg.tag == 0 => {
+            let c = agg.fields.first().and_then(Value::as_int)?;
+            char::from_u32(u32::try_from(c).ok()?)?
+                .to_uppercase()
+                .collect::<String>()
+        }
+        Value::Agg(agg) if agg.tag == 15 => {
+            format!("F{}", agg.fields.first().and_then(Value::as_int)?)
+        }
+        unit => {
+            let key = match unit.as_int()? {
+                1 => Key::Enter,
+                2 => Key::Escape,
+                3 => Key::Tab,
+                4 => Key::Backspace,
+                5 => Key::Delete,
+                6 => Key::Space,
+                7 => Key::Up,
+                8 => Key::Down,
+                9 => Key::Left,
+                10 => Key::Right,
+                11 => Key::Home,
+                12 => Key::End,
+                13 => Key::PageUp,
+                14 => Key::PageDown,
+                _ => return None,
+            };
+            viso_ui::menu::key_name(key)
+        }
+    };
+    Some(viso_ui::menu::shortcut_text(held, &name))
+}
+
 /// The prelude `Key` of a physical key: a letter, digit or US-layout symbol is
 /// `char`, upper-case under shift for a letter.
 fn key(key: Key, shift: bool) -> Value {

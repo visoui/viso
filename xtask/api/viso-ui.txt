@@ -377,12 +377,16 @@ impl MenuState :: pub fn anchor_release(&self)
 impl MenuState :: pub fn close(&self, ev: &mut EventCx<'_>)
 impl MenuState :: pub fn context_key(&self, ev: &mut EventCx<'_>)
 impl MenuState :: pub fn context_pointer(&self, ev: &mut EventCx<'_>)
+impl MenuState :: pub fn has_focus(&self, ev: &EventCx<'_>) -> bool
+impl MenuState :: pub fn holds(&self, ev: &EventCx<'_>, at: Vec2) -> bool
 impl MenuState :: pub fn is_open(&self) -> bool
 impl MenuState :: pub fn join_bar(&self, bar: &Rc<BarState>, index: usize, title: NodeId)
+impl MenuState :: pub fn level_of(&self, panel: NodeId) -> Option<usize>
 impl MenuState :: pub fn new(levels: Vec<Level>, on_close: Option<Close>) -> Self
 impl MenuState :: pub fn open( &self, ev: &mut EventCx<'_>, at: Option<Vec2>, start: Option<Start>, sweep: Option<Vec2>, )
 impl MenuState :: pub fn panel_key(&self, ev: &mut EventCx<'_>, level: usize)
 impl MenuState :: pub fn panel_pointer(&self, ev: &mut EventCx<'_>)
+impl MenuState :: pub fn row_of(&self, node: NodeId) -> Option<(usize, usize)>
 impl MenuState :: pub fn row_pointer(&self, ev: &mut EventCx<'_>, level: usize, row: usize)
 impl MenuState :: pub fn set_cues(&self, ev: &mut EventCx<'_>, cues: bool)
 impl Meter :: pub fn level(ink: MeterInk, natural: Vec2, value: f32) -> Meter
@@ -2445,7 +2449,7 @@ pub enum WindowMaterial :: Vibrancy
 pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32
 pub fn action_sheet<S: Into<String>>(options: impl IntoIterator<Item = S>) -> ActionSheetDialog
 pub fn alert(title: impl Into<String>) -> AlertDialog
-pub fn announce_expanded(cx: &mut BuildCx<'_>, node: Handle, open: crate::StateId)
+pub fn announce_expanded(cx: &mut BuildCx<'_>, node: NodeId, open: crate::StateId)
 pub fn ask(ask: Ask) -> Asking
 pub fn attach_list( store: &mut NodeStore, lists: &mut VirtualLists, viewport: NodeId, shape: ListShape, item_count: usize, builder: ItemBuilder, key_of: Option<KeyOf>, ) -> Option<Box<VirtualListState>>
 pub fn avatar_fill(name: &str) -> Rgba
@@ -2497,6 +2501,7 @@ pub fn instantiate( view: &AotView<'_>, store: &mut NodeStore, states: &mut Stat
 pub fn instantiate_indexed( view: &AotView<'_>, store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, lists: &mut VirtualLists, node_ids: &mut Vec<Option<NodeId>>, ) -> Option<NodeId>
 pub fn is_asked() -> bool
 pub fn is_token(color: Rgba) -> bool
+pub fn key_name(key: Key) -> String
 pub fn layout(tree: &mut impl LayoutTree, root: u32, bounds: Rect, scratch: &mut Vec<u32>)
 pub fn layout_on( tree: &mut impl LayoutTree, root: u32, bounds: Rect, basis: Basis, within: Vec2, scratch: &mut Vec<u32>, )
 pub fn load_from_bytes( blob: &[u8], store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, lists: &mut VirtualLists, ) -> Result<Option<NodeId>, DecodeError>
@@ -2544,6 +2549,7 @@ pub fn set_item_count(lists: &mut VirtualLists, viewport: NodeId, item_count: us
 pub fn set_sticky_of(lists: &mut VirtualLists, viewport: NodeId, sticky_of: Option<StickyOf>)
 pub fn settle_adaptive( store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, computeds: &mut ComputedStore, projectors: &mut SemanticProjector, effects: &mut EffectStore, lists: &mut VirtualLists, changed: &mut Vec<StateId>, mut laid_out: bool, mut relayout: impl FnMut(&mut NodeStore) -> bool, ) -> Result<u32, Unsettled>
 pub fn settle_states( store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, computeds: &mut ComputedStore, projectors: &mut SemanticProjector, effects: &mut EffectStore, lists: &mut VirtualLists, changed: &mut Vec<StateId>, ) -> Result<u32, ReactiveCycle>
+pub fn shortcut_text(modifiers: Modifiers, key: &str) -> String
 pub fn slider_input(ev: &mut EventCx<'_>, node: NodeId, focus: Thumb) -> Option<SliderInput>
 pub fn snapshot_ui( store: &NodeStore, root: NodeId, batches: InspectBatches, stats: FrameStats, ) -> InspectSnapshot
 pub fn splice_estimated( lists: &mut VirtualLists, viewport: NodeId, at: usize, removed: usize, inserted: usize, )

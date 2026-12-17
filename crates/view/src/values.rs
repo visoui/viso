@@ -392,7 +392,7 @@ pub(crate) fn control_cells(
 /// and `adaptive_ink`, its
 /// `rotation_x`, `rotation_y`, `perspective` and `backface_visible`, its
 /// text's `text_outline`, and its `paint`.
-const SHOWN: usize = 97;
+const SHOWN: usize = 98;
 
 /// The input of each value a node shows, in order.
 const SHOWN_INPUTS: [ControlInput; SHOWN] = [
@@ -492,6 +492,7 @@ const SHOWN_INPUTS: [ControlInput; SHOWN] = [
     ControlInput::Perspective,
     ControlInput::BackfaceVisible,
     ControlInput::TextOutline,
+    ControlInput::Chord,
     ControlInput::Paint,
 ];
 
@@ -2830,6 +2831,8 @@ enum Parts {
     Video(VideoControls),
     /// The root of a placed router view.
     Router(NodeId),
+    /// The row or title a menu item builds inside it.
+    Menu(NodeId),
     /// A Rust widget, its content the node's children.
     Rust(Rc<RefCell<Built>>),
 }
@@ -2846,7 +2849,7 @@ impl Parts {
             Parts::Tip(parts) => Some(parts.bubble()),
             Parts::Popup(parts) => parts.arrow.get(),
             Parts::Video(parts) => Some(parts.root()),
-            Parts::Router(root) => Some(*root),
+            Parts::Router(root) | Parts::Menu(root) => Some(*root),
             Parts::Rust(_) => None,
         }
     }
@@ -3976,3 +3979,5 @@ fn offset(value: &Value) -> [LengthTerms; 2] {
 fn float(value: &Value, default: f32) -> f32 {
     value.as_float().map_or(default, |v| v as f32)
 }
+
+pub(crate) mod menus;

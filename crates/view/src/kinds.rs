@@ -45,6 +45,13 @@ kinds! {
     CodeField: Some(values::code_parts), None;
     Tooltip: Some(values::tooltip_parts), None;
     Popup: None, Some(values::popup);
+    Menu: None, Some(values::menus::menu_root);
+    ContextMenu: None, Some(values::menus::context_root);
+    MenuPanel: None, Some(values::menus::menu_panel);
+    MenuItem: Some(values::menus::menu_item), None;
+    MenuTitle: Some(values::menus::menu_title), None;
+    Separator: None, Some(values::menus::separator);
+    MenuBar: None, Some(values::menus::bar_root);
     Router: Some(values::router_parts), None;
     Video: Some(values::video_parts), Some(values::video);
     Viewer: None, Some(values::viewer);

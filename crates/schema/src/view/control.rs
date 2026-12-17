@@ -205,11 +205,33 @@ pub enum ControlKind {
     /// framework builds inside it, shown while the pointer rests on the
     /// content or the keyboard's focus is in it.
     Tooltip = 47,
+    /// `Menu`: what it holds besides its items is what it hangs off, a press
+    /// on which opens its panel of items where `placement` says.
+    Menu = 48,
+    /// `ContextMenu`: what it holds besides its items is the content a
+    /// secondary press, a long press or the menu key opens its panel on.
+    ContextMenu = 49,
+    /// A menu's panel: the column of a menu's items, which the compiler
+    /// gathers into one, an anchored layer the menu shows and hides.
+    MenuPanel = 50,
+    /// `MenuItem`: a row of a menu's panel the framework builds inside it,
+    /// showing `text`, its `shortcut` and a check or radio mark; its own
+    /// items are its submenu. Reports `triggered` when picked, and the new
+    /// `checked` of a check or radio item.
+    MenuItem = 51,
+    /// A `MenuItem` of a `MenuBar`: a title the framework builds inside it,
+    /// its items the menu below it.
+    MenuTitle = 52,
+    /// `Separator`: a line between sections of a menu's panel.
+    Separator = 53,
+    /// `MenuBar`: a row of titles, each opening its menu below it; Alt alone
+    /// or F10 takes the keyboard to it.
+    MenuBar = 54,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 48] = [
+    pub const ALL: [ControlKind; 55] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -258,6 +280,13 @@ impl ControlKind {
         ControlKind::CodeField,
         ControlKind::Popup,
         ControlKind::Tooltip,
+        ControlKind::Menu,
+        ControlKind::ContextMenu,
+        ControlKind::MenuPanel,
+        ControlKind::MenuItem,
+        ControlKind::MenuTitle,
+        ControlKind::Separator,
+        ControlKind::MenuBar,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -299,6 +328,11 @@ impl ControlKind {
             "CodeField" => ControlKind::CodeField,
             "Popup" => ControlKind::Popup,
             "Tooltip" => ControlKind::Tooltip,
+            "Menu" => ControlKind::Menu,
+            "ContextMenu" => ControlKind::ContextMenu,
+            "MenuItem" => ControlKind::MenuItem,
+            "Separator" => ControlKind::Separator,
+            "MenuBar" => ControlKind::MenuBar,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -363,13 +397,26 @@ impl ControlKind {
                 | ControlKind::QrCode
                 | ControlKind::WindowDrag
                 | ControlKind::WindowButtons
+                | ControlKind::MenuItem
+                | ControlKind::MenuTitle
+                | ControlKind::Separator
         )
     }
 
-    /// Whether the node takes the focus for its response: a popup and a
-    /// tooltip respond for what they hold, which takes it.
+    /// Whether the node takes the focus for its response: a popup, a
+    /// tooltip and a menu respond for what they hold, which takes it, and a
+    /// menu's panel and a menu bar take it as their menus open.
     pub fn focuses(self) -> bool {
-        self.responds() && !matches!(self, ControlKind::Popup | ControlKind::Tooltip)
+        self.responds()
+            && !matches!(
+                self,
+                ControlKind::Popup
+                    | ControlKind::Tooltip
+                    | ControlKind::Menu
+                    | ControlKind::ContextMenu
+                    | ControlKind::MenuPanel
+                    | ControlKind::MenuBar
+            )
     }
 
     /// Whether the node's parts are the framework's, built inside it: they
@@ -382,6 +429,8 @@ impl ControlKind {
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
+                | ControlKind::MenuItem
+                | ControlKind::MenuTitle
         )
     }
 
@@ -411,6 +460,9 @@ impl ControlKind {
                     | ControlKind::QrCode
                     | ControlKind::WindowDrag
                     | ControlKind::WindowButtons
+                    | ControlKind::MenuItem
+                    | ControlKind::MenuTitle
+                    | ControlKind::Separator
             )
     }
 
@@ -434,7 +486,8 @@ impl ControlKind {
                     | ControlKind::ColorPicker
                     | ControlKind::ComboBox
                     | ControlKind::SearchField
-                    | ControlKind::CodeField,
+                    | ControlKind::CodeField
+                    | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
                 ControlKind::TextInput | ControlKind::SearchField | ControlKind::CodeField,
@@ -447,7 +500,10 @@ impl ControlKind {
                 | (ControlKind::Button | ControlKind::Chip, EventRoute::Click)
                 | (ControlKind::Chip, EventRoute::Removed)
                 | (ControlKind::Router, EventRoute::BackRequested)
-                | (ControlKind::Shortcut, EventRoute::Triggered)
+                | (
+                    ControlKind::Shortcut | ControlKind::MenuItem,
+                    EventRoute::Triggered
+                )
         )
     }
 
@@ -608,6 +664,7 @@ impl ControlKind {
                 "open",
             )
             | (ControlKind::Tooltip, "text")
+            | (ControlKind::MenuItem, "checked")
             | (ControlKind::Slider | ControlKind::Knob | ControlKind::ColorPicker, "value")
             | (ControlKind::Select | ControlKind::Segmented, "selected")
             | (ControlKind::Pages, "current")
@@ -772,6 +829,10 @@ impl ControlKind {
             (ControlKind::Popup, "arrow") => ControlInput::Tint,
             (ControlKind::Popup, "match_anchor") => ControlInput::FreeText,
             (ControlKind::Tooltip, "delay") => ControlInput::Debounce,
+            (ControlKind::Menu, "placement") => ControlInput::Axis,
+            (ControlKind::MenuItem | ControlKind::MenuTitle, "text") => ControlInput::Caption,
+            (ControlKind::MenuItem, "shortcut") => ControlInput::Chord,
+            (ControlKind::MenuItem, "radio") => ControlInput::Wrap,
             _ => return None,
         })
     }
@@ -827,6 +888,13 @@ impl ControlKind {
             ControlKind::CodeField => "CodeField",
             ControlKind::Popup => "Popup",
             ControlKind::Tooltip => "Tooltip",
+            ControlKind::Menu => "Menu",
+            ControlKind::ContextMenu => "ContextMenu",
+            ControlKind::MenuPanel => "MenuPanel",
+            ControlKind::MenuItem => "MenuItem",
+            ControlKind::MenuTitle => "MenuTitle",
+            ControlKind::Separator => "Separator",
+            ControlKind::MenuBar => "MenuBar",
         }
     }
 
@@ -854,6 +922,8 @@ pub fn widget_role(widget: &str) -> Option<Role> {
         "NavigationStack" | "RouterView" => Role::Navigation,
         "Modal" | "Sheet" => Role::Dialog,
         "Toast" => Role::Status,
+        "MenuBar" => Role::MenuBar,
+        "Separator" => Role::Separator,
         "ProgressBar" | "ProgressRing" | "Spinner" | "LevelMeter" | "NeedleMeter" => {
             Role::ProgressIndicator
         }
@@ -1342,7 +1412,8 @@ pub enum ControlInput {
     MaxLength,
     /// A number field's `precision`: the decimal places it shows.
     Precision,
-    /// A check's `label`: the caption it shows and is named by.
+    /// A check's `label`: the caption it shows and is named by; a menu
+    /// item's `text`.
     Caption,
     /// A navigation stack's `page_transition`: how its pages trade places.
     PageTransition,
@@ -1353,14 +1424,15 @@ pub enum ControlInput {
     /// A chip's `removable`: whether it draws a cross that removes it.
     Removable,
     /// A stepper's `wrap`: whether a step past a bound comes round to the
-    /// other; a focus scope's `restore_focus`; a popup's `dismissible`.
+    /// other; a focus scope's `restore_focus`; a popup's `dismissible`; a
+    /// menu item's `radio`.
     Wrap,
     /// A slider's `origin`: the value its fill runs from.
     FillOrigin,
     /// A slider's `marks`: whether it marks each step.
     Marks,
-    /// A slider's `axis`: the way it runs; a popup's or a tooltip's
-    /// `placement`: where it sits against what it hangs off.
+    /// A slider's `axis`: the way it runs; a popup's, a tooltip's or a
+    /// menu's `placement`: where it sits against what it hangs off.
     Axis,
     /// A colour picker's `alpha`: whether it picks an opacity.
     Alpha,
@@ -1399,7 +1471,8 @@ pub enum ControlInput {
     Mirror,
     /// A text field's `invalid`: whether the value it holds is refused.
     Invalid,
-    /// A key shortcut's `chord`: the key press it hears.
+    /// A key shortcut's `chord`: the key press it hears; a menu item's
+    /// `shortcut`, which it shows.
     Chord,
     /// The node's `backdrop`: how its box treats what lies behind it.
     Backdrop,

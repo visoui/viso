@@ -483,6 +483,20 @@ const TOOLTIP: &[WidgetProperty] = &[
     prop("delay", "Duration"),
 ];
 
+/// Where a `Menu`'s panel sits against what it hangs off.
+const MENU: &[WidgetProperty] = &[prop("placement", "Placement")];
+
+/// What a `MenuItem` says and does: its `text`, an `&` marking its access
+/// key; the `shortcut` it shows; whether a check or radio item is
+/// `checked`; and whether it is a `radio` item, one of its section's.
+const MENU_ITEM: &[WidgetProperty] = &[
+    prop("text", "String").localizable().primary(),
+    prop("shortcut", "KeyChord"),
+    two_way("checked", "Bool"),
+    prop("radio", "Bool"),
+    prop("enabled", "Bool"),
+];
+
 /// The page a `NavigationStack` shows, and how its pages trade places.
 const CURRENT: &[WidgetProperty] = &[
     two_way("current", "U32"),
@@ -645,6 +659,11 @@ const VIRTUAL_LIST_EVENTS: &[WidgetEvent] = &[
 const REORDER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("reordered", "ReorderEvent")];
 const SWIPE_ROW_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("full_swiped", "FullSwipeEvent")];
 const KEY_SHORTCUT_EVENTS: &[WidgetEvent] = &[WidgetEvent::signal("triggered")];
+/// A menu item's: it was picked, and a check or radio item's new state.
+const MENU_ITEM_EVENTS: &[WidgetEvent] = &[
+    WidgetEvent::signal("triggered"),
+    WidgetEvent::new("changed", "ToggleChanged"),
+];
 /// An image's source loading.
 const LOAD_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("loaded", "SizeDp"),
@@ -1032,6 +1051,22 @@ pub const STANDARD: &[NativeWidget] = &[
     .events(&[TOGGLE_EVENTS, STANDARD_EVENTS])
     .slots(CHILDREN),
     layout("Tooltip", WidgetNode::Stack, &[TOOLTIP, LAYOUT, TRANSFORM])
+        .events(&[STANDARD_EVENTS])
+        .slots(CHILDREN),
+    // Menus: what a `Menu` or `ContextMenu` holds besides its `MenuItem`s
+    // and `Separator`s is what it opens on; an item's own items are its
+    // submenu, and a `MenuBar`'s items are its titles.
+    layout("Menu", WidgetNode::Stack, &[MENU, LAYOUT, TRANSFORM])
+        .events(&[STANDARD_EVENTS])
+        .slots(CHILDREN),
+    layout("ContextMenu", WidgetNode::Stack, &[LAYOUT, TRANSFORM])
+        .events(&[STANDARD_EVENTS])
+        .slots(CHILDREN),
+    layout("MenuItem", WidgetNode::Stack, &[MENU_ITEM])
+        .events(&[MENU_ITEM_EVENTS])
+        .slots(CHILDREN),
+    layout("Separator", WidgetNode::Leaf, &[]),
+    layout("MenuBar", ROW, &[LAYOUT, TRANSFORM])
         .events(&[STANDARD_EVENTS])
         .slots(CHILDREN),
     layout(

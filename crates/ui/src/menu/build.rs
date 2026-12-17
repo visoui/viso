@@ -292,7 +292,8 @@ pub fn beside(style: &MenuStyle) -> Anchoring {
 }
 
 /// Announce, on `node`, whether the panel `open` notes is open.
-pub fn announce_expanded(cx: &mut BuildCx<'_>, node: Handle, open: crate::StateId) {
+pub fn announce_expanded(cx: &mut BuildCx<'_>, node: NodeId, open: crate::StateId) {
+    let node = Handle::of(node);
     cx.bind_semantic_state(node, move |cx| SemanticState {
         expanded: Some(matches!(cx.get(open), Some(StateValue::Bool(true)))),
         ..SemanticState::default()
@@ -300,6 +301,7 @@ pub fn announce_expanded(cx: &mut BuildCx<'_>, node: Handle, open: crate::StateI
 }
 
 /// What a menu bar's title shows, before its menu is built.
+#[derive(Clone)]
 pub struct TitleLook {
     pub node: Handle,
     lit: crate::StateId,

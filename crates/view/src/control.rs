@@ -84,7 +84,23 @@ impl Drive for Control {
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router
+            | ControlKind::MenuItem
+            | ControlKind::MenuTitle
+            | ControlKind::Separator
             | ControlKind::Rust => None,
+            ControlKind::Menu | ControlKind::ContextMenu => {
+                let context = self.kind == ControlKind::ContextMenu;
+                crate::values::menus::drive_root(host, cx, context);
+                None
+            }
+            ControlKind::MenuPanel => {
+                crate::values::menus::drive_panel(host, cx);
+                None
+            }
+            ControlKind::MenuBar => {
+                crate::values::menus::drive_bar(host, cx);
+                None
+            }
             ControlKind::Select | ControlKind::Segmented => select(self, host, scope, cx),
             ControlKind::Pages => pages(self, host, scope, cx),
             ControlKind::TextInput => text_input(self, host, scope, cx),

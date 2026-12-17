@@ -376,6 +376,7 @@ fn handler(
         let change = control
             .as_ref()
             .and_then(|control| control.drive(&mut host, &scope, cx));
+        host.fire_queued(cx);
         let phase = cx.phase();
         // A double tap's second press cancels the tap waiting on its first.
         if let Some(wait) = &wait

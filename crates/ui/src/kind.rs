@@ -24,7 +24,8 @@ kinds! {
     Text, LinkLabel, TextInput, NumberField, Button, Toggle, CheckBox, Chip, Stepper, Slider,
     Knob, ComboBox, SearchField, CodeField, ColorPicker, RouterView, Image, Svg, Video, CameraView,
     ProgressBar, ProgressRing, Spinner, Badge, Avatar, LevelMeter, NeedleMeter, QrCode, ShaderView, Tabs,
-    NavigationStack, Disclosure, Modal, Sheet, Toast, Popup, Tooltip, RadioGroup, SegmentedControl, FocusScope,
+    NavigationStack, Disclosure, Modal, Sheet, Toast, Popup, Tooltip, Menu, ContextMenu, MenuItem,
+    Separator, MenuBar, RadioGroup, SegmentedControl, FocusScope,
     KeyShortcut, SystemButtonsRoom, WindowDragArea, VirtualList,
 }
 

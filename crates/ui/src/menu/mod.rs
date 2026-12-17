@@ -63,7 +63,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::{Anchoring, BoxStyle, ColorToken, EventCx, Inset, LengthToken, Rgba, Shadow};
+use crate::{
+    Anchoring, BoxStyle, ColorToken, EventCx, Inset, Key, LengthToken, Modifiers, Rgba, Shadow,
+    primary_is_logo,
+};
 
 pub use bar::{BarState, Title};
 pub use build::{
@@ -210,4 +213,74 @@ impl Default for MenuBarStyle {
             menu,
         }
     }
+}
+
+/// How the platform spells a shortcut of the key named `key` with
+/// `modifiers` held: `⌃⌥⇧⌘K` on Apple systems, `Ctrl+Alt+Shift+K`
+/// elsewhere.
+pub fn shortcut_text(modifiers: Modifiers, key: &str) -> String {
+    let m = modifiers;
+    let mut out = String::new();
+    if primary_is_logo() {
+        for (held, sign) in [
+            (m.control, '⌃'),
+            (m.alt, '⌥'),
+            (m.shift, '⇧'),
+            (m.logo, '⌘'),
+        ] {
+            if held {
+                out.push(sign);
+            }
+        }
+    } else {
+        for (held, word) in [
+            (m.control, "Ctrl+"),
+            (m.logo, "Win+"),
+            (m.alt, "Alt+"),
+            (m.shift, "Shift+"),
+        ] {
+            if held {
+                out.push_str(word);
+            }
+        }
+    }
+    out.push_str(key);
+    out
+}
+
+/// The name a shortcut shows for `key`, the platform's way.
+pub fn key_name(key: Key) -> String {
+    let apple = primary_is_logo();
+    let named = match (key, apple) {
+        (Key::Enter, true) => "↩",
+        (Key::Enter, false) => "Enter",
+        (Key::Escape, true) => "⎋",
+        (Key::Escape, false) => "Esc",
+        (Key::Tab, true) => "⇥",
+        (Key::Tab, false) => "Tab",
+        (Key::Space, _) => "Space",
+        (Key::Backspace, true) => "⌫",
+        (Key::Backspace, false) => "Backspace",
+        (Key::Delete, true) => "⌦",
+        (Key::Delete, false) => "Del",
+        (Key::Left, _) => "←",
+        (Key::Right, _) => "→",
+        (Key::Up, _) => "↑",
+        (Key::Down, _) => "↓",
+        (Key::Home, true) => "↖",
+        (Key::Home, false) => "Home",
+        (Key::End, true) => "↘",
+        (Key::End, false) => "End",
+        (Key::PageUp, true) => "⇞",
+        (Key::PageUp, false) => "PgUp",
+        (Key::PageDown, true) => "⇟",
+        (Key::PageDown, false) => "PgDn",
+        (Key::Insert, _) => "Ins",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return named.to_owned();
+    }
+    // Letters, digits and function keys spell themselves.
+    format!("{key:?}").trim_start_matches("Digit").to_owned()
 }

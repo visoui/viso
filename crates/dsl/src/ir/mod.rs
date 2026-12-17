@@ -95,6 +95,90 @@ fn share_track(items: &mut [UiItem]) {
     }
 }
 
+/// Whether `item` is a menu's entry: an item or a separator, or a region
+/// holding nothing else.
+fn is_entry(item: &UiItem) -> bool {
+    let all = |items: &[UiItem]| items.iter().all(is_entry);
+    let arms = |arms: Vec<&[UiItem]>| {
+        arms.iter().all(|items| all(items)) && arms.iter().any(|items| !items.is_empty())
+    };
+    match item {
+        UiItem::Node(node) => {
+            matches!(node.control, ControlKind::MenuItem | ControlKind::Separator)
+        }
+        UiItem::If(region) => arms(region.arms.iter().map(|arm| &arm.items[..]).collect()),
+        UiItem::For(region) => !region.body.is_empty() && all(&region.body),
+        UiItem::Match(region) => arms(region.arms.iter().map(|arm| &arm.items[..]).collect()),
+    }
+}
+
+/// Makes each menu item of `items`, through its regions, a menu bar's
+/// title, and reports where one is not an item.
+fn entitle(items: &mut [UiItem], strays: &mut Vec<TextRange>) {
+    for item in items {
+        match item {
+            UiItem::Node(node) if node.control == ControlKind::MenuItem => {
+                node.control = ControlKind::MenuTitle;
+            }
+            UiItem::Node(node) => strays.push(node.origin),
+            UiItem::If(region) => {
+                for arm in &mut region.arms {
+                    entitle(&mut arm.items, strays);
+                }
+            }
+            UiItem::For(region) => entitle(&mut region.body, strays),
+            UiItem::Match(region) => {
+                for arm in &mut region.arms {
+                    entitle(&mut arm.items, strays);
+                }
+            }
+        }
+    }
+}
+
+/// The panel a menu's `entries` gather into: a column the runtime makes an
+/// anchored layer, a `menu`.
+fn menu_panel(entries: Vec<UiItem>, origin: TextRange, instance: u32) -> UiItem {
+    let style = StyleIr {
+        axis: Some(AxisIr::Column),
+        align: Some(Align::Stretch),
+        width: Some(LengthIr::Fit),
+        height: Some(LengthIr::Fit),
+        gap: Some(0.0),
+        padding: Some(ui_ir::InsetIr {
+            left: MENU_PANEL_INSET,
+            top: MENU_PANEL_INSET,
+            right: MENU_PANEL_INSET,
+            bottom: MENU_PANEL_INSET,
+        }),
+        ..StyleIr::default()
+    };
+    UiItem::Node(Box::new(UiNode {
+        type_name: "MenuPanel".to_string(),
+        local_name: None,
+        node_ref: None,
+        kind: NodeKind::Flex,
+        control: ControlKind::MenuPanel,
+        style,
+        pending: Vec::new(),
+        handlers: Vec::new(),
+        control_reads: Vec::new(),
+        control_echo: None,
+        styled: None,
+        styles: Vec::new(),
+        role: Some(viso_schema::Role::Menu),
+        live: None,
+        merged: false,
+        children: entries,
+        origin,
+        instance,
+        migratable: MigratableState::FOCUS,
+    }))
+}
+
+/// The room between a menu's panel and its items, in dp.
+const MENU_PANEL_INSET: f32 = 5.0;
+
 /// An avatar's side unless sized, in dp, and its initials' size as a share
 /// of its side.
 const AVATAR_SIDE: f32 = 40.0;
@@ -866,6 +950,8 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
             ),
+            "Separator" => (Some(fill), Some(LengthIr::Fixed(1.0))),
+            "MenuBar" => (Some(fill), Some(LengthIr::Fit)),
             "QrCode" => (
                 Some(LengthIr::Fixed(QR_SIDE)),
                 Some(LengthIr::Fixed(QR_SIDE)),
@@ -931,6 +1017,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
         {
             style.lengths_mut().font_size = Some(font);
         }
+        self.gather_menu(control, &mut children, origin);
         style.settle_rules(&laid_slots(&laid));
         out.push(UiItem::Node(Box::new(UiNode {
             type_name,
@@ -953,6 +1040,48 @@ impl<'a, 'l> Lowering<'a, 'l> {
             instance: self.instance(),
             migratable: widget.migratable,
         })));
+    }
+
+    /// Gathers a menu's items into its panel, after what it opens on; a menu
+    /// item's own items into its submenu's panel; and a menu bar's items
+    /// into its titles, each item's own items into its menu's panel.
+    fn gather_menu(&mut self, control: ControlKind, children: &mut Vec<UiItem>, origin: TextRange) {
+        let instance = self.instance();
+        match control {
+            ControlKind::Menu | ControlKind::ContextMenu => {
+                let (entries, rest): (Vec<UiItem>, Vec<UiItem>) =
+                    std::mem::take(children).into_iter().partition(is_entry);
+                *children = rest;
+                if !entries.is_empty() {
+                    children.push(menu_panel(entries, origin, instance));
+                }
+            }
+            ControlKind::MenuItem if !children.is_empty() => {
+                for item in children.iter().filter(|item| !is_entry(item)) {
+                    let at = match item {
+                        UiItem::Node(node) => node.origin,
+                        _ => origin,
+                    };
+                    self.unmount((
+                        at,
+                        "a menu item holds only menu items and separators, its submenu".to_string(),
+                    ));
+                }
+                let entries = std::mem::take(children);
+                children.push(menu_panel(entries, origin, instance));
+            }
+            ControlKind::MenuBar => {
+                let mut strays = Vec::new();
+                entitle(children, &mut strays);
+                for at in strays {
+                    self.unmount((
+                        at,
+                        "a menu bar holds only menu items, its titles".to_string(),
+                    ));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// What the styles of a native node of type `type_name`, whose body holds

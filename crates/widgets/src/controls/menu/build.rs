@@ -73,7 +73,7 @@ pub(super) fn menu_button(
     let open = levels[0].open;
     cx.focusable(button, true);
     cx.semantics(button, viso_ui::Semantics::role(viso_ui::Role::Button));
-    announce_expanded(cx, button, open);
+    announce_expanded(cx, button.id(), open);
     let s = Rc::clone(&shared);
     cx.on_pointer(button, move |ev| with(&s, |state| state.anchor_pointer(ev)));
     let s = Rc::clone(&shared);
@@ -241,7 +241,7 @@ fn level(
                 Some(l) => l.open,
                 None => unreachable!("a level is noted when built"),
             };
-            announce_expanded(cx, node, sub_open);
+            announce_expanded(cx, node.id(), sub_open);
         }
     });
     hang_panel(cx, panel, anchor, how, style, parent.is_none());

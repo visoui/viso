@@ -2891,6 +2891,13 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::CodeField => self.code_field(control, el, wires, at),
             ControlKind::Popup => self.popup(control, el, wires, at),
             ControlKind::Tooltip => self.tooltip(control, el, wires, at),
+            ControlKind::Menu
+            | ControlKind::ContextMenu
+            | ControlKind::MenuPanel
+            | ControlKind::MenuItem
+            | ControlKind::MenuTitle
+            | ControlKind::Separator
+            | ControlKind::MenuBar => {}
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [

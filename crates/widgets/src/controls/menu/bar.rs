@@ -199,7 +199,7 @@ fn title(
         &style.menu,
         None,
     );
-    announce_expanded(cx, node, menu.levels[0].open);
+    announce_expanded(cx, node.id(), menu.levels[0].open);
     let s = Rc::clone(shared);
     cx.on_pointer(node, move |ev| {
         with(&s, |state| state.title_pointer(ev, index))

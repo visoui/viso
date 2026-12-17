@@ -717,6 +717,32 @@ impl MenuState {
         }
     }
 
+    /// Whether window point `at` is over one of its panels that shows.
+    pub fn holds(&self, ev: &EventCx<'_>, at: Vec2) -> bool {
+        self.under(ev, at).is_some()
+    }
+
+    /// Whether the focus is in one of its panels.
+    pub fn has_focus(&self, ev: &EventCx<'_>) -> bool {
+        ev.focused()
+            .is_some_and(|f| self.levels.iter().any(|l| ev.is_within(f, l.panel)))
+    }
+
+    /// The level whose panel is `panel`.
+    pub fn level_of(&self, panel: NodeId) -> Option<usize> {
+        self.levels.iter().position(|l| l.panel == panel)
+    }
+
+    /// The level and row whose row is `node`.
+    pub fn row_of(&self, node: NodeId) -> Option<(usize, usize)> {
+        self.levels.iter().enumerate().find_map(|(level, l)| {
+            l.rows
+                .iter()
+                .position(|r| r.node == node)
+                .map(|row| (level, row))
+        })
+    }
+
     /// A release of the press that opened the menu on its anchor.
     pub fn anchor_release(&self) {
         self.sweep.set(None);
