@@ -1310,6 +1310,9 @@ const skeletonLines = (el) => {
   el.replaceChildren(...Array.from({ length: n }, () => Object.assign(document.createElement("span"), { className: "vx-skel-line" })));
 };
 const SKELETON_SHAPES = ["rect", "circle", "text"];
+// The built-in glyphs an icon draws, by `IconName`: each its outline in a
+// 16 × 16 box and its stroke's width, none when it is filled.
+const GLYPHS = [["M3.5 8.5 L6.5 11.5 L12.5 4.5", 1.8], ["M4.5 4.5 L11.5 11.5 M11.5 4.5 L4.5 11.5", 1.5], ["M8 3.5 L8 12.5 M3.5 8 L12.5 8", 1.5], ["M3.5 8 L12.5 8", 1.5], ["M4 10 L8 6 L12 10", 1.5], ["M4 6 L8 10 L12 6", 1.5], ["M10 4 L6 8 L10 12", 1.5], ["M6 4 L10 8 L6 12", 1.5], ["M5 6 L8 3 L11 6 M5 10 L8 13 L11 10", 1.5], ["M11.5 7 C11.5 9.485281 9.485281 11.5 7 11.5 C4.5147185 11.5 2.5 9.485281 2.5 7 C2.5 4.5147185 4.5147185 2.5 7 2.5 C9.485281 2.5 11.5 4.5147185 11.5 7 Z M10.4 10.4 L13.5 13.5", 1.6], ["M3 4 L13 4 L13 13.5 L3 13.5 Z M3 7 L13 7 M5.75 2.25 L5.75 4.5 M10.25 2.25 L10.25 4.5", 1.3], ["M11.5 8 C11.5 9.932997 9.932997 11.5 8 11.5 C6.0670033 11.5 4.5 9.932997 4.5 8 C4.5 6.0670033 6.0670033 4.5 8 4.5 C9.932997 4.5 11.5 6.0670033 11.5 8 Z", null], ["M3 4.5 L13 4.5 M3 8 L13 8 M3 11.5 L13 11.5", 1.5], ["M5 8 C5 8.828427 4.3284273 9.5 3.5 9.5 C2.6715727 9.5 2 8.828427 2 8 C2 7.1715727 2.6715727 6.5 3.5 6.5 C4.3284273 6.5 5 7.1715727 5 8 Z M9.5 8 C9.5 8.828427 8.828427 9.5 8 9.5 C7.1715727 9.5 6.5 8.828427 6.5 8 C6.5 7.1715727 7.1715727 6.5 8 6.5 C8.828427 6.5 9.5 7.1715727 9.5 8 Z M14 8 C14 8.828427 13.328427 9.5 12.5 9.5 C11.671573 9.5 11 8.828427 11 8 C11 7.1715727 11.671573 6.5 12.5 6.5 C13.328427 6.5 14 7.1715727 14 8 Z", null]];
 const NOTICE_TONES = ["info", "success", "warning", "error"];
 // A banner's or an empty state's parts drawn again from what it holds:
 // its glyph, title and message, its action, its close button.
@@ -2133,6 +2136,33 @@ const P = {
     el.$notice[name] = name === "dismissible" ? truth(v) : text(v);
     if (name === "title") attr(el, "aria-label", text(v) || null);
     noticeParts(el);
+  },
+  // A timeline's entries, drawn again.
+  timeline(el, v) {
+    const entries = Array.isArray(v) ? v : [];
+    el.replaceChildren(...entries.map((e) => {
+      const [title, time, detail, state] = e.f;
+      const li = Object.assign(document.createElement("li"), { className: "vx-tl-entry" });
+      li.dataset.state = ["done", "current", "pending"][Number(state ?? 2n)] || "pending";
+      const rail = Object.assign(document.createElement("span"), { className: "vx-tl-rail" });
+      rail.setAttribute("aria-hidden", "true");
+      rail.append(Object.assign(document.createElement("span"), { className: "vx-tl-dot" }), Object.assign(document.createElement("span"), { className: "vx-tl-line" }));
+      const words = Object.assign(document.createElement("span"), { className: "vx-tl-text" });
+      for (const [cls, s] of [["vx-tl-title", title], ["vx-tl-time", time], ["vx-tl-detail", detail]]) {
+        if (s) words.append(Object.assign(document.createElement("span"), { className: cls, textContent: s }));
+      }
+      li.append(rail, words);
+      return li;
+    }));
+  },
+  // An icon's glyph.
+  icon(el, v) {
+    const [d, width] = GLYPHS[Number(v ?? 0)] || GLYPHS[0];
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", d);
+    if (width === null) path.setAttribute("fill", "currentColor");
+    else for (const [k, x] of [["fill", "none"], ["stroke", "currentColor"], ["stroke-width", String(width)], ["stroke-linecap", "round"], ["stroke-linejoin", "round"]]) path.setAttribute(k, x);
+    el.replaceChildren(path);
   },
   // A menu's placement, or a menu item's or title's label or mark.
   menu(el, v, name) {

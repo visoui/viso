@@ -608,6 +608,20 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-empty-state .vx-notice-message { font-size: 14px; opacity: 0.6; }
 .vx-empty-state .vx-notice-action { color: var(--colors-on-primary, #fff); background: var(--colors-primary); }
 .vx-empty-state .vx-notice-action:hover { background: color-mix(in srgb, var(--colors-primary) 88%, #000); }
+.vx-flex.vx-timeline { list-style: none; margin: 0; padding: 0; align-items: stretch; --vx-rail: color-mix(in srgb, var(--colors-foreground, currentColor) 30%, transparent); }
+.vx-tl-entry { display: flex; gap: 12px; }
+.vx-tl-rail { display: flex; flex-direction: column; align-items: center; flex: none; }
+.vx-tl-dot { flex: none; width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%; background: var(--colors-background, #fff); border: 2px solid var(--vx-rail); }
+.vx-tl-entry[data-state=\"done\"] .vx-tl-dot { background: var(--vx-rail); border: 0; }
+.vx-tl-entry[data-state=\"current\"] .vx-tl-dot { border: 3px solid var(--colors-primary); }
+.vx-tl-line { flex: 1 1 auto; width: 2px; background: var(--vx-rail); }
+.vx-tl-entry:last-child .vx-tl-line { display: none; }
+.vx-tl-text { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-bottom: 16px; min-width: 0; }
+.vx-tl-title { font-size: 15px; }
+.vx-tl-time, .vx-tl-detail { opacity: 0.6; }
+.vx-tl-time { font-size: 12px; }
+.vx-tl-detail { font-size: 13px; }
+.vx-icon { display: block; flex: none; overflow: visible; color: var(--vx-icon-ink); }
 .vx-image { display: block; object-fit: contain; }
 .vx-video { display: block; object-fit: contain; }
 .vx-layer { position: fixed; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; color: inherit; z-index: 1; }

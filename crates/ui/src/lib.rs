@@ -45,6 +45,7 @@ pub mod drag;
 pub mod drag_drop;
 pub mod drawing;
 mod edit_history;
+pub mod event_timeline;
 pub mod feedback;
 pub mod field_input;
 mod field_marks;

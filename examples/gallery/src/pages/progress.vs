@@ -1,15 +1,22 @@
 // Progress: bars and rings that show how far work has come, spinners that
-// say it is happening, and skeletons that hold a layout's place.
+// say it is happening, skeletons that hold a layout's place, and a timeline
+// of the steps an order goes through.
 
 import gallery::Route
 import viso::time
-import kit::{Page, Sample, Readout, Note, Filled, percent}
+import kit::{Page, Sample, Readout, Note, Filled, Outlined, percent}
+
+// Where step `at` of an order stands while it is at step `stage`.
+fn stage_state(at: U32, stage: U32) -> TimelineState {
+    if at < stage { TimelineState::done } else if at == stage { TimelineState::current } else { TimelineState::pending }
+}
 
 export component ProgressPage {
     state done: F32 = 0.35
     state working = false
     state loading = true
     state pulse = false
+    state stage: U32 = 2
 
     // How the skeletons move: a band of light sweeping them, or a fade.
     computed shimmer: ShimmerLook = if pulse { ShimmerLook::pulse } else { ShimmerLook::wave }
@@ -72,6 +79,19 @@ export component ProgressPage {
                     ProgressRing { label: "Loading" }
                     Spinner { label: "Loading" }
                     Spinner { width: 32dp; height: 32dp; tint: #7048e8; label: "Loading" }
+                }
+            }
+            Sample {
+                title: "Timeline"
+                caption: "A Timeline lists events down a rail: a done one's dot is filled, the current one's ringed in the accent, one still to come hollow. Each is announced with its time and where it stands."
+                Button("Next step") { styles: [Outlined]; on click { stage = if stage >= 3 { 0 } else { stage + 1 } } }
+                Timeline {
+                    events: [
+                        TimelineEntry { title: "Ordered", time: "Mon 9:12", detail: "Two items, paid by card.", state: stage_state(0, stage) },
+                        TimelineEntry { title: "Packed", time: "Mon 14:40", state: stage_state(1, stage) },
+                        TimelineEntry { title: "Shipped", detail: "In transit to the local hub.", state: stage_state(2, stage) },
+                        TimelineEntry { title: "Delivered", state: stage_state(3, stage) },
+                    ]
                 }
             }
             Sample {

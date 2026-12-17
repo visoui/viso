@@ -4013,3 +4013,74 @@ fn skeletons_a_placeholder_a_banner_and_an_empty_state_export_as_shimmering_bloc
         "{dom}"
     );
 }
+
+const RAIL: &str = r#"
+export component Rail {
+    state delivered = false
+    state glyph = IconName::plus
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            Timeline {
+                events: [
+                    TimelineEntry { title: "Ordered", time: "Mon 9:12", state: TimelineState::done },
+                    TimelineEntry { title: "Shipped", detail: "In transit", state: TimelineState::current },
+                    TimelineEntry { title: "Delivered", state: if delivered { TimelineState::done } else { TimelineState::pending } },
+                ]
+            }
+            Row {
+                gap: 8dp;
+                Icon(check) { semantics.label: "Done" }
+                Icon(more) { width: 32dp; height: 32dp; tint: #e64980 }
+                Icon(glyph) { semantics.label: "Changing" }
+            }
+            Button("Deliver") { on click { delivered = true; glyph = IconName::minus } }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_timeline_and_icons_export_as_a_list_on_a_rail_and_inline_svgs() {
+    let page = export(RAIL, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "<ol class=\"vx-flex vx-timeline",
+        "aria-label=\"Timeline\"",
+        "<svg class=\"vx-leaf vx-icon",
+        "viewBox=\"0 0 16 16\"",
+        "<path d=\"M3.5 8.5 L6.5 11.5 L12.5 4.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    assert!(page.styles.contains("--vx-icon-ink:"), "{}", page.styles);
+    let script = page.script.clone().unwrap();
+    for want in ["P.timeline(", "P.icon("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const rail = document.querySelector(\".vx-timeline\");\n\
+         const entries = () => [...rail.querySelectorAll(\".vx-tl-entry\")].map((li) => `${{li.dataset.state}}:${{li.querySelector(\".vx-tl-title\").textContent}}`).join(\" \");\n\
+         const lines = () => [...rail.querySelectorAll(\".vx-tl-line\")].map((n) => getComputedStyle(n).display !== \"none\").join(\" \");\n\
+         const [done, more, changing] = document.querySelectorAll(\".vx-icon\");\n\
+         const size = (n) => {{ const r = n.getBoundingClientRect(); return `${{r.width}}x${{r.height}}`; }};\n\
+         const deliver = [...document.querySelectorAll(\"button\")].find((b) => b.textContent === \"Deliver\");\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(entries(), lines(), size(done), size(more), getComputedStyle(more).color, more.querySelector(\"path\").getAttribute(\"fill\"), changing.querySelector(\"path\").getAttribute(\"d\")); deliver.click(); }});\n\
+         at(200, () => {{ log.push(entries(), changing.querySelector(\"path\").getAttribute(\"d\")); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-rail", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"done:Ordered current:Shipped pending:Delivered/true true false/16x16/32x32/rgb(230, 73, 128)/currentColor/M8 3.5 L8 12.5 M3.5 8 L12.5 8/done:Ordered current:Shipped done:Delivered/M3.5 8 L12.5 8\""
+        ),
+        "{dom}"
+    );
+}

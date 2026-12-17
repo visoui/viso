@@ -98,6 +98,8 @@ impl Drive for Control {
             | ControlKind::Placeholder
             | ControlKind::Banner
             | ControlKind::EmptyState
+            | ControlKind::Timeline
+            | ControlKind::Icon
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

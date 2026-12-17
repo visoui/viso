@@ -939,8 +939,9 @@ impl<'a, 'l> Lowering<'a, 'l> {
         // room round it, a stepper to its 96 by 32 pill, a colour picker,
         // combo box, select, multi-select, search field, code field, calendar,
         // date, time or wheel picker to its parts; a menu bar and a tag field fill the width and fit their
-        // height; an avatar is a 40dp circle and a QR code a 160dp square. Any
-        // other leaf fits its content.
+        // height; a banner fills the width and fits its height, an empty state
+        // fills; an avatar is a 40dp circle, a QR code a 160dp square and an
+        // icon a 16dp one. Any other leaf fits its content.
         let fill = LengthIr::Fill { weight: 1.0 };
         let (width, height) = match type_name.as_str() {
             _ if root => (Some(fill), Some(fill)),
@@ -956,7 +957,12 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
             ),
             "Separator" => (Some(fill), Some(LengthIr::Fixed(1.0))),
-            "MenuBar" | "TagField" => (Some(fill), Some(LengthIr::Fit)),
+            "MenuBar" | "TagField" | "Banner" => (Some(fill), Some(LengthIr::Fit)),
+            "EmptyState" => (Some(fill), Some(fill)),
+            "Icon" => (
+                Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
+                Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
+            ),
             "QrCode" => (
                 Some(LengthIr::Fixed(QR_SIDE)),
                 Some(LengthIr::Fixed(QR_SIDE)),

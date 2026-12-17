@@ -288,11 +288,17 @@ pub enum ControlKind {
     /// `EmptyState`: what an empty view shows instead of nothing, with an
     /// action; parts the framework builds inside it. Reports the action.
     EmptyState = 71,
+    /// `Timeline`: events down a rail, each a dot with its time, title and
+    /// detail; parts the framework builds inside it.
+    Timeline = 72,
+    /// `Icon`: a built-in glyph of its `name`, drawn to fill its box in
+    /// its `tint`.
+    Icon = 73,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 72] = [
+    pub const ALL: [ControlKind; 74] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -365,6 +371,8 @@ impl ControlKind {
         ControlKind::Placeholder,
         ControlKind::Banner,
         ControlKind::EmptyState,
+        ControlKind::Timeline,
+        ControlKind::Icon,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -428,6 +436,8 @@ impl ControlKind {
             "Placeholder" => ControlKind::Placeholder,
             "Banner" => ControlKind::Banner,
             "EmptyState" => ControlKind::EmptyState,
+            "Timeline" => ControlKind::Timeline,
+            "Icon" => ControlKind::Icon,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -552,6 +562,7 @@ impl ControlKind {
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
+                | ControlKind::Timeline
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -593,6 +604,8 @@ impl ControlKind {
                     | ControlKind::Placeholder
                     | ControlKind::Banner
                     | ControlKind::EmptyState
+                    | ControlKind::Timeline
+                    | ControlKind::Icon
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -928,7 +941,8 @@ impl ControlKind {
                 | ControlKind::Slider
                 | ControlKind::Knob
                 | ControlKind::RangeSlider
-                | ControlKind::Rating,
+                | ControlKind::Rating
+                | ControlKind::Icon,
                 "tint",
             ) => ControlInput::Tint,
             (ControlKind::Badge, "count") | (ControlKind::Avatar, "image") => ControlInput::Value,
@@ -1023,9 +1037,9 @@ impl ControlKind {
             (ControlKind::Slider | ControlKind::RangeSlider, "marks") => ControlInput::Marks,
             (ControlKind::Slider | ControlKind::RangeSlider, "axis") => ControlInput::Axis,
             (ControlKind::RangeSlider, "min_gap") => ControlInput::FillOrigin,
-            (ControlKind::RangeSlider, "thumb_labels") | (ControlKind::Breadcrumb, "steps") => {
-                ControlInput::Options
-            }
+            (ControlKind::RangeSlider, "thumb_labels")
+            | (ControlKind::Breadcrumb, "steps")
+            | (ControlKind::Timeline, "events") => ControlInput::Options,
             (ControlKind::Rating, "max")
             | (ControlKind::Pagination, "count")
             | (ControlKind::Breadcrumb, "max_shown") => ControlInput::Max,
@@ -1036,6 +1050,7 @@ impl ControlKind {
                 ControlInput::Chord
             }
             (ControlKind::Skeleton, "shape")
+            | (ControlKind::Icon, "name")
             | (ControlKind::Placeholder, "loading")
             | (ControlKind::Banner, "tone") => ControlInput::Value,
             (ControlKind::Skeleton, "lines") => ControlInput::Max,
@@ -1167,6 +1182,8 @@ impl ControlKind {
             ControlKind::Placeholder => "Placeholder",
             ControlKind::Banner => "Banner",
             ControlKind::EmptyState => "EmptyState",
+            ControlKind::Timeline => "Timeline",
+            ControlKind::Icon => "Icon",
         }
     }
 
@@ -1189,7 +1206,7 @@ pub fn widget_role(widget: &str) -> Option<Role> {
         "NumberField" | "Stepper" => Role::SpinButton,
         "Tabs" => Role::TabList,
         "Text" | "LinkLabel" | "Badge" => Role::Label,
-        "Image" | "Svg" | "Video" | "CameraView" | "Avatar" => Role::Image,
+        "Image" | "Svg" | "Icon" | "Video" | "CameraView" | "Avatar" => Role::Image,
         "VirtualList" => Role::List,
         "NavigationStack" | "RouterView" => Role::Navigation,
         "Modal" | "Sheet" => Role::Dialog,
@@ -1715,7 +1732,7 @@ pub enum ControlInput {
     Wheel,
     /// A combo box's `options` or a search field's `suggestions`: the
     /// labels its list shows; a range slider's `thumb_labels`; a
-    /// breadcrumb's `steps`.
+    /// breadcrumb's `steps`; a timeline's `events`.
     Options,
     /// A combo box's `free_text`: whether it takes any text; a popup's
     /// `match_anchor`: whether its content is as wide as its anchor; a

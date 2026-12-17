@@ -1,16 +1,10 @@
-//! Content: Markdown and HTML documents, and the glyphs the controls draw.
+//! Content: Markdown and HTML documents.
 
 use viso::native::{Value, WidgetProperty};
-use viso::ui::glyphs::{
-    GLYPH, calendar_glyph, check, chevron_down, chevron_end, chevron_start, chevron_up,
-    chevrons_up_down, clear, cross, dot, glyph_slot, magnifier,
-};
-use viso::ui::{
-    BuildCx, ColorToken, Component, Handle, Length, NodeId, Role, Semantics, Sizing, StructureCx,
-};
+use viso::ui::{BuildCx, ColorToken, Component, Length, NodeId, Sizing, StructureCx};
 use viso::widgets::{Document, DocumentText, html, markdown};
 
-use crate::kit::{Events, Sample, boxed, float, rebuild, string, text, token};
+use crate::kit::{Events, Sample, string, token};
 
 pub static SOURCE_PROPS: [WidgetProperty; 1] = [WidgetProperty::new("source", "String")];
 
@@ -120,101 +114,5 @@ impl Sample for HtmlSample {
 
     fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
         self.0.set(cx, property, value);
-    }
-}
-
-pub static GLYPH_PROPS: [WidgetProperty; 1] = [WidgetProperty::new("size", "F64")];
-
-type Draw = fn(&mut BuildCx<'_>, viso::ui::Rgba) -> Handle;
-
-const GLYPHS: [(&str, Draw); 11] = [
-    ("check", check),
-    ("chevron_end", chevron_end),
-    ("chevron_start", chevron_start),
-    ("chevron_up", chevron_up),
-    ("chevron_down", chevron_down),
-    ("chevrons_up_down", chevrons_up_down),
-    ("calendar", calendar_glyph),
-    ("magnifier", magnifier),
-    ("cross", cross),
-    ("dot", dot),
-    ("clear", |cx, ink| clear(cx, token(ColorToken::Muted), ink)),
-];
-
-/// The glyphs the controls draw, each in a tile under its name, drawn at the
-/// size its page binds.
-#[derive(Default)]
-pub struct GlyphsSample {
-    node: Option<NodeId>,
-    size: f32,
-}
-
-impl GlyphsSample {
-    fn make(&self, cx: &mut BuildCx<'_>) {
-        let size = if self.size > 0.0 { self.size } else { 32.0 };
-        let mut slots = Vec::new();
-        let grid = cx.grid(
-            viso::ui::GridStyle {
-                columns: viso::ui::grid::repeated(4, viso::ui::TrackSizing::Fr(1.0)),
-                column_gap: 8.0,
-                row_gap: 8.0,
-                size: Sizing {
-                    width: Length::fill(),
-                    height: Length::Fit,
-                },
-                ..viso::ui::GridStyle::default()
-            },
-            |cx| {
-                for (name, draw) in GLYPHS {
-                    let tile = cx.flex(
-                        crate::kit::centered(boxed(
-                            ColorToken::Surface,
-                            10.0,
-                            Some(ColorToken::Outline),
-                        )),
-                        |cx| {
-                            cx.flex(
-                                viso::ui::FlexStyle {
-                                    size: Sizing::fixed(size, size),
-                                    ..crate::kit::centered(viso::ui::BoxStyle::NONE)
-                                },
-                                |cx| {
-                                    let slot = glyph_slot(cx, |cx| {
-                                        draw(cx, token(ColorToken::Foreground));
-                                    });
-                                    slots.push(slot.id());
-                                },
-                            );
-                            text(cx, name, 11.0, ColorToken::Muted);
-                        },
-                    );
-                    cx.semantics(tile, Semantics::role(Role::Image).with_label(name));
-                }
-            },
-        );
-        cx.semantics(grid, Semantics::role(Role::List).with_label("Glyphs"));
-        let scale = size / GLYPH;
-        cx.structure(move |s| {
-            for slot in slots {
-                s.store.set_scale(slot, scale);
-            }
-        });
-    }
-}
-
-impl Sample for GlyphsSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, node: NodeId, _events: Events) {
-        self.node = Some(node);
-        self.make(cx);
-    }
-
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
-        let size = float(value) as f32;
-        if property == 0 && size != self.size {
-            self.size = size;
-            if let Some(node) = self.node {
-                rebuild(cx, node, |b| self.make(b));
-            }
-        }
     }
 }

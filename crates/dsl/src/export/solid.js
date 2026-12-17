@@ -371,6 +371,8 @@ export const show = {
   skeleton: P.skeleton,
   loading: P.loading,
   notice: P.notice,
+  timeline: P.timeline,
+  icon: P.icon,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),

@@ -15,7 +15,8 @@
 //! A path's stroke keeps its width as it maps, as a mesh's extrusion does,
 //! unless the drawing [scales its strokes](Drawing::scaling_strokes): then
 //! the width and dashes grow with the box, as a page's lines do with its
-//! zoom.
+//! zoom. A drawing [in one ink](Drawing::inked) paints every path in it, a
+//! theme token's color followed as the theme changes: an icon's.
 //!
 //! The primitives a drawing maps are the geometric ones: quads, images,
 //! gradients, paths and meshes. Anything else it holds is skipped.
@@ -24,7 +25,7 @@ use std::sync::Arc;
 
 use viso_render::{
     BoxBorder, Corners, Gradient, GradientKind, GradientPaint, ImageDraw, LayerClip, MeshPlace,
-    Path, PathCmd, PathPaint, Point, Primitive, Quad, Rect, Stroke,
+    Path, PathCmd, PathPaint, Point, Primitive, Quad, Rect, Rgba, Stroke,
 };
 
 use crate::component::{BuildCx, Handle, LeafStyle, NodeStore};
@@ -42,6 +43,7 @@ pub struct Drawing {
     extent: Vec2,
     scales_strokes: bool,
     baseline: Option<f32>,
+    pub(crate) ink: Option<Rgba>,
 }
 
 impl PartialEq for Drawing {
@@ -52,6 +54,7 @@ impl PartialEq for Drawing {
             && self.extent == other.extent
             && self.scales_strokes == other.scales_strokes
             && self.baseline == other.baseline
+            && self.ink == other.ink
     }
 }
 
@@ -65,6 +68,7 @@ impl Drawing {
             extent,
             scales_strokes: false,
             baseline: None,
+            ink: None,
         }
     }
 
@@ -84,6 +88,13 @@ impl Drawing {
     /// the two axes' scales, their dashes alike. A hairline stays one.
     pub fn scaling_strokes(mut self) -> Self {
         self.scales_strokes = true;
+        self
+    }
+
+    /// Paint every path's fill and stroke in `ink`, which may name a theme
+    /// token: a one-colour drawing, an icon's.
+    pub fn inked(mut self, ink: Rgba) -> Self {
+        self.ink = Some(ink);
         self
     }
 
@@ -111,6 +122,7 @@ impl Drawing {
             } else {
                 1.0
             },
+            ink: self.ink,
         };
         out.reserve(self.primitives.len());
         out.extend(self.primitives.iter().filter_map(|p| map.primitive(p)));
@@ -126,6 +138,8 @@ pub(crate) struct Map {
     oy: f32,
     /// What stroke widths scale by.
     stroke: f32,
+    /// The ink every path takes, if one does.
+    ink: Option<Rgba>,
 }
 
 impl Map {
@@ -138,6 +152,7 @@ impl Map {
             ox,
             oy,
             stroke: 1.0,
+            ink: None,
         }
     }
 
@@ -256,8 +271,14 @@ impl Map {
             }
             Primitive::Path(path) => Primitive::Path(Box::new(Path {
                 cmds: path.cmds.iter().map(|&c| self.cmd(c)).collect(),
-                fill: path.fill,
-                stroke: path.stroke.map(|s| self.stroke(s)),
+                fill: path.fill.map(|fill| self.ink.unwrap_or(fill)),
+                stroke: path.stroke.map(|s| {
+                    let s = self.stroke(s);
+                    match self.ink {
+                        Some(color) => Stroke { color, ..s },
+                        None => s,
+                    }
+                }),
                 shadow: path.shadow,
                 paint: PathPaint {
                     fill: path.paint.fill.as_deref().map(|p| Arc::new(self.paint(p))),

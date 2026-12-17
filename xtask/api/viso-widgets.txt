@@ -666,14 +666,6 @@ impl TextInput :: pub fn secure(mut self, secure: bool) -> Self
 impl TextInput :: pub fn size(mut self, size: Sizing) -> Self
 impl TextInput :: pub fn style(mut self, style: TextInputStyle) -> Self
 impl TextInput :: pub fn value(mut self, value: impl Into<String>) -> Self
-impl Timeline :: pub fn event(mut self, event: TimelineEvent) -> Self
-impl Timeline :: pub fn style(mut self, style: TimelineStyle) -> Self
-impl TimelineEvent :: pub fn current(title: impl Into<String>) -> Self
-impl TimelineEvent :: pub fn detail(mut self, detail: impl Into<String>) -> Self
-impl TimelineEvent :: pub fn done(title: impl Into<String>) -> Self
-impl TimelineEvent :: pub fn new(title: impl Into<String>, state: EventState) -> Self
-impl TimelineEvent :: pub fn pending(title: impl Into<String>) -> Self
-impl TimelineEvent :: pub fn time(mut self, time: impl Into<String>) -> Self
 impl Toast :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> ToastHandle
 impl Toast :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl Toast :: pub fn duration(mut self, duration: Duration) -> Self
@@ -803,10 +795,6 @@ pub enum DropPart :: Left
 pub enum DropPart :: Right
 pub enum DropPart :: TabBar
 pub enum DropPart :: Top
-pub enum EventState
-pub enum EventState :: Current
-pub enum EventState :: Done
-pub enum EventState :: Pending
 pub enum FieldValue<'a>
 pub enum FieldValue<'a> :: Choice(Option<usize>)
 pub enum FieldValue<'a> :: Date(Option<Date>)
@@ -935,7 +923,6 @@ pub fn swipe_row(content: impl Fn(&mut BuildCx<'_>) + 'static) -> SwipeRow
 pub fn tabs() -> Tabs
 pub fn tag_field(label: impl Into<String>) -> TagField
 pub fn text_input(label: impl Into<String>) -> TextInput
-pub fn timeline() -> Timeline
 pub fn toast() -> Toast
 pub fn toggle(label: impl Into<String>) -> Toggle
 pub fn toolbar() -> Toolbar
@@ -1349,13 +1336,6 @@ pub struct TextInputStyle
 pub struct TextInputStyle :: pub color: Rgba
 pub struct TextInputStyle :: pub font_size: f32
 pub struct TextInputStyle :: pub size: Sizing
-pub struct Timeline
-pub struct TimelineEvent
-pub struct TimelineStyle
-pub struct TimelineStyle :: pub accent: Rgba
-pub struct TimelineStyle :: pub ink: Rgba
-pub struct TimelineStyle :: pub quiet: Rgba
-pub struct TimelineStyle :: pub rail: Rgba
 pub struct Toast
 pub struct ToastStyle
 pub struct ToastStyle :: pub duration: Duration
@@ -1516,6 +1496,7 @@ pub use viso_ui::calendar::
 pub use viso_ui::code_field::CodeFieldStyle
 pub use viso_ui::color_picker::
 pub use viso_ui::combo_box::ComboBoxStyle
+pub use viso_ui::event_timeline::
 pub use viso_ui::menu::
 pub use viso_ui::pagination::
 pub use viso_ui::range_slider::

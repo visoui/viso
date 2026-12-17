@@ -440,6 +440,8 @@ fn mount(
                         }
                         Prop::Loading(name) => format!("P.loading({el}, {value}, \"{name}\")"),
                         Prop::Notice(name) => format!("P.notice({el}, {value}, \"{name}\")"),
+                        Prop::Timeline => format!("P.timeline({el}, {value})"),
+                        Prop::Icon => format!("P.icon({el}, {value})"),
                         Prop::Code(name) => format!("P.code({el}, {value}, \"{name}\")"),
                         Prop::Popup(name) => format!("P.popup({el}, {value}, \"{name}\")"),
                         Prop::Menu(name) => format!("P.menu({el}, {value}, \"{name}\")"),
@@ -1818,5 +1820,31 @@ mod value_helpers {
             }
         }
         assert!(names.contains("mem") && names.contains("m"), "{names:?}");
+    }
+}
+
+#[cfg(test)]
+mod glyph_table {
+    use viso_schema::glyph::Glyph;
+
+    /// The page's icons draw the schema's glyphs: the table `dom.js` keeps
+    /// holds each one's outline and stroke as the schema gives them.
+    #[test]
+    fn the_page_s_glyphs_are_the_schema_s() {
+        let line = include_str!("dom.js")
+            .lines()
+            .find_map(|l| l.strip_prefix("const GLYPHS = "))
+            .expect("the glyph table");
+        let want: Vec<String> = Glyph::ALL
+            .into_iter()
+            .map(|glyph| {
+                let width = glyph
+                    .path()
+                    .stroke
+                    .map_or_else(|| "null".to_owned(), |w| w.to_string());
+                format!("[\"{}\", {width}]", glyph.path_data())
+            })
+            .collect();
+        assert_eq!(line, format!("[{}];", want.join(", ")));
     }
 }

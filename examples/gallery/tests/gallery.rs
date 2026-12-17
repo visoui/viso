@@ -788,6 +788,49 @@ fn the_placeholder_shows_the_profile_once_loaded() {
     assert!(!shows(&app, "Loading profile"));
 }
 
+/// The progress page's timeline moves an order on a step at a press.
+#[test]
+fn the_timeline_moves_on_a_step() {
+    let state = |app: &DrivenApp<Gallery>, title: &str| {
+        let store = app.store();
+        let item = find(
+            store,
+            app.root().expect("mounted"),
+            Some(Role::ListItem),
+            title,
+        )
+        .unwrap_or_else(|| panic!("no entry `{title}`"));
+        store
+            .semantics(item)
+            .and_then(|s| s.value.clone())
+            .unwrap_or_default()
+    };
+    let mut script = opened("progress", 1180, 1800);
+    let app = drive(&script);
+    assert_eq!(state(&app, "Shipped"), "current");
+    assert_eq!(state(&app, "Delivered"), "pending");
+    then_click(&mut script, "Next step");
+    let app = drive(&script);
+    shoot(&app, "timeline");
+    assert_eq!(state(&app, "Shipped"), "done");
+    assert_eq!(state(&app, "Delivered"), "current");
+}
+
+/// The icons page draws each built-in glyph as an icon named for it.
+#[test]
+fn the_icons_page_draws_the_built_in_glyphs() {
+    let script = opened("icons", 1180, 1400);
+    let app = drive(&script);
+    shoot(&app, "glyphs");
+    for name in ["check", "chevron_down", "search", "more"] {
+        let store = app.store();
+        let icon = find(store, app.root().expect("mounted"), Some(Role::Image), name)
+            .unwrap_or_else(|| panic!("no icon `{name}`"));
+        let r = store.world(icon);
+        assert_eq!((r.w, r.h), (24.0, 24.0), "`{name}` at the page's size");
+    }
+}
+
 /// The theme page's switch draws the window dark and back.
 #[test]
 fn the_theme_switch_draws_the_window_dark() {

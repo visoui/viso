@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use viso_behavior::Value;
+use viso_schema::glyph::Glyph;
 use viso_schema::layout::SheetDetent;
 use viso_schema::number::NumberFormat;
 use viso_schema::view::{Control, ControlKind, EventRoute};
@@ -249,6 +250,10 @@ pub(super) enum Prop {
     /// A banner's or an empty state's `title`, `message`, `tone`, `glyph`,
     /// `action` or `dismissible`.
     Notice(&'static str),
+    /// A timeline's `events`.
+    Timeline,
+    /// An icon's `name`.
+    Icon,
     /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
@@ -3059,6 +3064,91 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a timeline as an ordered list of its entries, each a dot on a
+    /// rail beside its title, time and detail.
+    fn timeline(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.tag = "ol";
+        el.classes.push("vx-timeline".to_owned());
+        if control.semantics.label.is_none() {
+            el.attr("aria-label", "Timeline");
+        }
+        let Some(Fixed::Value(Value::List(entries))) =
+            self.bind(wires, control.options, Prop::Timeline, "the events", at)
+        else {
+            return;
+        };
+        let mut markup = String::new();
+        for entry in entries.iter() {
+            let Value::Agg(entry) = entry else { continue };
+            let field = |at: usize| entry.fields.get(at).map(text_of).unwrap_or_default();
+            let state = match entry.fields.get(3).and_then(Value::as_int) {
+                Some(0) => "done",
+                Some(1) => "current",
+                _ => "pending",
+            };
+            markup.push_str(&format!(
+                "<li class=\"vx-tl-entry\" data-state=\"{state}\"><span class=\"vx-tl-rail\" aria-hidden=\"true\"><span class=\"vx-tl-dot\"></span><span class=\"vx-tl-line\"></span></span><span class=\"vx-tl-text\">"
+            ));
+            for (class, text) in [
+                ("vx-tl-title", field(0)),
+                ("vx-tl-time", field(1)),
+                ("vx-tl-detail", field(2)),
+            ] {
+                if !text.is_empty() {
+                    markup.push_str(&format!("<span class=\"{class}\">"));
+                    escape_text(&text, &mut markup);
+                    markup.push_str("</span>");
+                }
+            }
+            markup.push_str("</span></li>");
+        }
+        el.markup = Some(markup);
+    }
+
+    /// Writes an icon as an inline SVG of its glyph, stroked or filled in
+    /// its tint, else the colour round it.
+    fn icon(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        decls: &mut Vec<(&'static str, String)>,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.tag = "svg";
+        el.classes.push("vx-icon".to_owned());
+        el.attr("viewBox", "0 0 16 16");
+        el.attr("role", "img");
+        if let Some(tint) = control.tint {
+            match self.fixed(tint, "the tint", at) {
+                Fixed::Changes => wires.push(Wire::Prop {
+                    entry: tint,
+                    prop: Prop::Var {
+                        name: "--vx-icon-ink".to_owned(),
+                        token: VarToken::Color,
+                    },
+                }),
+                Fixed::Value(v) if v.as_int().is_some() => {
+                    decls.push(("--vx-icon-ink", Fixed::Value(v).color()));
+                }
+                _ => {}
+            }
+        }
+        let glyph = self
+            .bind(wires, control.value, Prop::Icon, "the glyph", at)
+            .and_then(|f| f.int())
+            .and_then(Glyph::at);
+        if let Some(glyph) = glyph {
+            el.markup = Some(icon_path(glyph));
+        }
+    }
+
     /// Writes a wheel picker as a slider holding a column of its options
     /// that scrolls and snaps under a band.
     fn wheel(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
@@ -4141,6 +4231,8 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::Banner | ControlKind::EmptyState => {
                 self.notice(control, el, wires, at);
             }
+            ControlKind::Timeline => self.timeline(control, el, wires, at),
+            ControlKind::Icon => self.icon(control, el, decls, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [
@@ -6167,6 +6259,18 @@ pub(super) fn write_html(nodes: &[Piece], regions: &[Region], out: &mut String) 
             }
         }
     }
+}
+
+/// The SVG path drawing `glyph` in the current colour.
+fn icon_path(glyph: Glyph) -> String {
+    let path = glyph.path();
+    let ink = match path.stroke {
+        Some(width) => format!(
+            "fill=\"none\" stroke=\"currentColor\" stroke-width=\"{width}\" stroke-linecap=\"round\" stroke-linejoin=\"round\""
+        ),
+        None => "fill=\"currentColor\"".to_owned(),
+    };
+    format!("<path d=\"{}\" {ink}/>", glyph.path_data())
 }
 
 /// A skeleton shape's name, as the page's `data-shape` holds it.

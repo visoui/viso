@@ -763,6 +763,10 @@ impl Jsx<'_> {
                         Prop::Notice(name) => refs.push(format!(
                             "st.effect(() => show.notice(el, {v}, \"{name}\"));"
                         )),
+                        Prop::Timeline => {
+                            refs.push(format!("st.effect(() => show.timeline(el, {v}));"))
+                        }
+                        Prop::Icon => refs.push(format!("st.effect(() => show.icon(el, {v}));")),
                         Prop::Menu(name) => {
                             refs.push(format!("st.effect(() => show.menu(el, {v}, \"{name}\"));"))
                         }

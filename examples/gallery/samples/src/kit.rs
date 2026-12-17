@@ -179,11 +179,6 @@ pub fn boolean(value: &Value) -> bool {
     value.as_int().is_some_and(|n| n != 0)
 }
 
-/// A delivered `F64`.
-pub fn float(value: &Value) -> f64 {
-    value.as_float().unwrap_or_default()
-}
-
 /// A delivered `I64`.
 pub fn int(value: &Value) -> i64 {
     value.as_int().unwrap_or_default()

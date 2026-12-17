@@ -58,6 +58,7 @@ kinds! {
     Placeholder: None, Some(values::placeholder);
     Banner: Some(values::banner_parts), None;
     EmptyState: Some(values::empty_state_parts), None;
+    Timeline: Some(values::timeline_parts), None;
     SearchField: Some(values::search_parts), None;
     CodeField: Some(values::code_parts), None;
     Tooltip: Some(values::tooltip_parts), None;
@@ -103,6 +104,7 @@ kinds! {
     Meter: None, Some(values::meter);
     Needle: None, Some(values::meter);
     QrCode: None, Some(values::qr_code);
+    Icon: None, Some(values::icon);
     WindowDrag: None, Some(values::window_drag);
     WindowButtons: None, Some(values::window_buttons);
 }

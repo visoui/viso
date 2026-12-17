@@ -278,6 +278,7 @@ impl DragKind :: pub fn of<T: 'static>() -> DragKind
 impl DragSample :: pub fn swipe(&self) -> Option<SwipeDirection>
 impl Drawing :: pub fn baseline(&self) -> Option<f32>
 impl Drawing :: pub fn extent(&self) -> Vec2
+impl Drawing :: pub fn inked(mut self, ink: Rgba) -> Self
 impl Drawing :: pub fn new(primitives: impl Into<Arc<[Primitive]>>, extent: Vec2) -> Self
 impl Drawing :: pub fn primitives(&self) -> &Arc<[Primitive]>
 impl Drawing :: pub fn scaling_strokes(mut self) -> Self
@@ -1526,7 +1527,9 @@ impl TimePicker :: pub fn seconds(mut self, on: bool) -> Self
 impl TimePicker :: pub fn style(mut self, style: TimePickerStyle) -> Self
 impl TimePicker :: pub fn value(mut self, time: Time) -> Self
 impl Timeline :: pub fn at(self, offset: Duration, node: NodeId, track: Keyframes) -> Self
+impl Timeline :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> NodeId
 impl Timeline :: pub fn duration(&self) -> Option<Duration>
+impl Timeline :: pub fn event(mut self, event: TimelineEvent) -> Self
 impl Timeline :: pub fn new() -> Self
 impl Timeline :: pub fn on_end(mut self, handler: impl FnMut(TimelineEnd, &mut StateStore) + 'static) -> Self
 impl Timeline :: pub fn paused(mut self) -> Self
@@ -1535,7 +1538,14 @@ impl Timeline :: pub fn reduced(mut self, reduced: ReducedMotion) -> Self
 impl Timeline :: pub fn reversed(mut self) -> Self
 impl Timeline :: pub fn stagger( self, nodes: impl IntoIterator<Item = NodeId>, step: Duration, track: Keyframes, ) -> Self
 impl Timeline :: pub fn stagger_from( mut self, nodes: impl IntoIterator<Item = NodeId>, step: Duration, from: StaggerFrom, track: Keyframes, ) -> Self
+impl Timeline :: pub fn style(mut self, style: TimelineStyle) -> Self
 impl Timeline :: pub fn track(mut self, node: NodeId, track: Keyframes) -> Self
+impl TimelineEvent :: pub fn current(title: impl Into<String>) -> Self
+impl TimelineEvent :: pub fn detail(mut self, detail: impl Into<String>) -> Self
+impl TimelineEvent :: pub fn done(title: impl Into<String>) -> Self
+impl TimelineEvent :: pub fn new(title: impl Into<String>, state: EventState) -> Self
+impl TimelineEvent :: pub fn pending(title: impl Into<String>) -> Self
+impl TimelineEvent :: pub fn time(mut self, time: impl Into<String>) -> Self
 impl TimerId :: pub fn raw(self) -> u64
 impl TimerRegistry :: pub fn arm( &mut self, node: NodeId, delay: Duration, now: Instant, on_fire: impl FnOnce(&mut NodeStore) + 'static, ) -> TimerId
 impl TimerRegistry :: pub fn arm_request(&mut self, req: TimerRequest, now: Instant) -> TimerId
@@ -1916,7 +1926,7 @@ pub const DEFAULT_COLOR: Hsv = Hsv
 pub const DEFAULT_ROW_HEIGHT: f32 = 30.0
 pub const FRAME_ROUNDS: u32 = 8
 pub const FULL_LANE: u16 = u16::MAX
-pub const GLYPH: f32 = 16.0
+pub const GLYPH: f32 = viso_schema::glyph::SIDE
 pub const HISTORY_BYTES: usize = 256 * 1024
 pub const HISTORY_STEPS: usize = 1000
 pub const HOVER_GRACE: Duration = Duration::from_millis(300)
@@ -2140,6 +2150,10 @@ pub enum ElevationToken
 pub enum ElevationToken :: High
 pub enum ElevationToken :: Low
 pub enum ElevationToken :: Medium
+pub enum EventState
+pub enum EventState :: Current
+pub enum EventState :: Done
+pub enum EventState :: Pending
 pub enum FieldEvent
 pub enum FieldEvent :: Submitted
 pub enum FieldKey
@@ -2652,6 +2666,8 @@ pub fn folded(len: usize, max: Option<usize>) -> Option<std::ops::Range<usize>>
 pub fn follow_reorders(store: &NodeStore, lists: &mut VirtualLists)
 pub fn format_bits(ecc: QrEcc, mask: u8) -> u32
 pub fn format_hex(color: Rgba, alpha: bool) -> String
+pub fn glyph(cx: &mut BuildCx<'_>, glyph: Glyph, ink: Rgba) -> Handle
+pub fn glyph_drawing(glyph: Glyph, ink: Rgba) -> Drawing
 pub fn glyph_slot(cx: &mut BuildCx<'_>, inner: impl FnOnce(&mut BuildCx<'_>)) -> Handle
 pub fn hang_panel( cx: &mut BuildCx<'_>, panel: Handle, anchor: Handle, how: Anchoring, style: &MenuStyle, root: bool, )
 pub fn held_number(value: Option<StateValue>) -> Option<f64>
@@ -2747,6 +2763,7 @@ pub fn take_tags( tags: &mut Vec<String>, typed: &str, separator: char, max: Opt
 pub fn take_withdrawn() -> bool
 pub fn threads() -> usize
 pub fn time_picker(label: impl Into<String>) -> TimePicker
+pub fn timeline() -> Timeline
 pub fn title(cx: &mut BuildCx<'_>, label: &str, enabled: bool, style: &MenuBarStyle) -> TitleLook
 pub fn unpark_focus(store: &mut NodeStore, parked: ParkedFocus)
 pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool
@@ -2786,6 +2803,7 @@ pub mod dirty
 pub mod drag
 pub mod drag_drop
 pub mod drawing
+pub mod event_timeline
 pub mod feedback
 pub mod field_input
 pub mod flush
@@ -4128,7 +4146,13 @@ pub struct TimePickerStyle :: pub ink: Rgba
 pub struct TimePickerStyle :: pub quiet: Rgba
 pub struct TimePickerStyle :: pub selected_ink: Rgba
 pub struct Timeline
+pub struct TimelineEvent
 pub struct TimelineId(u64)
+pub struct TimelineStyle
+pub struct TimelineStyle :: pub accent: Rgba
+pub struct TimelineStyle :: pub ink: Rgba
+pub struct TimelineStyle :: pub quiet: Rgba
+pub struct TimelineStyle :: pub rail: Rgba
 pub struct TimerId(u64)
 pub struct TimerRegistry
 pub struct TimerRequest

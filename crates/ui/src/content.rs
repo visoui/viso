@@ -263,6 +263,11 @@ impl Content {
                 f(&mut d.band_fill);
                 f(&mut d.end_fill);
             }
+            Content::Drawing(d) => {
+                if let Some(ink) = &mut d.ink {
+                    f(ink);
+                }
+            }
             _ => {}
         }
     }

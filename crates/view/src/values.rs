@@ -32,6 +32,7 @@ use viso_ui::ColorToken;
 use viso_ui::semantics::Validity;
 
 use viso_behavior::{Fault, FaultKind, Value};
+use viso_schema::glyph::Glyph;
 use viso_schema::view::route::EventRoute;
 use viso_ui::backdrop::Backdrop;
 use viso_ui::background::FillLayer;
@@ -48,6 +49,7 @@ use viso_ui::color_picker::{
 use viso_ui::color_plane::rgba32;
 use viso_ui::combo_box::{ComboOption, ComboParts, ComboSpec, Commit, Pick};
 use viso_ui::content::Content;
+use viso_ui::event_timeline::{EventState, TimelineEvent, timeline};
 use viso_ui::meter::{Meter, MeterInk, MeterKind};
 use viso_ui::multi_select::{ChosenChange, MultiSelectParts, MultiSelectSpec};
 use viso_ui::pagination::{PaginationParts, pagination};
@@ -2484,6 +2486,44 @@ pub(crate) fn empty_state_parts(d: &mut Delivery<'_, '_>) {
     *d.parts = Some(Parts::Built(root));
 }
 
+/// A timeline's rail of its entries, built again as they change.
+pub(crate) fn timeline_parts(d: &mut Delivery<'_, '_>) {
+    let [events] = shown!(d.showing, Options);
+    if kept(d, &[ControlInput::Options]) {
+        return;
+    }
+    let mut rail = timeline();
+    if let Value::List(entries) = events {
+        for entry in entries.iter() {
+            let Value::Agg(entry) = entry else { continue };
+            let text = |at: usize| {
+                entry
+                    .fields
+                    .get(at)
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            };
+            let state = match entry.fields.get(3).and_then(Value::as_int) {
+                Some(0) => EventState::Done,
+                Some(1) => EventState::Current,
+                _ => EventState::Pending,
+            };
+            let mut event = TimelineEvent::new(text(0).unwrap_or_default(), state);
+            if let Some(time) = text(1) {
+                event = event.time(time);
+            }
+            if let Some(detail) = text(2) {
+                event = event.detail(detail);
+            }
+            rail = rail.event(event);
+        }
+    }
+    clear(d);
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+    let root = rail.build_parts(&mut build);
+    *d.parts = Some(Parts::Built(root));
+}
+
 /// The indices a list of ints holds, ascending, each once.
 fn indices(list: &Value) -> Vec<usize> {
     let mut at: Vec<usize> = match list {
@@ -3199,6 +3239,21 @@ pub(crate) fn qr_code(d: &mut Delivery<'_, '_>) {
         Err(_) => viso_ui::qr::blank_drawing(light),
     };
     store.set_drawing(d.node, drawing);
+}
+
+/// An icon draws its glyph to fill its box, in its tint or the theme's
+/// foreground.
+pub(crate) fn icon(d: &mut Delivery<'_, '_>) {
+    let [name, tint] = shown!(d.showing, Value, Tint);
+    let ink = tint
+        .as_int()
+        .map_or(ColorToken::Foreground.rgba(), |_| color(tint));
+    let Some(glyph) = name.as_int().and_then(Glyph::at) else {
+        return;
+    };
+    let drawing = viso_ui::glyphs::glyph_drawing(glyph, ink);
+    let store = &mut *d.cx.store;
+    store.set_content_payload(d.node, Content::Drawing(Box::new(drawing)));
 }
 
 /// A spinner turns while it shows.

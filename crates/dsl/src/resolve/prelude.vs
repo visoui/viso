@@ -335,6 +335,21 @@ export enum QrEcc { low; medium; quartile; high }
 export enum Tone { info; success; warning; error }
 // What a `Skeleton` stands for: a block, a circle, or lines of text.
 export enum SkeletonShape { rect; circle; text }
+// A built-in glyph an `Icon` draws.
+export enum IconName {
+    check; cross; plus; minus
+    chevron_up; chevron_down; chevron_start; chevron_end; chevrons_up_down
+    search; calendar; dot; menu; more
+}
+// Where a timeline's entry stands: it happened, it is happening, or it is
+// still to come.
+export enum TimelineState { done; current; pending }
+export record TimelineEntry {
+    title: String
+    time: String = ""
+    detail: String = ""
+    state: TimelineState = TimelineState::pending
+}
 // How a `Skeleton` moves: a band of light sweeping across, or a fade.
 export enum ShimmerLook { wave; pulse }
 

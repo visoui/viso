@@ -1,13 +1,18 @@
 //! The small drawn glyphs controls show: checks, chevrons, a radio's dot, a
-//! magnifier and a cross.
+//! magnifier and a cross. Their outlines are [`viso_schema::glyph`]'s, the
+//! ones the view's `Icon` node and the web export draw too.
 
+use viso_render::{Path, Primitive};
+use viso_schema::glyph::{Glyph, Seg};
+
+use crate::drawing::Drawing;
 use crate::{
     Align, Axis, BoxStyle, BuildCx, FlexStyle, Handle, Justify, LeafStyle, LineCap, LineJoin,
     PathCmd, Point, Rgba, Sizing, Stroke, Vec2,
 };
 
 /// The side of a glyph's box.
-pub const GLYPH: f32 = 16.0;
+pub const GLYPH: f32 = viso_schema::glyph::SIDE;
 
 /// A box of a glyph's side, `inner` centred in it.
 pub fn glyph_slot(cx: &mut BuildCx<'_>, inner: impl FnOnce(&mut BuildCx<'_>)) -> Handle {
@@ -23,161 +28,124 @@ pub fn glyph_slot(cx: &mut BuildCx<'_>, inner: impl FnOnce(&mut BuildCx<'_>)) ->
     )
 }
 
+/// A stroke `width` wide in `ink`, its caps and joins round.
+fn round(width: f32, ink: Rgba) -> Stroke {
+    Stroke {
+        cap: LineCap::Round,
+        join: LineJoin::Round,
+        ..Stroke::new(width, ink)
+    }
+}
+
+/// `segs` as path commands.
+fn commands(segs: &[Seg]) -> Vec<PathCmd> {
+    segs.iter()
+        .map(|seg| match *seg {
+            Seg::Move(x, y) => PathCmd::MoveTo(Point::new(x, y)),
+            Seg::Line(x, y) => PathCmd::LineTo(Point::new(x, y)),
+            Seg::Cubic([x1, y1, x2, y2, x, y]) => {
+                PathCmd::CubicTo(Point::new(x1, y1), Point::new(x2, y2), Point::new(x, y))
+            }
+            Seg::Close => PathCmd::Close,
+        })
+        .collect()
+}
+
 /// A stroked glyph of `cmds` in a box of the glyph's side.
 fn stroked(cx: &mut BuildCx<'_>, cmds: Vec<PathCmd>, ink: Rgba, width: f32) -> Handle {
     let leaf = cx.leaf(LeafStyle {
         size: Sizing::fixed(GLYPH, GLYPH),
         style: BoxStyle::NONE,
     });
-    let stroke = Stroke {
-        cap: LineCap::Round,
-        join: LineJoin::Round,
-        ..Stroke::new(width, ink)
+    cx.path(
+        leaf,
+        cmds,
+        None,
+        Some(round(width, ink)),
+        Vec2::new(GLYPH, GLYPH),
+    )
+}
+
+/// `glyph` inked `ink` in a box of the glyph's side.
+pub fn glyph(cx: &mut BuildCx<'_>, glyph: Glyph, ink: Rgba) -> Handle {
+    let path = glyph.path();
+    let cmds = commands(path.segs);
+    match path.stroke {
+        Some(width) => stroked(cx, cmds, ink, width),
+        None => {
+            let leaf = cx.leaf(LeafStyle {
+                size: Sizing::fixed(GLYPH, GLYPH),
+                style: BoxStyle::NONE,
+            });
+            cx.path(leaf, cmds, Some(ink), None, Vec2::new(GLYPH, GLYPH))
+        }
+    }
+}
+
+/// `glyph` inked `ink`, which may name a theme token, as a drawing that
+/// fills whatever box it is given, its strokes growing with it.
+pub fn glyph_drawing(glyph: Glyph, ink: Rgba) -> Drawing {
+    let path = glyph.path();
+    let draw = Path {
+        cmds: commands(path.segs),
+        fill: path.stroke.is_none().then_some(ink),
+        stroke: path.stroke.map(|width| round(width, ink)),
+        shadow: None,
+        paint: Default::default(),
     };
-    cx.path(leaf, cmds, None, Some(stroke), Vec2::new(GLYPH, GLYPH))
+    Drawing::new([Primitive::Path(Box::new(draw))], Vec2::new(GLYPH, GLYPH))
+        .scaling_strokes()
+        .inked(ink)
 }
 
 /// A check mark.
 pub fn check(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let cmds = vec![
-        PathCmd::MoveTo(Point::new(3.5, 8.5)),
-        PathCmd::LineTo(Point::new(6.5, 11.5)),
-        PathCmd::LineTo(Point::new(12.5, 4.5)),
-    ];
-    stroked(cx, cmds, ink, 1.8)
+    glyph(cx, Glyph::Check, ink)
 }
 
 /// A chevron pointing toward the end of lines: a submenu's.
 pub fn chevron_end(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let cmds = vec![
-        PathCmd::MoveTo(Point::new(6.0, 4.0)),
-        PathCmd::LineTo(Point::new(10.0, 8.0)),
-        PathCmd::LineTo(Point::new(6.0, 12.0)),
-    ];
-    stroked(cx, cmds, ink, 1.5)
+    glyph(cx, Glyph::ChevronEnd, ink)
 }
 
 /// A chevron pointing toward the start of lines: back.
 pub fn chevron_start(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let cmds = vec![
-        PathCmd::MoveTo(Point::new(10.0, 4.0)),
-        PathCmd::LineTo(Point::new(6.0, 8.0)),
-        PathCmd::LineTo(Point::new(10.0, 12.0)),
-    ];
-    stroked(cx, cmds, ink, 1.5)
+    glyph(cx, Glyph::ChevronStart, ink)
 }
 
 /// A page of a calendar: a date's field.
 pub fn calendar_glyph(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let cmds = vec![
-        PathCmd::MoveTo(Point::new(3.0, 4.0)),
-        PathCmd::LineTo(Point::new(13.0, 4.0)),
-        PathCmd::LineTo(Point::new(13.0, 13.5)),
-        PathCmd::LineTo(Point::new(3.0, 13.5)),
-        PathCmd::Close,
-        PathCmd::MoveTo(Point::new(3.0, 7.0)),
-        PathCmd::LineTo(Point::new(13.0, 7.0)),
-        PathCmd::MoveTo(Point::new(5.75, 2.25)),
-        PathCmd::LineTo(Point::new(5.75, 4.5)),
-        PathCmd::MoveTo(Point::new(10.25, 2.25)),
-        PathCmd::LineTo(Point::new(10.25, 4.5)),
-    ];
-    stroked(cx, cmds, ink, 1.3)
+    glyph(cx, Glyph::Calendar, ink)
 }
 
 /// A chevron pointing down: a list that opens below.
 pub fn chevron_down(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let cmds = vec![
-        PathCmd::MoveTo(Point::new(4.0, 6.0)),
-        PathCmd::LineTo(Point::new(8.0, 10.0)),
-        PathCmd::LineTo(Point::new(12.0, 6.0)),
-    ];
-    stroked(cx, cmds, ink, 1.5)
+    glyph(cx, Glyph::ChevronDown, ink)
 }
 
 /// A chevron pointing up: a column sorted ascending.
 pub fn chevron_up(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let cmds = vec![
-        PathCmd::MoveTo(Point::new(4.0, 10.0)),
-        PathCmd::LineTo(Point::new(8.0, 6.0)),
-        PathCmd::LineTo(Point::new(12.0, 10.0)),
-    ];
-    stroked(cx, cmds, ink, 1.5)
+    glyph(cx, Glyph::ChevronUp, ink)
 }
 
 /// Two chevrons, up over down: a list that opens over its button.
 pub fn chevrons_up_down(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let cmds = vec![
-        PathCmd::MoveTo(Point::new(5.0, 6.0)),
-        PathCmd::LineTo(Point::new(8.0, 3.0)),
-        PathCmd::LineTo(Point::new(11.0, 6.0)),
-        PathCmd::MoveTo(Point::new(5.0, 10.0)),
-        PathCmd::LineTo(Point::new(8.0, 13.0)),
-        PathCmd::LineTo(Point::new(11.0, 10.0)),
-    ];
-    stroked(cx, cmds, ink, 1.5)
-}
-
-/// A circle of radius `r` about `(x, y)`, as four cubic quarters.
-fn circle(x: f32, y: f32, r: f32) -> [PathCmd; 6] {
-    let k = 0.552_284_8 * r;
-    [
-        PathCmd::MoveTo(Point::new(x + r, y)),
-        PathCmd::CubicTo(
-            Point::new(x + r, y + k),
-            Point::new(x + k, y + r),
-            Point::new(x, y + r),
-        ),
-        PathCmd::CubicTo(
-            Point::new(x - k, y + r),
-            Point::new(x - r, y + k),
-            Point::new(x - r, y),
-        ),
-        PathCmd::CubicTo(
-            Point::new(x - r, y - k),
-            Point::new(x - k, y - r),
-            Point::new(x, y - r),
-        ),
-        PathCmd::CubicTo(
-            Point::new(x + k, y - r),
-            Point::new(x + r, y - k),
-            Point::new(x + r, y),
-        ),
-        PathCmd::Close,
-    ]
+    glyph(cx, Glyph::ChevronsUpDown, ink)
 }
 
 /// A radio item's dot: a filled circle.
 pub fn dot(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let leaf = cx.leaf(LeafStyle {
-        size: Sizing::fixed(GLYPH, GLYPH),
-        style: BoxStyle::NONE,
-    });
-    let c = GLYPH * 0.5;
-    let cmds = circle(c, c, 3.5).to_vec();
-    cx.path(leaf, cmds, Some(ink), None, Vec2::new(GLYPH, GLYPH))
+    glyph(cx, Glyph::Dot, ink)
 }
 
 /// A magnifier: a lens with its handle toward the bottom end.
 pub fn magnifier(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let mut cmds = circle(7.0, 7.0, 4.5).to_vec();
-    cmds.extend([
-        PathCmd::MoveTo(Point::new(10.4, 10.4)),
-        PathCmd::LineTo(Point::new(13.5, 13.5)),
-    ]);
-    stroked(cx, cmds, ink, 1.6)
+    glyph(cx, Glyph::Search, ink)
 }
 
 /// A cross: what closes a tab.
 pub fn cross(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle {
-    let (a, b) = (GLYPH * 0.5 - 3.5, GLYPH * 0.5 + 3.5);
-    let cmds = vec![
-        PathCmd::MoveTo(Point::new(a, a)),
-        PathCmd::LineTo(Point::new(b, b)),
-        PathCmd::MoveTo(Point::new(b, a)),
-        PathCmd::LineTo(Point::new(a, b)),
-    ];
-    stroked(cx, cmds, ink, 1.5)
+    glyph(cx, Glyph::Cross, ink)
 }
 
 /// A cross on a filled disc: what clears a field.

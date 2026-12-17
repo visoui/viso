@@ -59,6 +59,40 @@ fn names() -> List<String> {
     ["home", "search", "heart", "star", "bell", "gear", "user", "mail", "trash", "plus", "check", "close", "menu", "sun", "moon", "download", "share", "edit", "folder", "grip"]
 }
 
+fn glyphs() -> List<IconName> {
+    [
+        IconName::check, IconName::cross, IconName::plus, IconName::minus,
+        IconName::chevron_up, IconName::chevron_down, IconName::chevron_start,
+        IconName::chevron_end, IconName::chevrons_up_down, IconName::search,
+        IconName::calendar, IconName::dot, IconName::menu, IconName::more,
+    ]
+}
+
+// What `glyph` is called.
+fn glyph_name(glyph: IconName) -> String {
+    match glyph {
+        IconName::check => "check"
+        IconName::cross => "cross"
+        IconName::plus => "plus"
+        IconName::minus => "minus"
+        IconName::chevron_up => "chevron_up"
+        IconName::chevron_down => "chevron_down"
+        IconName::chevron_start => "chevron_start"
+        IconName::chevron_end => "chevron_end"
+        IconName::chevrons_up_down => "chevrons_up_down"
+        IconName::search => "search"
+        IconName::calendar => "calendar"
+        IconName::dot => "dot"
+        IconName::menu => "menu"
+        IconName::more => "more"
+    }
+}
+
+// The ink a glyph takes: the theme's foreground for the first swatch.
+fn glyph_tint(at: U32) -> Option<Color> {
+    if at == 0 { None } else { Some(swatch(at)) }
+}
+
 fn swatch(at: U32) -> Color {
     match at {
         0 => #1f2328
@@ -107,8 +141,29 @@ export component IconsPage {
             }
             Sample {
                 title: "Built-in glyphs"
-                caption: "The marks controls draw for themselves — chevrons, checks, crosses, the search glass — are vector glyphs in viso::ui::glyphs, sized to the text beside them."
-                GlyphsSample { size: size as F64 }
+                caption: "An Icon draws one of the marks the controls draw for themselves — chevrons, checks, crosses, the search glass — filling its box, 16dp unless sized, its strokes growing with it. Untinted it takes the theme's foreground."
+                Wrap {
+                    width: fill
+                    gap: 8dp
+                    row_gap: 8dp
+                    for glyph in glyphs() key glyph {
+                        Column {
+                            width: 112dp
+                            gap: 6dp
+                            align: center
+                            padding: { top: 10dp, bottom: 8dp }
+                            corner_radius: 10dp
+                            background: theme.colors.background
+                            Icon(glyph) {
+                                width: size * 1dp
+                                height: size * 1dp
+                                tint: glyph_tint(color_at)
+                                semantics.label: glyph_name(glyph)
+                            }
+                            Text(glyph_name(glyph)) { font_size: 11sp; color: theme.colors.muted }
+                        }
+                    }
+                }
             }
         }
     }

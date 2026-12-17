@@ -17,6 +17,7 @@ mod codec;
 pub mod dirty;
 pub mod effect;
 pub mod env;
+pub mod glyph;
 pub mod id;
 pub mod interaction;
 pub mod layout;

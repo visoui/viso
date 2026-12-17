@@ -559,6 +559,9 @@ const EMPTY_STATE: &[WidgetProperty] = &[
     prop("action", "String").localizable(),
 ];
 
+/// A `Timeline`'s `events`, top to bottom.
+const TIMELINE: &[WidgetProperty] = &[prop("events", "List<TimelineEntry>")];
+
 const SPINNER: &[WidgetProperty] = &[
     look("tint", "Option<Color>"),
     prop("label", "String").localizable(),
@@ -615,6 +618,12 @@ const CAMERA_VIEW: &[WidgetProperty] = &[
 const SVG: &[WidgetProperty] = &[
     prop("source", "SvgAsset").primary(),
     look("fit", "ImageFit"),
+    look("tint", "Option<Color>"),
+];
+
+/// An `Icon`'s glyph, by `name`, and the `tint` it is drawn in.
+const ICON: &[WidgetProperty] = &[
+    prop("name", "IconName").primary(),
     look("tint", "Option<Color>"),
 ];
 
@@ -1199,6 +1208,7 @@ pub const STANDARD: &[NativeWidget] = &[
     .events(&[LOAD_EVENTS, STANDARD_EVENTS]),
     layout("Svg", WidgetNode::Leaf, &[SVG, LAYOUT, TRANSFORM, FOCUS])
         .events(&[LOAD_EVENTS, STANDARD_EVENTS]),
+    layout("Icon", WidgetNode::Leaf, &[ICON, LAYOUT, TRANSFORM, FOCUS]),
     layout(
         "Video",
         WidgetNode::Leaf,
@@ -1242,6 +1252,7 @@ pub const STANDARD: &[NativeWidget] = &[
         &[EMPTY_STATE, LAYOUT, TRANSFORM, FOCUS],
     )
     .events(&[ACTION_EVENTS, STANDARD_EVENTS]),
+    layout("Timeline", COLUMN, &[TIMELINE, LAYOUT, TRANSFORM, FOCUS]),
     layout(
         "Badge",
         WidgetNode::Leaf,

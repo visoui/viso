@@ -8,7 +8,7 @@ mod panes;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
-use content::{GlyphsSample, HtmlSample, MarkdownSample};
+use content::{HtmlSample, MarkdownSample};
 use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
     SplitterSample,
@@ -23,7 +23,6 @@ kit::rust_widgets!(
     HtmlSample,
     AdaptiveSplitSample,
     AdaptiveNavigationSample,
-    GlyphsSample,
 );
 
 /// The package's native libraries: the samples' schema.
@@ -63,10 +62,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
         name: "AdaptiveNavigationSample",
         new: || Box::<AdaptiveNavigationSample>::default(),
     },
-    WidgetImpl {
-        name: "GlyphsSample",
-        new: || Box::<GlyphsSample>::default(),
-    },
 ];
 
 static SAMPLES: NativeLibrary = NativeLibrary {
@@ -90,7 +85,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
         NativeWidget::rust("HtmlSample").properties(&[&content::SOURCE_PROPS]),
         NativeWidget::rust("AdaptiveSplitSample"),
         NativeWidget::rust("AdaptiveNavigationSample"),
-        NativeWidget::rust("GlyphsSample").properties(&[&content::GLYPH_PROPS]),
     ],
 };
 
@@ -155,11 +149,6 @@ mod tests {
                 "adaptive navigation",
                 Box::<super::AdaptiveNavigationSample>::default(),
                 vec![],
-            ),
-            (
-                "glyphs",
-                Box::<super::GlyphsSample>::default(),
-                vec![Value::Float(24.0)],
             ),
         ];
         for (name, mut sample, values) in samples {
