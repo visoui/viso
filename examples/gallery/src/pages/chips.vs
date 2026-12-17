@@ -1,4 +1,5 @@
-// Chips: filters that select, entries that remove, and actions.
+// Chips: filters that select, entries that remove, a tag field, and
+// actions.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note, Field, Filled, Outlined}
@@ -11,6 +12,7 @@ export component ChipsPage {
     state picked: List<String> = ["Japanese", "Thai"]
     state people: List<String> = ["Ada Lovelace", "Alan Turing", "Grace Hopper"]
     state draft = ""
+    state labels: List<String> = ["design", "rust"]
     state last = "none"
 
     computed picked_text: String = if picked.is_empty() { "none" } else { "{picked.len()} picked" }
@@ -81,6 +83,17 @@ export component ChipsPage {
                     }
                     Button("Add") { styles: [Filled]; enabled: !draft.trim().is_empty(); on click { add() } }
                 }
+            }
+            Sample {
+                title: "Tag field"
+                caption: "A TagField holds its tags as chips before its field: typing the separator (a comma) or Enter turns what is typed into tags, Backspace in the empty field takes the last one back, and a chip's cross removes it. A repeated tag is dropped, and max caps how many it holds."
+                TagField {
+                    label: "Labels"
+                    placeholder: "Add a label"
+                    max: 6
+                    bind tags <=> labels
+                }
+                Readout { label: "tags"; value: "{labels.len()} of 6" }
             }
             Sample {
                 title: "Action chips"

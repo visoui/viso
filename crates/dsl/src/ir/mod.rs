@@ -938,7 +938,8 @@ impl<'a, 'l> Lowering<'a, 'l> {
         // size, a badge to its count's pill, a chip to its caption with the
         // room round it, a stepper to its 96 by 32 pill, a colour picker,
         // combo box, select, multi-select, search field or code field to its
-        // parts; an avatar is a 40dp circle and a QR code a 160dp square. Any
+        // parts; a menu bar and a tag field fill the width and fit their
+        // height; an avatar is a 40dp circle and a QR code a 160dp square. Any
         // other leaf fits its content.
         let fill = LengthIr::Fill { weight: 1.0 };
         let (width, height) = match type_name.as_str() {
@@ -954,7 +955,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
             ),
             "Separator" => (Some(fill), Some(LengthIr::Fixed(1.0))),
-            "MenuBar" => (Some(fill), Some(LengthIr::Fit)),
+            "MenuBar" | "TagField" => (Some(fill), Some(LengthIr::Fit)),
             "QrCode" => (
                 Some(LengthIr::Fixed(QR_SIDE)),
                 Some(LengthIr::Fixed(QR_SIDE)),

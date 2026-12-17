@@ -707,9 +707,10 @@ impl Tabs :: pub fn size(mut self, size: Sizing) -> Self
 impl Tabs :: pub fn style(mut self, style: TabsStyle) -> Self
 impl Tabs :: pub fn tab( mut self, caption: impl Into<String>, panel: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
 impl TagField :: pub fn max(mut self, max: usize) -> Self
-impl TagField :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, &[String]) + 'static) -> Self
+impl TagField :: pub fn on_change(mut self, handler: impl FnMut(&mut EventCx<'_>, &[String]) + 'static) -> Self
 impl TagField :: pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self
 impl TagField :: pub fn separator(mut self, separator: char) -> Self
+impl TagField :: pub fn size(mut self, size: Sizing) -> Self
 impl TagField :: pub fn tags<S: Into<String>>(mut self, tags: impl IntoIterator<Item = S>) -> Self
 impl TextInput :: pub fn autofill(mut self, hint: Autofill) -> Self
 impl TextInput :: pub fn bind(mut self, cell: State<String>) -> Self

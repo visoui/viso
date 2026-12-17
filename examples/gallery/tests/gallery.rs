@@ -542,6 +542,29 @@ fn the_toppings_multi_select_checks_several() {
     assert!(shows(&app, "3 of 7"), "read by the page");
 }
 
+/// The chips page's tag field takes typed tags as chips and drops one by
+/// its cross.
+#[test]
+fn the_tag_field_takes_typed_tags_as_chips() {
+    let mut script = opened("chips", 1180, 1400);
+    let app = drive(&script);
+    assert!(
+        shows(&app, "design") && shows(&app, "rust"),
+        "its first tags"
+    );
+    assert!(shows(&app, "2 of 6"));
+    then_click(&mut script, "Labels");
+    script.push(RawEvent::Text(RawText {
+        window: WIN,
+        text: "ui, gpu,".to_owned(),
+    }));
+    script.extend(frames(2));
+    let app = drive(&script);
+    shoot(&app, "tag-field");
+    assert!(shows(&app, "ui") && shows(&app, "gpu"), "typed into chips");
+    assert!(shows(&app, "4 of 6"), "read by the page");
+}
+
 /// A rest on a toolbar button shows what it does in a bubble.
 #[test]
 fn a_toolbar_button_says_what_it_does_after_a_rest() {

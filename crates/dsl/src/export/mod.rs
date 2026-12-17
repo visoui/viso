@@ -618,6 +618,13 @@ select.vx-select:focus-visible { outline: 2px solid #417ed9; outline-offset: 1px
 .vx-multi-option { display: flex; align-items: center; gap: 8px; padding: 5px 12px 5px 8px; border-radius: 5px; white-space: nowrap; user-select: none; -webkit-user-select: none; }
 .vx-multi-option:hover, .vx-multi-option:has(:focus-visible) { background: color-mix(in srgb, var(--colors-primary, #417ed9) 14%, transparent); }
 .vx-multi-option > input { margin: 0; accent-color: var(--colors-primary, #417ed9); }
+.vx-flex.vx-tags { flex-flow: row wrap; align-items: center; gap: 6px; box-sizing: border-box; padding: 6px; border: 1px solid var(--colors-outline, #c4c7cf); border-radius: 8px; background: var(--colors-background, #fff); cursor: text; }
+.vx-tags:focus-within { outline: 2px solid #417ed9; outline-offset: 1px; }
+.vx-tag { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; min-height: 32px; padding: 0 6px 0 12px; border: 1px solid var(--colors-outline, #c4c7cf); border-radius: 8px; font-size: 14px; white-space: nowrap; cursor: default; }
+.vx-tag-remove { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin: 0; padding: 0; border: 0; border-radius: 50%; color: inherit; background: transparent; font: inherit; cursor: pointer; }
+.vx-tag-remove::before { content: \"\\00d7\"; font-size: 15px; line-height: 1; }
+.vx-tag-remove:hover, .vx-tag-remove:focus-visible { background: color-mix(in srgb, currentColor 12%, transparent); outline: none; }
+.vx-tags-input { flex: 1 0 120px; min-width: 120px; margin: 0; padding: 4px 2px; border: 0; outline: none; font: inherit; font-size: 14px; color: inherit; background: transparent; }
 .vx-combo, .vx-search { display: inline-flex; flex-direction: column; min-width: 160px; }
 .vx-search { min-width: 200px; }
 .vx-listed-value { box-sizing: border-box; width: 100%; font: inherit; padding: 6px 10px; border: 1px solid #c4c7cf; border-radius: 6px; background: #fff; color: inherit; }

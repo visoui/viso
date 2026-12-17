@@ -732,6 +732,71 @@ const picking = (el) => {
   addEventListener("scroll", place, true);
   el.$show();
 };
+// A tag field: a chip a tag before its input. Typing `data-separator` (a
+// comma) or Enter turns what is typed into tags, the blank, the repeated
+// and those past `data-max` left out; Backspace in an empty input takes the
+// last tag back, and a chip's cross, or Delete or Backspace on it, removes
+// it. Each change is a `viso-tags` with the tags.
+const tagging = (el) => {
+  if (el.$tagging) return;
+  el.$tagging = true;
+  const input = el.querySelector(":scope > .vx-tags-input");
+  if (!input) return;
+  el.$tags = [...el.querySelectorAll(":scope > .vx-tag > .vx-tag-label")].map((s) => s.textContent);
+  el.$render = () => {
+    for (const chip of [...el.querySelectorAll(":scope > .vx-tag")]) chip.remove();
+    for (const tag of el.$tags) {
+      const chip = document.createElement("span");
+      chip.className = "vx-tag";
+      const label = Object.assign(document.createElement("span"), { className: "vx-tag-label", textContent: tag });
+      const cross = Object.assign(document.createElement("button"), { type: "button", className: "vx-tag-remove" });
+      cross.setAttribute("aria-label", "Remove " + tag);
+      chip.append(label, cross);
+      el.insertBefore(chip, input);
+    }
+  };
+  const tell = () => el.dispatchEvent(new CustomEvent("viso-tags", { detail: [...el.$tags] }));
+  const take = (whole) => {
+    const sep = el.dataset.separator || ",";
+    const max = Number(el.dataset.max || 0);
+    const pieces = input.value.split(sep);
+    const rest = whole ? "" : pieces.pop();
+    let changed = false;
+    for (const piece of pieces) {
+      const tag = piece.trim();
+      if (!tag || el.$tags.includes(tag)) continue;
+      if (max > 0 && el.$tags.length >= max) break;
+      el.$tags.push(tag);
+      changed = true;
+    }
+    if (rest !== input.value) input.value = rest;
+    if (changed) { el.$render(); tell(); }
+  };
+  const remove = (at) => {
+    if (at < 0 || at >= el.$tags.length) return;
+    el.$tags.splice(at, 1);
+    el.$render();
+    tell();
+    input.focus();
+  };
+  const chipAt = (node) => [...el.querySelectorAll(":scope > .vx-tag")].indexOf(node?.closest(".vx-tag"));
+  input.addEventListener("input", () => { if (input.value.includes(el.dataset.separator || ",")) take(false); });
+  input.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Enter" && !e.repeat) { e.preventDefault(); take(true); }
+    else if (e.key === "Backspace" && !input.value && el.$tags.length) { e.preventDefault(); remove(el.$tags.length - 1); }
+  });
+  el.addEventListener("click", (e) => {
+    if (e.target.closest(".vx-tag-remove")) remove(chipAt(e.target));
+    else if (e.target === el) input.focus();
+  });
+  el.addEventListener("keydown", (e) => {
+    if ((e.key === "Delete" || e.key === "Backspace") && e.target.closest?.(".vx-tag-remove")) {
+      e.preventDefault();
+      remove(chipAt(e.target));
+    }
+  });
+};
 // The text a shortcut's chord, as `data-chord` holds it, shows: Apple's
 // modifier signs and key signs there, else the modifiers' names each
 // followed by `+`.
@@ -1336,6 +1401,25 @@ const P = {
       panel.querySelectorAll("input").forEach((b, i) => { b.checked = el.$chosen.has(i); });
     }
     el.$show();
+  },
+  // A tag field's tags, its input's placeholder, its name, its separator or
+  // the most tags it holds.
+  tags(el, v, name) {
+    tagging(el);
+    const input = el.querySelector(":scope > .vx-tags-input");
+    if (name === "placeholder") return attr(input, "placeholder", v === null || v === "" ? null : String(v));
+    if (name === "label") {
+      const label = v === null || v === "" ? null : String(v);
+      attr(el, "aria-label", label);
+      attr(input, "aria-label", label);
+      return;
+    }
+    if (name === "separator") return attr(el, "data-separator", v === null || v === "" ? "," : String(v));
+    if (name === "max") return attr(el, "data-max", v === null ? "0" : String(v));
+    const tags = (Array.isArray(v) ? v : []).map(String);
+    if (tags.length === el.$tags.length && tags.every((t, i) => t === el.$tags[i])) return;
+    el.$tags = tags;
+    el.$render();
   },
   // A menu's placement, or a menu item's or title's label or mark.
   menu(el, v, name) {
@@ -2757,6 +2841,10 @@ const listen = (el, route, capture, control, fire) => {
       picking(el);
       el.addEventListener("viso-chosen", (e) => fire(rec([e.detail])), capture);
     }
+    else if (control === CONTROL.TagField) {
+      tagging(el);
+      el.addEventListener("viso-tags", (e) => fire(rec([e.detail])), capture);
+    }
     else if (control === CONTROL.Popup) {
       popping(el);
       el.addEventListener("viso-dismiss", () => fire(rec([bool(false)])), capture);
@@ -3013,6 +3101,7 @@ const sync = (el, control, value) => {
   // A select left unbound keeps what was chosen.
   else if (control === CONTROL.SelectField) { if (value) P.choice(el, v, "selected"); }
   else if (control === CONTROL.MultiSelect) { if (value) P.chosen(el, v, "chosen"); }
+  else if (control === CONTROL.TagField) { if (value) P.tags(el, v, "tags"); }
   else if (v !== null) P.input(el, v);
 };
 

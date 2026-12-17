@@ -1381,6 +1381,10 @@ impl StepInput :: pub fn apply( self, value: f64, step: f64, min: Option<f64>, m
 impl Stepper :: pub fn half_at(&self, x: f32, width: f32, rtl: bool) -> StepHalf
 impl Stepper :: pub fn new(ink: Rgba, fill: Rgba) -> Self
 impl Stepper :: pub fn steps(&self, half: StepHalf) -> bool
+impl TagFieldParts :: pub fn build( cx: &mut BuildCx<'_>, spec: &TagFieldSpec, on_change: Option<TagsChange>, ) -> TagFieldParts
+impl TagFieldParts :: pub fn root(&self) -> NodeId
+impl TagFieldParts :: pub fn set_tags(&self, w: &mut dyn PartWrites, tags: &[String])
+impl TagFieldParts :: pub fn tags(&self) -> Vec<String>
 impl TaskOps :: pub fn is_empty(&self) -> bool
 impl Template :: pub const fn new() -> Template
 impl TextEdits :: pub fn clear(&mut self)
@@ -2581,6 +2585,7 @@ pub fn summary(names: &[String], chosen: &[bool], after: usize) -> Option<String
 pub fn take_allocations(out: &mut Vec<(StateId, StateKey)>)
 pub fn take_asked(out: &mut Vec<Request>)
 pub fn take_sites(out: &mut Vec<(StateId, &'static Location<'static>)>)
+pub fn take_tags( tags: &mut Vec<String>, typed: &str, separator: char, max: Option<usize>, whole: bool, ) -> (bool, String)
 pub fn take_withdrawn() -> bool
 pub fn threads() -> usize
 pub fn title(cx: &mut BuildCx<'_>, label: &str, enabled: bool, style: &MenuBarStyle) -> TitleLook
@@ -2691,6 +2696,7 @@ pub mod structure
 pub mod style
 pub mod suspend
 pub mod swipe
+pub mod tag_field
 pub mod task
 pub mod text_edit
 pub mod text_entry
@@ -3746,6 +3752,14 @@ pub struct TableFacts
 pub struct TableFacts :: pub extent: Option<(u32, u32)>
 pub struct TableFacts :: pub place: Option<(u32, u32)>
 pub struct TableFacts :: pub sort: Option<SortOrder>
+pub struct TagFieldParts(Rc<TagState>)
+pub struct TagFieldSpec
+pub struct TagFieldSpec :: pub label: String
+pub struct TagFieldSpec :: pub max: Option<usize>
+pub struct TagFieldSpec :: pub placeholder: String
+pub struct TagFieldSpec :: pub separator: char
+pub struct TagFieldSpec :: pub size: Sizing
+pub struct TagFieldSpec :: pub tags: Vec<String>
 pub struct TaskOps
 pub struct Template
 pub struct TemplateBinding
@@ -4080,6 +4094,7 @@ pub type PointerHandler = Box<dyn FnMut(&mut EventCx<'_>)>
 pub type Report = Box<dyn FnMut(&mut EventCx<'_>, &str)>
 pub type SharedClient = Rc<RefCell<dyn FrameClient>>
 pub type StickyOf = Box<dyn Fn(usize) -> bool>
+pub type TagsChange = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, &[String])>>
 pub type TaskFuture = Pin<Box<dyn Future<Output = Option<Continuation>>>>
 pub type TimelineEndHandler = Box<dyn FnMut(TimelineEnd, &mut StateStore)>
 pub type WindowIdSlot = Rc<Cell<Option<u32>>>

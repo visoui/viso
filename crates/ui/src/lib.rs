@@ -118,6 +118,7 @@ pub mod sticky;
 pub mod structure;
 pub mod style;
 pub mod suspend;
+pub mod tag_field;
 pub mod task;
 pub mod text_edit;
 pub mod text_entry;

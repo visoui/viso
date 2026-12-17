@@ -428,6 +428,7 @@ fn mount(
                         Prop::Listed(name) => format!("P.listed({el}, {value}, \"{name}\")"),
                         Prop::Choice(name) => format!("P.choice({el}, {value}, \"{name}\")"),
                         Prop::Chosen(name) => format!("P.chosen({el}, {value}, \"{name}\")"),
+                        Prop::Tags(name) => format!("P.tags({el}, {value}, \"{name}\")"),
                         Prop::Code(name) => format!("P.code({el}, {value}, \"{name}\")"),
                         Prop::Popup(name) => format!("P.popup({el}, {value}, \"{name}\")"),
                         Prop::Menu(name) => format!("P.menu({el}, {value}, \"{name}\")"),
@@ -547,6 +548,9 @@ fn mount(
                 }
                 Wire::MultiSelect => {
                     let _ = writeln!(out, "  picking({el});");
+                }
+                Wire::TagField => {
+                    let _ = writeln!(out, "  tagging({el});");
                 }
                 Wire::Sheet => {
                     let _ = writeln!(out, "  sheet({el});");
@@ -701,6 +705,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::Popup
                     | Wire::Menu
                     | Wire::MultiSelect
+                    | Wire::TagField
                     | Wire::Sheet
                     | Wire::DragDrop
                     | Wire::Camera => {}

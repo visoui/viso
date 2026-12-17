@@ -307,6 +307,17 @@ const MULTI_SELECT: &[WidgetProperty] = &[
     prop("summary_after", "U32"),
 ];
 
+/// A `TagField`'s `tags`, what its field shows while nothing is typed, the
+/// `label` that names it, the `separator` typed text splits at (a comma
+/// when empty) and the most tags it holds (`max`, none when `0`).
+const TAG_FIELD: &[WidgetProperty] = &[
+    two_way("tags", "List<String>"),
+    prop("placeholder", "String").localizable(),
+    prop("label", "String").localizable(),
+    prop("separator", "String"),
+    prop("max", "U32"),
+];
+
 /// A `SearchField`'s `value` — its query — the `suggestions` it shows, how
 /// long the typing rests before the query is reported (`debounce`), what it
 /// shows while empty, and the `label` that names it.
@@ -658,6 +669,7 @@ const TEXT_INPUT_EVENTS: &[WidgetEvent] = &[
 const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "SelectionChanged")];
 const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
 const CHOSEN_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChosenChanged")];
+const TAGS_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "TagsChanged")];
 const CURRENT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("current_changed", "SelectionChanged")];
 const SHEET_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ToggleChanged"),
@@ -933,6 +945,9 @@ pub const STANDARD: &[NativeWidget] = &[
     )
     .events(&[CHOSEN_EVENTS, STANDARD_EVENTS])
     .interactive(),
+    layout("TagField", COLUMN, &[TAG_FIELD, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[TAGS_EVENTS, STANDARD_EVENTS])
+        .interactive(),
     layout(
         "SearchField",
         COLUMN,

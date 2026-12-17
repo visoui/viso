@@ -100,6 +100,9 @@ pub(super) enum Wire {
     /// Makes the element a multi-select: its field opens its panel of check
     /// boxes and names what they check.
     MultiSelect,
+    /// Makes the element a tag field: typing and its chips' crosses add and
+    /// remove its tags.
+    TagField,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -198,6 +201,10 @@ pub(super) enum Prop {
     /// what its field shows while none is checked, its name, and how many
     /// it names before it counts them.
     Chosen(&'static str),
+    /// A tag field's `tags`, `placeholder`, `label`, `separator` or `max`:
+    /// its chips, its input's placeholder, its name, the character typing
+    /// splits at and the most tags it holds.
+    Tags(&'static str),
     /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
     /// `label`: its input's text, its cells, what it takes, whether its cells
     /// draw dots, whether it is invalid (shaking as it turns so) and its name.
@@ -2229,6 +2236,86 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a tag field as a chip a tag, each with a button that removes
+    /// it, before a text input; the separator and the most tags it holds in
+    /// `data-separator` and `data-max`.
+    fn tag_field(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-tags".to_owned());
+        el.attr("role", "group");
+        wires.push(Wire::TagField);
+        let tags: Vec<String> =
+            match self.bind(wires, control.value, Prop::Tags("tags"), "the tags", at) {
+                Some(Fixed::Value(Value::List(items))) => items.iter().map(text_of).collect(),
+                _ => Vec::new(),
+            };
+        let placeholder = self
+            .bind(
+                wires,
+                control.placeholder,
+                Prop::Tags("placeholder"),
+                "the placeholder",
+                at,
+            )
+            .map(|f| f.text())
+            .unwrap_or_default();
+        let separator = self
+            .bind(
+                wires,
+                control.chord,
+                Prop::Tags("separator"),
+                "the separator",
+                at,
+            )
+            .map(|f| f.text())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| ",".to_owned());
+        let max = self
+            .bind(wires, control.max, Prop::Tags("max"), "the most tags", at)
+            .and_then(|f| f.int())
+            .unwrap_or(0);
+        let label = match control.semantics.label {
+            Some(_) => None,
+            None => self
+                .bind(wires, control.caption, Prop::Tags("label"), "the label", at)
+                .map(|f| f.text())
+                .filter(|l| !l.is_empty()),
+        };
+        if let Some(label) = &label {
+            el.attr("aria-label", label);
+        }
+        el.attr("data-separator", &separator);
+        el.attr("data-max", &max.to_string());
+        let mut markup = String::new();
+        for tag in &tags {
+            markup.push_str("<span class=\"vx-tag\"><span class=\"vx-tag-label\">");
+            escape_text(tag, &mut markup);
+            markup.push_str(
+                "</span><button type=\"button\" class=\"vx-tag-remove\" aria-label=\"Remove ",
+            );
+            escape_attr(tag, &mut markup);
+            markup.push_str("\"></button></span>");
+        }
+        markup.push_str("<input type=\"text\" class=\"vx-tags-input\"");
+        if !placeholder.is_empty() {
+            markup.push_str(" placeholder=\"");
+            escape_attr(&placeholder, &mut markup);
+            markup.push('"');
+        }
+        if let Some(label) = &label {
+            markup.push_str(" aria-label=\"");
+            escape_attr(label, &mut markup);
+            markup.push('"');
+        }
+        markup.push('>');
+        el.markup = Some(markup);
+    }
+
     /// Writes a menu, a context menu or a menu bar as its kind in
     /// `data-menu`, a menu's placement in `data-placement`, for the script
     /// that opens its panels.
@@ -3252,6 +3339,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::Separator => el.classes.push("vx-menu-rule".to_owned()),
             ControlKind::SelectField => self.select_field(control, el, wires, at),
             ControlKind::MultiSelect => self.multi_select(control, el, wires, at),
+            ControlKind::TagField => self.tag_field(control, el, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [

@@ -1037,6 +1037,74 @@ fn a_multi_select_exports_as_a_popover_of_check_boxes_its_script_names_what_they
     );
 }
 
+const LABELLED: &str = r#"
+export component Labelled {
+    state labels: List<String> = ["rust"];
+    state edits = 0;
+    view {
+        Column {
+            padding: 20dp;
+            gap: 20dp;
+            TagField {
+                width: 360dp;
+                label: "Labels";
+                placeholder: "Add a label";
+                max: 3;
+                bind tags <=> labels;
+                on changed(e) { edits += 1; }
+            }
+            Button("Reset") { on click { labels = ["a"]; } }
+            Text("n={labels.len()} edits={edits}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_tag_field_exports_as_chips_before_an_input_its_script_adds_and_removes_them() {
+    let page = export(LABELLED, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-tags",
+        "role=\"group\"",
+        "aria-label=\"Labels\"",
+        "data-separator=\",\"",
+        "data-max=\"3\"",
+        "<input type=\"text\" class=\"vx-tags-input\" placeholder=\"Add a label\" aria-label=\"Labels\">",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("tagging("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const root = document.querySelector(\".vx-tags\");\n\
+         const input = root.querySelector(\"input\");\n\
+         const reset = [...document.querySelectorAll(\"button\")].find((b) => b.textContent === \"Reset\");\n\
+         const chips = () => [...root.querySelectorAll(\".vx-tag-label\")].map((s) => s.textContent).join(\",\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].at(-1).textContent;\n\
+         const type = (text) => {{ input.value += text; input.dispatchEvent(new InputEvent(\"input\", {{ bubbles: true }})); }};\n\
+         const press = (key) => input.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key, bubbles: true }}));\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(chips()); type(\"ui, rust,\"); }});\n\
+         at(200, () => {{ log.push(chips(), input.value === \"\", said()); type(\"web\"); press(\"Enter\"); }});\n\
+         at(300, () => {{ log.push(chips(), said()); press(\"Backspace\"); }});\n\
+         at(400, () => {{ log.push(chips()); root.querySelector(\".vx-tag-remove\").click(); }});\n\
+         at(500, () => {{ log.push(chips(), said()); reset.click(); }});\n\
+         at(600, () => {{ log.push(chips(), said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-tag-field", &[], chrome);
+    assert!(
+        dom.contains("data-log=\"rust/rust,ui/true/n=2 edits=1/rust,ui,web/n=3 edits=2/rust,ui/ui/n=1 edits=4/a/n=1 edits=4\""),
+        "{dom}"
+    );
+}
+
 const PULSED: &str = r#"
 export component Pulsed {
     state scaled = false;

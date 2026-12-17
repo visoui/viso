@@ -51,6 +51,7 @@ use viso_ui::segments::Segments;
 use viso_ui::select::{Change as SelectChange, SelectOption, SelectParts, SelectSpec};
 use viso_ui::shader::BrushProgram;
 use viso_ui::slider::{Slider as SliderMark, SliderRange, SliderShape};
+use viso_ui::tag_field::{TagFieldParts, TagFieldSpec, TagsChange};
 use viso_ui::text_shadow::TextShadow;
 use viso_ui::tooltip::{TooltipParts, TooltipStyle};
 use viso_ui::video_controls::{VideoControls, VideoControlsStyle, VideoLabels};
@@ -1699,6 +1700,69 @@ pub(crate) fn multi_select_parts(d: &mut Delivery<'_, '_>) {
     }
 }
 
+pub(crate) fn tag_field_parts(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [value, placeholder, caption, separator, max] =
+        shown!(s, Value, Placeholder, Caption, Chord, Max);
+    let stale = [
+        ControlInput::Placeholder,
+        ControlInput::Caption,
+        ControlInput::Chord,
+        ControlInput::Max,
+    ]
+    .into_iter()
+    .any(|input| s.changed(at(input)));
+    let tags = labels(value);
+    let built = match d
+        .parts
+        .as_ref()
+        .filter(|p| !stale && p.live(d.node, d.cx.store))
+    {
+        Some(Parts::Tags(built)) => built.clone(),
+        _ => {
+            unbuild(d.parts, d.node, d.cx);
+            d.host.prune_sinks(|n| d.cx.store.arena().is_live(n));
+            let (this, node) = (d.host.this.clone(), d.node);
+            let change: TagsChange = Rc::new(RefCell::new(
+                move |ev: &mut viso_ui::EventCx<'_>, tags: &[String]| {
+                    let Some(host) = this.upgrade() else { return };
+                    let Ok(mut host) = host.try_borrow_mut() else {
+                        return;
+                    };
+                    let tags = tags.iter().map(|t| Value::str(t.as_str())).collect();
+                    host.fire(
+                        node,
+                        EventRoute::Changed,
+                        field(Value::List(Rc::new(tags))),
+                        ev,
+                    );
+                },
+            ));
+            let spec = TagFieldSpec {
+                tags,
+                label: caption.as_str().unwrap_or_default().to_owned(),
+                placeholder: placeholder.as_str().unwrap_or_default().to_owned(),
+                separator: separator
+                    .as_str()
+                    .and_then(|s| s.chars().next())
+                    .unwrap_or(','),
+                max: max
+                    .as_int()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|&n| n > 0),
+                size: parts_size(d.cx.store, d.node),
+            };
+            let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
+            let built = TagFieldParts::build(&mut build, &spec, Some(change));
+            *d.parts = Some(Parts::Tags(built));
+            return;
+        }
+    };
+    if built.tags() != tags {
+        built.set_tags(d.cx, &tags);
+    }
+}
+
 /// The indices a list of ints holds, ascending, each once.
 fn indices(list: &Value) -> Vec<usize> {
     let mut at: Vec<usize> = match list {
@@ -2957,6 +3021,7 @@ enum Parts {
     Combo(ComboParts),
     Select(SelectParts),
     MultiSelect(MultiSelectParts),
+    Tags(TagFieldParts),
     Search(SearchParts),
     Code(CodeParts),
     Tip(TooltipParts),
@@ -2980,6 +3045,7 @@ impl Parts {
             Parts::Combo(parts) => Some(parts.root().id()),
             Parts::Select(parts) => Some(parts.root()),
             Parts::MultiSelect(parts) => Some(parts.root()),
+            Parts::Tags(parts) => Some(parts.root()),
             Parts::Search(parts) => Some(parts.root().id()),
             Parts::Code(parts) => Some(parts.root().id()),
             Parts::Tip(parts) => Some(parts.bubble()),

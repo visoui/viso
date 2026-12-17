@@ -83,6 +83,7 @@ impl Drive for Control {
             | ControlKind::ComboBox
             | ControlKind::SelectField
             | ControlKind::MultiSelect
+            | ControlKind::TagField
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

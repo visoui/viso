@@ -43,6 +43,7 @@ kinds! {
     ComboBox: Some(values::combo_parts), None;
     SelectField: Some(values::select_parts), None;
     MultiSelect: Some(values::multi_select_parts), None;
+    TagField: Some(values::tag_field_parts), None;
     SearchField: Some(values::search_parts), None;
     CodeField: Some(values::code_parts), None;
     Tooltip: Some(values::tooltip_parts), None;

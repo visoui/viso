@@ -236,11 +236,15 @@ pub enum ControlKind {
     /// number of them; parts the framework builds inside it. Reports each
     /// change.
     MultiSelect = 56,
+    /// `TagField`: the `tags` typed into one field, each a removable chip
+    /// before the caret; parts the framework builds inside it. Reports each
+    /// change.
+    TagField = 57,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 57] = [
+    pub const ALL: [ControlKind; 58] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -298,6 +302,7 @@ impl ControlKind {
         ControlKind::MenuBar,
         ControlKind::SelectField,
         ControlKind::MultiSelect,
+        ControlKind::TagField,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -346,6 +351,7 @@ impl ControlKind {
             "MenuBar" => ControlKind::MenuBar,
             "Select" => ControlKind::SelectField,
             "MultiSelect" => ControlKind::MultiSelect,
+            "TagField" => ControlKind::TagField,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -402,6 +408,7 @@ impl ControlKind {
                 | ControlKind::ComboBox
                 | ControlKind::SelectField
                 | ControlKind::MultiSelect
+                | ControlKind::TagField
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -443,6 +450,7 @@ impl ControlKind {
                 | ControlKind::ComboBox
                 | ControlKind::SelectField
                 | ControlKind::MultiSelect
+                | ControlKind::TagField
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Router
@@ -469,6 +477,7 @@ impl ControlKind {
                     | ControlKind::ComboBox
                     | ControlKind::SelectField
                     | ControlKind::MultiSelect
+                    | ControlKind::TagField
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::Glass
@@ -507,6 +516,7 @@ impl ControlKind {
                     | ControlKind::SearchField
                     | ControlKind::CodeField
                     | ControlKind::MultiSelect
+                    | ControlKind::TagField
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -692,6 +702,7 @@ impl ControlKind {
             )
             | (ControlKind::Pages, "current")
             | (ControlKind::MultiSelect, "chosen")
+            | (ControlKind::TagField, "tags")
             | (
                 ControlKind::TextInput
                 | ControlKind::Number
@@ -708,7 +719,8 @@ impl ControlKind {
                 | ControlKind::ComboBox
                 | ControlKind::SearchField
                 | ControlKind::SelectField
-                | ControlKind::MultiSelect,
+                | ControlKind::MultiSelect
+                | ControlKind::TagField,
                 "placeholder",
             ) => ControlInput::Placeholder,
             (
@@ -771,9 +783,9 @@ impl ControlKind {
                 "tint",
             ) => ControlInput::Tint,
             (ControlKind::Badge, "count") | (ControlKind::Avatar, "image") => ControlInput::Value,
-            (ControlKind::Badge, "max") | (ControlKind::MultiSelect, "summary_after") => {
-                ControlInput::Max
-            }
+            (ControlKind::Badge | ControlKind::TagField, "max")
+            | (ControlKind::MultiSelect, "summary_after") => ControlInput::Max,
+            (ControlKind::TagField, "separator") => ControlInput::Chord,
             (ControlKind::Avatar, "name") => ControlInput::Caption,
             (
                 ControlKind::Check
@@ -788,6 +800,7 @@ impl ControlKind {
                 | ControlKind::ComboBox
                 | ControlKind::SelectField
                 | ControlKind::MultiSelect
+                | ControlKind::TagField
                 | ControlKind::SearchField
                 | ControlKind::CodeField
                 | ControlKind::Meter
@@ -931,6 +944,7 @@ impl ControlKind {
             ControlKind::MenuBar => "MenuBar",
             ControlKind::SelectField => "SelectField",
             ControlKind::MultiSelect => "MultiSelect",
+            ControlKind::TagField => "TagField",
         }
     }
 

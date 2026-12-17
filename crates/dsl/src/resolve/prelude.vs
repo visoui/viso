@@ -227,6 +227,7 @@ export record ActionSheet {
 export record SelectionChanged { value: U32 }
 export record ChoiceChanged { value: Option<U32> }
 export record ChosenChanged { value: List<U32> }
+export record TagsChanged { value: List<String> }
 // A system back action about to pop a `RouterView`'s page.
 export record BackRequest {}
 
