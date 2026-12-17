@@ -1,5 +1,6 @@
 // Text fields: single and multi-line input, secure entry, what a field
-// holds, its limits and validity, and the number and search fields.
+// holds, a verification code, its limits and validity, and the number and
+// search fields.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note, Labelled, Field, NumberWell, one_place}
@@ -15,6 +16,9 @@ export component TextFieldsPage {
     state password = ""
     state revealed = false
     state code = ""
+    state otp = ""
+    state otp_wrong = false
+    state verified = ""
     state phone = ""
     state email = "someone@"
     state width: F64 = 1.5
@@ -110,6 +114,31 @@ export component TextFieldsPage {
                     }
                 }
                 Readout { label: "code"; value: if code == "" { "empty" } else { code } }
+            }
+            Sample {
+                title: "Verification code"
+                caption: "A CodeField takes a one-time code a cell a character: the system offers a code just received, and a paste takes the code out of a whole message. The last cell submits; a code marked invalid shakes. 246810 is right here; a wrong one clears."
+                CodeField {
+                    label: "Verification code"
+                    invalid: otp_wrong
+                    bind value <=> otp
+                    on changed(e) { otp_wrong = false }
+                    on submitted {
+                        if otp == "246810" {
+                            verified = otp
+                        } else {
+                            otp_wrong = true
+                            otp = ""
+                        }
+                    }
+                }
+                Wrap {
+                    gap: 8dp
+                    row_gap: 8dp
+                    Readout { label: "code"; value: if otp == "" { "empty" } else { otp } }
+                    Readout { label: "wrong"; value: if otp_wrong { "yes" } else { "no" } }
+                    Readout { label: "verified"; value: if verified == "" { "not yet" } else { verified } }
+                }
             }
             Sample {
                 title: "Validity"

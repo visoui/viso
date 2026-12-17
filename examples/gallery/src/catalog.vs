@@ -182,7 +182,7 @@ export fn summary(page: Route) -> String {
         Route::chips => "Filter chips that select, input chips that remove, and plain action chips."
         Route::sliders => "Sliders with steps, marks and an origin; a knob; steppers; a range slider."
         Route::choices => "A segmented control, a select, and a combo box that filters as you type."
-        Route::text_fields => "Single and multi-line input, secure entry, input kinds, limits, numbers and search."
+        Route::text_fields => "Single and multi-line input, secure entry, input kinds, verification codes, limits, numbers and search."
         Route::color_picking => "A square or a wheel of hue, with or without opacity, bound to a color; wide-gamut and HDR colors."
         Route::dates => "A month calendar, a date picker field and a time picker."
         Route::forms => "Validation as computed values, errors in a live region, a submit that runs as a task."

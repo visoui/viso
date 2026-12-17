@@ -402,6 +402,23 @@ fn a_confirmation_in_a_line_answers() {
     assert!(shows(&app, "deleted"));
 }
 
+/// A wrong code filling the verification field clears it, marked wrong;
+/// the right one is verified.
+#[test]
+fn a_verification_code_is_checked_as_its_last_cell_fills() {
+    let mut script = opened("text_fields", 1180, 1600);
+    then_type(&mut script, "Verification code", "111111");
+    script.extend(frames(30));
+    let app = drive(&script);
+    assert!(shows(&app, "yes"), "marked wrong");
+    assert!(!shows(&app, "111111"), "and cleared");
+    then_type(&mut script, "Verification code", "246810");
+    let app = drive(&script);
+    shoot(&app, "code-field");
+    assert!(shows(&app, "no"));
+    assert!(shows(&app, "246810"), "verified");
+}
+
 /// The theme page's switch draws the window dark and back.
 #[test]
 fn the_theme_switch_draws_the_window_dark() {
