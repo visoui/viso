@@ -23,6 +23,7 @@ pub mod calendar;
 pub mod check_mark;
 pub mod clicks;
 pub mod clipboard;
+pub mod code_field;
 pub mod color_picker;
 pub mod color_plane;
 pub mod combo_box;

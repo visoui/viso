@@ -811,6 +811,39 @@ export component Field {
 }
 
 #[test]
+fn a_handler_turning_an_edit_back_shows_the_value_again() {
+    const GUARD: &str = r#"
+export component Field {
+    state name = "";
+    view {
+        Column {
+            width: 400dp;
+            height: 300dp;
+            TextInput {
+                width: 200dp;
+                height: 30dp;
+                bind value <=> name;
+                on changed(e) { if name == "abx" { name = "ab"; } }
+            }
+        }
+    }
+}
+"#;
+    for mut rt in [Rt::reloaded(GUARD), Rt::packaged(GUARD)] {
+        let field = rt.children_of_root()[0];
+        rt.click(10.0, 10.0);
+        rt.ime(ImeEvent::Commit { text: "ab".into() });
+        assert_eq!(rt.field_text(field), "ab");
+        rt.ime(ImeEvent::Commit { text: "x".into() });
+        assert_eq!(rt.state("name"), Some(Value::Str(Rc::new("ab".into()))));
+        assert_eq!(rt.field_text(field), "ab", "the edit is turned back");
+        rt.ime(ImeEvent::Commit { text: "c".into() });
+        assert_eq!(rt.field_text(field), "abc", "and typing goes on from it");
+        assert!(!rt.faulted());
+    }
+}
+
+#[test]
 fn a_slot_fill_runs_its_callers_handlers() {
     const TEMPLATED: &str = r#"
 component Dial {

@@ -631,6 +631,87 @@ fn a_dialog_is_a_modal_dialog_element_its_task_awaits() {
     );
 }
 
+const CODED: &str = r#"
+export component Coded {
+    state code = "";
+    state tries = 0;
+    state wrong = false;
+    view {
+        Column {
+            CodeField {
+                label: "Sign-in code";
+                invalid: wrong;
+                bind value <=> code;
+                on changed(e) { wrong = false; }
+                on submitted { tries += 1; wrong = code != "246810"; }
+            }
+            CodeField { length: 4; input: text; secure: true; }
+            Text("code={code} tries={tries} wrong={wrong}")
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_code_field_exports_as_an_input_over_its_cells_its_script_fills() {
+    let page = export(CODED, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-code",
+        "autocomplete=\"one-time-code\"",
+        "inputmode=\"numeric\"",
+        "pattern=\"[0-9]*\"",
+        "maxlength=\"6\"",
+        "aria-label=\"Sign-in code\"",
+        "data-length=\"4\"",
+        "data-letters=\"true\"",
+        "type=\"password\"",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    assert_eq!(
+        index.matches("class=\"vx-code-cell\"").count(),
+        10,
+        "{index}"
+    );
+    assert!(
+        page.styles.contains("@keyframes vx-shake"),
+        "{}",
+        page.styles
+    );
+    let script = page.script.clone().unwrap();
+    assert!(script.contains("P.code("), "{script}");
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    // Typing, a wrong code filled, a paste of a message replacing it, the
+    // letters field keeping letters and digits; the cells read off each time.
+    let driven = format!(
+        "{script}\n\
+         const [first, second] = document.querySelectorAll(\".vx-code\");\n\
+         const input = (el) => el.querySelector(\"input\");\n\
+         const type = (el, text) => {{ input(el).value += text; input(el).dispatchEvent(new InputEvent(\"input\", {{ bubbles: true }})); }};\n\
+         const paste = (el, text) => {{ const data = new DataTransfer(); data.setData(\"text\", text); input(el).dispatchEvent(new ClipboardEvent(\"paste\", {{ clipboardData: data, bubbles: true, cancelable: true }})); }};\n\
+         const cells = (el) => [...el.querySelectorAll(\".vx-code-cell\")].map((c) => c.textContent || \"_\").join(\"\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].map((t) => t.textContent).join(\"|\");\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ input(first).focus(); type(first, \"1x2\"); }});\n\
+         at(200, () => {{ log.push(cells(first), said()); type(first, \"1111\"); }});\n\
+         at(300, () => {{ log.push(cells(first), said(), first.dataset.invalid); paste(first, \"Your code: 246-810\"); }});\n\
+         at(400, () => {{ log.push(cells(first), said(), first.dataset.invalid ?? \"valid\"); type(second, \"a1-B2c\"); }});\n\
+         at(500, () => {{ log.push(cells(second)); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-code-field", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"12____/code=12 tries=0 wrong=false/121111/code=121111 tries=1 wrong=true/true/246810/code=246810 tries=2 wrong=false/valid/\u{2022}\u{2022}\u{2022}\u{2022}\""
+        ),
+        "{dom}"
+    );
+}
+
 const PULSED: &str = r#"
 export component Pulsed {
     state scaled = false;

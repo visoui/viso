@@ -3,9 +3,11 @@
 //! which writes at once: so one control's logic serves both the input it
 //! answers and the values a view delivers to it.
 
+use crate::animation::Keyframes;
 use crate::component::{ScrollBehavior, ScrollRequest};
 use crate::content::TextRequest;
 use crate::context::EventCx;
+use crate::feedback::Haptic;
 use crate::node::NodeId;
 use crate::semantics::Semantics;
 use crate::state::{StateId, StateValue};
@@ -34,6 +36,10 @@ pub trait PartWrites {
     /// Puts `seed`'s text in text field `field`: as one edit from a
     /// handler, which undo takes back; as a new seed from a structure pass.
     fn replace_text(&mut self, field: NodeId, seed: FieldSeed);
+    /// Plays keyframe track `track` on node `id`.
+    fn play(&mut self, id: NodeId, track: Keyframes);
+    /// Plays `haptic` once the frame is done.
+    fn haptic(&mut self, haptic: Haptic);
 }
 
 impl PartWrites for EventCx<'_> {
@@ -73,6 +79,14 @@ impl PartWrites for EventCx<'_> {
         self.edit(field, EditIntent::SelectAll);
         self.edit(field, EditIntent::Paste(seed.request.text));
     }
+
+    fn play(&mut self, id: NodeId, track: Keyframes) {
+        EventCx::play(self, id, track);
+    }
+
+    fn haptic(&mut self, haptic: Haptic) {
+        EventCx::haptic(self, haptic);
+    }
 }
 
 impl PartWrites for StructureCx<'_> {
@@ -111,5 +125,13 @@ impl PartWrites for StructureCx<'_> {
 
     fn replace_text(&mut self, field: NodeId, seed: FieldSeed) {
         self.store.seed_text(field, seed);
+    }
+
+    fn play(&mut self, id: NodeId, track: Keyframes) {
+        self.store.play(id, track, None);
+    }
+
+    fn haptic(&mut self, haptic: Haptic) {
+        self.store.request_haptic(haptic);
     }
 }

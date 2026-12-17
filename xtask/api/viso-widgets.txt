@@ -88,6 +88,24 @@ impl Chip :: pub fn on_remove(mut self, handler: impl FnMut(&mut EventCx<'_>) + 
 impl Chip :: pub fn selected(mut self, selected: bool) -> Self
 impl Chip :: pub fn size(mut self, size: Sizing) -> Self
 impl Chip :: pub fn style(mut self, style: ChipStyle) -> Self
+impl CodeField :: pub fn autofill(mut self, autofill: Option<viso_ui::Autofill>) -> Self
+impl CodeField :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> CodeFieldHandle
+impl CodeField :: pub fn handle(mut self, handle: CodeFieldHandle) -> Self
+impl CodeField :: pub fn input(mut self, kind: InputKind) -> Self
+impl CodeField :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl CodeField :: pub fn length(mut self, length: usize) -> Self
+impl CodeField :: pub fn on_change(mut self, change: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl CodeField :: pub fn on_complete(mut self, complete: impl FnMut(&mut EventCx<'_>, &str) + 'static) -> Self
+impl CodeField :: pub fn secure(mut self, secure: bool) -> Self
+impl CodeField :: pub fn size(mut self, size: Sizing) -> Self
+impl CodeField :: pub fn style(mut self, style: CodeFieldStyle) -> Self
+impl CodeField :: pub fn text(mut self, text: impl Into<String>) -> Self
+impl CodeFieldHandle :: pub fn focus(self, ev: &mut EventCx<'_>)
+impl CodeFieldHandle :: pub fn is_complete(self, cx: &impl Controls) -> bool
+impl CodeFieldHandle :: pub fn is_invalid(self, cx: &impl Controls) -> bool
+impl CodeFieldHandle :: pub fn set_invalid(self, ev: &mut EventCx<'_>, invalid: bool)
+impl CodeFieldHandle :: pub fn set_text(self, ev: &mut EventCx<'_>, text: &str)
+impl CodeFieldHandle :: pub fn text(self, cx: &impl Controls) -> String
 impl ColorPicker :: pub fn alpha(mut self, alpha: bool) -> Self
 impl ColorPicker :: pub fn bind(mut self, cell: StateId) -> Self
 impl ColorPicker :: pub fn labels(mut self, labels: ColorPickerLabels) -> Self
@@ -944,6 +962,7 @@ pub fn caption_bar(title: impl Into<String>) -> CaptionBar
 pub fn carousel(style: CarouselStyle) -> Carousel
 pub fn checkbox(label: impl Into<String>) -> CheckBox
 pub fn chip(label: impl Into<String>) -> Chip
+pub fn code_field() -> CodeField
 pub fn color_picker(label: impl Into<String>) -> ColorPicker
 pub fn combo_box<I>(options: I) -> ComboBox
 pub fn command(id: impl Into<Arc<str>>, title: impl Into<String>) -> Command
@@ -1145,6 +1164,7 @@ pub struct ChipStyle
 pub struct ChipStyle :: pub color: Rgba
 pub struct ChipStyle :: pub ripple: bool
 pub struct ChipStyle :: pub size: Sizing
+pub struct CodeField
 pub struct ColorPicker
 pub struct ComboBox
 pub struct Command
@@ -1674,6 +1694,7 @@ pub use camera_view::
 pub use caption_bar::
 pub use checkbox::
 pub use chip::
+pub use code_field::
 pub use color_picker::
 pub use combo_box::
 pub use command::DockHandle
@@ -1745,6 +1766,7 @@ pub use tree::
 pub use tree_select::
 pub use video::
 pub use viso_ui::
+pub use viso_ui::code_field::CodeFieldStyle
 pub use viso_ui::color_picker::
 pub use viso_ui::combo_box::ComboBoxStyle
 pub use viso_ui::search_field::SearchFieldStyle

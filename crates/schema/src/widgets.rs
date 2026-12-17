@@ -298,6 +298,22 @@ const SEARCH_FIELD: &[WidgetProperty] = &[
     prop("label", "String").localizable(),
 ];
 
+/// A `CodeField`'s `value` — the code typed so far — how many characters
+/// it has (`length`, a cell each), what it takes (`input`: `digits`, or
+/// `text` for letters and digits), whether its cells draw dots (`secure`),
+/// whether the app found it wrong (`invalid`), and the `label` that names
+/// it; it asks the system for a one-time code unless its `autofill` names
+/// another hint or none, as a PIN's does.
+const CODE_FIELD: &[WidgetProperty] = &[
+    two_way("value", "String"),
+    prop("length", "U32"),
+    prop("input", "InputKind"),
+    prop("secure", "Bool"),
+    prop("autofill", "Option<Autofill>"),
+    prop("invalid", "Bool"),
+    prop("label", "String").localizable(),
+];
+
 /// A `ProgressBar`'s or `ProgressRing`'s `value` within `min..=max`, none
 /// while work of unknown length runs; its fill's `tint` and the `label` it is
 /// named by.
@@ -852,6 +868,9 @@ pub const STANDARD: &[NativeWidget] = &[
     )
     .events(&[TEXT_INPUT_EVENTS, STANDARD_EVENTS])
     .interactive(),
+    layout("CodeField", COLUMN, &[CODE_FIELD, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[TEXT_INPUT_EVENTS, STANDARD_EVENTS])
+        .interactive(),
     layout(
         "ColorPicker",
         COLUMN,

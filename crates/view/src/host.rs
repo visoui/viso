@@ -347,9 +347,10 @@ pub struct ViewHost {
     values: Option<StructureHookId>,
     /// The static nodes showing a value of the view, and what each shows.
     pub(crate) shown: Vec<crate::values::Shown>,
-    /// The text each text field whose `bind` converts last reported, until
-    /// its value seeds it again: what the field holds as the value arrives.
-    typed: Vec<(NodeId, Box<str>)>,
+    /// The value each control with a value its own input edits last
+    /// reported, until its value seeds it again: what the control holds as
+    /// the value arrives.
+    typed: Vec<(NodeId, Value)>,
     /// The slots holding `env` fields.
     env: Vec<EnvLink>,
     /// The environment anchor of each static component root that reads an
@@ -1498,24 +1499,25 @@ impl ViewHost {
         self.release_nodes(store);
     }
 
-    /// Notes that text field `node` reports holding `text`.
-    pub(crate) fn note_typed(&mut self, node: NodeId, text: &str) {
+    /// Notes that control `node` reports holding `value`, an edit of its own.
+    pub(crate) fn note_typed(&mut self, node: NodeId, value: Value) {
         match self.typed.iter_mut().find(|(n, _)| *n == node) {
-            Some((_, held)) => *held = text.into(),
-            None => self.typed.push((node, text.into())),
+            Some((_, held)) => *held = value,
+            None => self.typed.push((node, value)),
         }
     }
 
-    /// The text field `node` last reported holding, until a seed replaced it.
-    pub(crate) fn typed(&self, node: NodeId) -> Option<&str> {
+    /// The value control `node` last reported holding, until a seed
+    /// replaced it.
+    pub(crate) fn typed(&self, node: NodeId) -> Option<&Value> {
         self.typed
             .iter()
             .find(|(n, _)| *n == node)
-            .map(|(_, text)| &**text)
+            .map(|(_, held)| held)
     }
 
-    /// Forgets what text field `node` reported, as its value seeds it, and
-    /// what fields gone from `store` did.
+    /// Forgets what control `node` reported, as its value seeds it, and
+    /// what controls gone from `store` did.
     pub(crate) fn seeded_typed(&mut self, node: NodeId, store: &NodeStore) {
         self.typed
             .retain(|&(n, _)| n != node && store.arena().is_live(n));

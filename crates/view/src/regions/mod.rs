@@ -1007,6 +1007,7 @@ impl Patch<'_, '_> {
                     shown.rescope(frag.scope.clone(), &host);
                 }
                 if force || shown.reads_any(self.changed, self.cx.store) {
+                    shown.heard(self.changed, &host);
                     shown.deliver(self.cx, &mut host);
                 }
             }

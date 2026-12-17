@@ -35,6 +35,7 @@ use viso_behavior::{Fault, FaultKind, Value};
 use viso_schema::view::route::EventRoute;
 use viso_ui::backdrop::Backdrop;
 use viso_ui::background::FillLayer;
+use viso_ui::code_field::{CodeParts, CodeSpec, Report as CodeReport};
 use viso_ui::color_picker::{
     ColorPickerParts, ColorPickerStyle, DEFAULT_COLOR, PickSink, PickerSpec,
 };
@@ -206,6 +207,7 @@ pub(crate) fn mount_shared_values(
             let mut shown = std::mem::take(&mut view.shown);
             for node in &mut shown {
                 if node.reads_any(changed, cx.store) {
+                    node.heard(changed, &view);
                     node.deliver(cx, &mut view);
                 }
             }
@@ -779,6 +781,23 @@ impl Shown {
                 .is_ok()
                 && (self.interaction != Some(id) || store.interaction_reaches(self.node))
         })
+    }
+
+    /// Takes what its control last reported holding, an edit of its own, as
+    /// the value it shows once a write of `changed` reaches its value: the
+    /// handlers that heard the edit may turn the value back to the one shown
+    /// before, which then shows again.
+    pub(crate) fn heard(&mut self, changed: &[StateId], host: &ViewHost) {
+        let (Some(entry), Some(held), Some(shows)) =
+            (self.control.value, host.typed(self.node), &mut self.shows)
+        else {
+            return;
+        };
+        let mut cells = Vec::new();
+        host.entry_cells(entry, &self.scope, &mut cells);
+        if cells.iter().any(|cell| changed.contains(cell)) {
+            shows.put(VALUE, held.clone());
+        }
     }
 
     /// Evaluates its value and range against the current states and delivers
@@ -1411,6 +1430,13 @@ impl Shows {
         out
     }
 
+    /// Puts `value` in place of the one kept at `at`, when one is.
+    fn put(&mut self, at: usize, value: Value) {
+        if let Some((_, kept)) = self.0.iter_mut().find(|(kept, _)| *kept as usize == at) {
+            *kept = value;
+        }
+    }
+
     /// Keeps `values` in `shows`: those `given` marks, a bit each, and any
     /// other besides the default. A node's given values stay the same, so a
     /// delivery after the first writes them where they are.
@@ -1594,6 +1620,62 @@ pub(crate) fn search_parts(d: &mut Delivery<'_, '_>) {
         stale,
         value,
         suggestions,
+    );
+}
+
+pub(crate) fn code_parts(d: &mut Delivery<'_, '_>) {
+    let s = d.showing;
+    let [
+        value,
+        length,
+        input_kind,
+        secure,
+        autofill,
+        invalid,
+        caption,
+    ] = shown!(
+        s, Value, MaxLength, InputKind, Secure, Autofill, Invalid, Caption
+    );
+    let stale = [
+        FIELD + 1,
+        at(ControlInput::InputKind),
+        at(ControlInput::Autofill),
+        at(ControlInput::MaxLength),
+        CAPTION,
+    ]
+    .into_iter()
+    .any(|at| s.changed(at));
+    let given = |input| s.given(at(input));
+    let spec = CodeSpec {
+        length: length
+            .as_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(CodeSpec::default().length),
+        kind: if given(ControlInput::InputKind) {
+            input_kind_of(input_kind)
+        } else {
+            InputKind::Digits
+        },
+        secure: truth(secure, false),
+        autofill: if given(ControlInput::Autofill) {
+            autofill_of(autofill)
+        } else {
+            CodeSpec::default().autofill
+        },
+        label: caption
+            .as_str()
+            .map_or_else(|| CodeSpec::default().label, str::to_owned),
+        ..CodeSpec::default()
+    };
+    show_code(
+        d.parts,
+        d.node,
+        d.cx,
+        d.host,
+        spec,
+        stale,
+        value,
+        truth(invalid, false),
     );
 }
 
@@ -1959,10 +2041,9 @@ fn echoes(d: &mut Delivery<'_, '_>, value: &Value) -> bool {
     let (Some(entry), Some(shown)) = (d.showing.control.echo, value.as_str()) else {
         return false;
     };
-    let Some(typed) = d.host.typed(d.node) else {
+    let Some(typed) = d.host.typed(d.node).cloned() else {
         return false;
     };
-    let typed = Value::str(typed);
     match d.host.evaluate(entry, d.scope, Some(&typed), &*d.cx.states) {
         Ok(echo) => echo.as_str() == Some(shown),
         Err(fault) => {
@@ -2654,14 +2735,16 @@ fn show_picker(
         }
         _ => {
             host.prune_sinks(|n| cx.store.arena().is_live(n));
+            host.seeded_typed(node, cx.store);
             let this = host.this.clone();
             let sink: PickSink = Box::new(move |ev, color| {
                 let Some(host) = this.upgrade() else { return };
                 let Ok(mut host) = host.try_borrow_mut() else {
                     return;
                 };
-                let payload = field(Value::Int(i64::from(rgba32(color))));
-                host.fire(node, EventRoute::Changed, payload, ev);
+                let color = Value::Int(i64::from(rgba32(color)));
+                host.note_typed(node, color.clone());
+                host.fire(node, EventRoute::Changed, field(color), ev);
             });
             // Unsized, it is the picker's own width; sized, its parts fill
             // it, the plane as tall as a fixed width asks.
@@ -2691,6 +2774,7 @@ fn show_picker(
     if let Some(held) = held
         && built.color(cx).to_packed() != held
     {
+        host.seeded_typed(node, cx.store);
         built.show_color(cx, at(held));
     }
 }
@@ -2738,6 +2822,7 @@ enum Parts {
     Picker(ColorPickerParts),
     Combo(ComboParts),
     Search(SearchParts),
+    Code(CodeParts),
     Video(VideoControls),
     /// The root of a placed router view.
     Router(NodeId),
@@ -2753,6 +2838,7 @@ impl Parts {
             Parts::Picker(parts) => Some(parts.column().id()),
             Parts::Combo(parts) => Some(parts.root().id()),
             Parts::Search(parts) => Some(parts.root().id()),
+            Parts::Code(parts) => Some(parts.root().id()),
             Parts::Video(parts) => Some(parts.root()),
             Parts::Router(root) => Some(*root),
             Parts::Rust(_) => None,
@@ -2856,12 +2942,14 @@ fn show_combo(
         _ => {
             unbuild(parts, node, cx);
             host.prune_sinks(|n| cx.store.arena().is_live(n));
+            host.seeded_typed(node, cx.store);
             let report = |host: Weak<RefCell<ViewHost>>| {
                 move |ev: &mut viso_ui::EventCx<'_>, text: &str| {
                     let Some(host) = host.upgrade() else { return };
                     let Ok(mut host) = host.try_borrow_mut() else {
                         return;
                     };
+                    host.note_typed(node, Value::str(text));
                     host.fire(node, EventRoute::Changed, field(Value::str(text)), ev);
                 }
             };
@@ -2886,6 +2974,7 @@ fn show_combo(
     if let Some(held) = held
         && built.text() != held
     {
+        host.seeded_typed(node, cx.store);
         if spec.free {
             built.set_text(cx, held);
         } else {
@@ -2917,12 +3006,14 @@ fn show_search(
         _ => {
             unbuild(parts, node, cx);
             host.prune_sinks(|n| cx.store.arena().is_live(n));
+            host.seeded_typed(node, cx.store);
             let this = host.this.clone();
             let change: SearchReport = Box::new(move |ev, text| {
                 let Some(host) = this.upgrade() else { return };
                 let Ok(mut host) = host.try_borrow_mut() else {
                     return;
                 };
+                host.note_typed(node, Value::str(text));
                 host.fire(node, EventRoute::Changed, field(Value::str(text)), ev);
             });
             let this = host.this.clone();
@@ -2945,11 +3036,70 @@ fn show_search(
     if let Some(held) = held
         && built.text() != held
     {
+        host.seeded_typed(node, cx.store);
         built.set_text(cx, held);
     }
     if let Some(suggestions) = suggestions {
         built.set_suggestions(cx, suggestions);
     }
+}
+
+/// A code field builds its parts inside node `node` from `spec` the first
+/// time it shows, once they are gone, or again when they are `stale`; shows
+/// its `value`, its code, unless it holds it already, and whether it is
+/// `invalid`. Each edit runs the node's `changed` routes in `host`, and the
+/// code complete its `submitted` routes.
+#[allow(clippy::too_many_arguments)]
+fn show_code(
+    parts: &mut Option<Parts>,
+    node: NodeId,
+    cx: &mut StructureCx<'_>,
+    host: &mut ViewHost,
+    mut spec: CodeSpec,
+    stale: bool,
+    value: &Value,
+    invalid: bool,
+) {
+    let held = value.as_str();
+    let built = match parts.as_ref().filter(|p| !stale && p.live(node, cx.store)) {
+        Some(Parts::Code(built)) => built.clone(),
+        _ => {
+            unbuild(parts, node, cx);
+            host.prune_sinks(|n| cx.store.arena().is_live(n));
+            host.seeded_typed(node, cx.store);
+            let this = host.this.clone();
+            let change: CodeReport = Box::new(move |ev, text| {
+                let Some(host) = this.upgrade() else { return };
+                let Ok(mut host) = host.try_borrow_mut() else {
+                    return;
+                };
+                host.note_typed(node, Value::str(text));
+                host.fire(node, EventRoute::Changed, field(Value::str(text)), ev);
+            });
+            let this = host.this.clone();
+            let complete: CodeReport = Box::new(move |ev, _| {
+                let Some(host) = this.upgrade() else { return };
+                let Ok(mut host) = host.try_borrow_mut() else {
+                    return;
+                };
+                host.fire(node, EventRoute::Submitted, Value::Nil, ev);
+            });
+            spec.text = held.unwrap_or_default().to_owned();
+            spec.invalid = invalid;
+            spec.size = parts_size(cx.store, node);
+            let mut build = BuildCx::with_parent(cx.store, cx.states, cx.bindings, node);
+            let built = CodeParts::build(&mut build, &spec, Some(change), Some(complete));
+            *parts = Some(Parts::Code(built.clone()));
+            return;
+        }
+    };
+    if let Some(held) = held
+        && built.text() != held
+    {
+        host.seeded_typed(node, cx.store);
+        built.set_text(cx, held);
+    }
+    built.set_invalid(cx, invalid);
 }
 
 /// Offers `resource`'s bytes to the store the first time a node shows it:

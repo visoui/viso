@@ -65,6 +65,7 @@ viso::component! {
                     Text { width: 20dp; height: 20dp; visible: searches > 0; }
                     Text { width: 20dp; height: 20dp; visible: city == "Paris"; }
                     Text { width: 20dp; height: 20dp; visible: query == "be"; }
+                    Text { width: 20dp; height: 20dp; on click { query = "b"; } }
                 }
             }
         }
@@ -301,4 +302,24 @@ fn a_query_is_reported_once_the_typing_rests_and_enter_submits() {
     let app = run(&[click(field), typed("be"), key(Key::Enter)]);
     assert!(shows(&app, 5), "Enter reports what waits");
     assert!(shows(&app, 3), "and submits");
+}
+
+#[test]
+fn a_query_given_from_outside_and_typed_back_to_is_reported() {
+    let app = run(&[]);
+    let field = middle(app.store(), input(app.store(), node(&app, 2)));
+    let set = middle(app.store(), control(&app, 6));
+    let typed_back = [
+        click(set),
+        click(field),
+        typed("e"),
+        wait(300),
+        key(Key::Backspace),
+        wait(300),
+    ];
+    let app = run(&typed_back[..4]);
+    assert!(shows(&app, 5), "the query typed on from the one given");
+    let app = run(&typed_back);
+    assert!(!shows(&app, 5), "and typed back to it");
+    assert_eq!(text(&app, input(app.store(), node(&app, 2))), "b");
 }

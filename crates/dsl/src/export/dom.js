@@ -485,6 +485,63 @@ const searching = (el) => {
     submit();
   });
 };
+// A code field's cells showing what its input holds, a character each (a
+// dot each when secure), the one the next goes into marked while it has the
+// focus, its caret when empty. Its input keeps its caret at the end, takes
+// a paste whole, keeps the characters it takes up to its length, and
+// reports each edit as a `viso-code` and the code, once its last cell
+// fills or on Enter when full, as a `viso-complete`.
+const coding = (el) => {
+  if (el.$coding) return;
+  el.$coding = true;
+  const input = el.querySelector("input");
+  const cells = el.querySelector(".vx-code-cells");
+  const length = () => Number(el.dataset.length || 6);
+  const takes = (c) => (el.dataset.letters === "true" ? /[\p{L}\p{N}]/u.test(c) : /[0-9]/.test(c));
+  const clean = (text) => [...String(text)].filter(takes).slice(0, length()).join("");
+  const end = () => { const n = input.value.length; input.setSelectionRange(n, n); };
+  let held = input.value;
+  el.$show = () => {
+    while (cells.children.length < length()) cells.append(Object.assign(document.createElement("span"), { className: "vx-code-cell" }));
+    while (cells.children.length > length()) cells.lastElementChild.remove();
+    const chars = [...input.value], on = document.activeElement === input;
+    [...cells.children].forEach((cell, i) => {
+      const c = chars[i];
+      cell.textContent = c === undefined ? "" : el.dataset.secure === "true" ? "\u2022" : c;
+      const active = on && i === Math.min(chars.length, length() - 1);
+      cell.toggleAttribute("data-active", active);
+      cell.toggleAttribute("data-caret", active && i >= chars.length);
+    });
+  };
+  el.$hold = (text) => { held = input.value = clean(text); el.$show(); };
+  const edited = () => {
+    const text = clean(input.value);
+    if (text !== input.value) input.value = text;
+    el.$show();
+    if (text === held) return;
+    held = text;
+    el.dispatchEvent(new CustomEvent("viso-code", { detail: text }));
+    if ([...text].length === length()) el.dispatchEvent(new CustomEvent("viso-complete"));
+  };
+  input.addEventListener("input", edited);
+  input.addEventListener("paste", (e) => {
+    e.preventDefault();
+    input.value = clean(e.clipboardData?.getData("text") ?? "");
+    edited();
+  });
+  input.addEventListener("keydown", (e) => {
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
+      e.preventDefault();
+      end();
+    } else if (e.key === "Enter" && !e.repeat && !e.isComposing && [...input.value].length === length()) {
+      e.preventDefault();
+      el.dispatchEvent(new CustomEvent("viso-complete"));
+    }
+  });
+  for (const type of ["focus", "pointerup", "select"]) input.addEventListener(type, () => { end(); el.$show(); });
+  input.addEventListener("blur", () => el.$show());
+  el.$show();
+};
 // A knob's fill and pointer at its value's fraction of its range.
 const knob = (el) => {
   if (!el.classList.contains("vx-knob")) return;
@@ -723,6 +780,39 @@ const P = {
       el.$held = text ?? "";
       if (input.value !== el.$held) input.value = el.$held;
     }
+  },
+  // A code field's code, length, what it takes, whether its cells draw
+  // dots, whether it is invalid — shaking as it turns so, unless motion is
+  // reduced — or its name.
+  code(el, v, name) {
+    coding(el);
+    const input = el.querySelector("input");
+    if (name === "invalid") {
+      const on = truth(v);
+      if (on && el.dataset.invalid !== "true" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        el.classList.remove("vx-shake");
+        void el.offsetWidth;
+        el.classList.add("vx-shake");
+      }
+      attr(el, "data-invalid", on ? "true" : null);
+      attr(input, "aria-invalid", on ? "true" : null);
+    } else if (name === "label") attr(input, "aria-label", v === null ? "Code" : String(v));
+    else if (name === "autofill") input.autocomplete = filling(v) ?? "off";
+    else if (name === "secure") {
+      attr(el, "data-secure", truth(v) ? "true" : null);
+      input.type = truth(v) ? "password" : "text";
+      el.$show();
+    } else if (name === "input") {
+      const letters = !(v !== null && v >= 1n && v <= 4n);
+      attr(el, "data-letters", letters ? "true" : null);
+      input.inputMode = letters ? "text" : "numeric";
+      el.$hold(input.value);
+    } else if (name === "length") {
+      const n = String(Math.min(Math.max(Number(v ?? 6n), 1), 12));
+      attr(el, "data-length", n);
+      attr(input, "maxlength", n);
+      el.$hold(input.value);
+    } else el.$hold(v === null ? "" : String(v));
   },
   // A stepper's number, bounds, step, wrap or tint: the halves that can
   // step no further are spent.
@@ -2147,6 +2237,10 @@ const listen = (el, route, capture, control, fire) => {
       searching(el);
       el.addEventListener("viso-query", (e) => fire(rec([e.detail])), capture);
     }
+    else if (control === CONTROL.CodeField) {
+      coding(el);
+      el.addEventListener("viso-code", (e) => fire(rec([e.detail])), capture);
+    }
     else if (control === CONTROL.Number) {
       // Each number the text reads as within the bounds; Enter and the
       // focus leaving settle the text, the arrows step it.
@@ -2170,6 +2264,9 @@ const listen = (el, route, capture, control, fire) => {
   } else if (route === 10 && control === CONTROL.SearchField) {
     searching(el);
     el.addEventListener("viso-submit", () => fire(null), capture);
+  } else if (route === 10 && control === CONTROL.CodeField) {
+    coding(el);
+    el.addEventListener("viso-complete", () => fire(null), capture);
   } else if (route === 10) {
     el.addEventListener("keydown", live((e) => {
       if (e.key === "Enter" && !e.repeat && !e.isComposing) fire(null);

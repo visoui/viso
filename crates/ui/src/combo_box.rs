@@ -912,10 +912,10 @@ impl ComboState {
 
     fn input_key(&self, ev: &mut EventCx<'_>) {
         if let Some(text) = ev.text_change() {
-            let echoed = self.echo.borrow().as_deref() == Some(text);
-            if echoed {
-                *self.echo.borrow_mut() = None;
-            } else {
+            // The first change after the field was given a text is that
+            // text arriving, or else the user's own edit of it.
+            let echoed = self.echo.take().as_deref() == Some(text);
+            if !echoed {
                 self.typed(ev, text);
             }
             return;

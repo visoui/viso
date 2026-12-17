@@ -119,6 +119,14 @@ impl Camera :: pub fn id(id: impl Into<Arc<str>>) -> Camera
 impl Camera :: pub fn size(mut self, width: u32, height: u32) -> Camera
 impl CheckMark :: pub fn removes(self) -> bool
 impl CheckMark :: pub fn removes_at(self, x: f32, size: Vec2, rtl: bool) -> bool
+impl CodeParts :: pub fn build( cx: &mut BuildCx<'_>, spec: &CodeSpec, on_change: Option<Report>, on_complete: Option<Report>, ) -> CodeParts
+impl CodeParts :: pub fn field(&self) -> Handle
+impl CodeParts :: pub fn is_complete(&self) -> bool
+impl CodeParts :: pub fn is_invalid(&self) -> bool
+impl CodeParts :: pub fn root(&self) -> Handle
+impl CodeParts :: pub fn set_invalid(&self, w: &mut dyn PartWrites, invalid: bool)
+impl CodeParts :: pub fn set_text(&self, w: &mut dyn PartWrites, text: &str)
+impl CodeParts :: pub fn text(&self) -> String
 impl ColorPickerParts :: pub fn build(cx: &mut BuildCx<'_>, spec: PickerSpec, on_change: Option<PickSink>) -> Self
 impl ColorPickerParts :: pub fn cell(&self) -> StateId
 impl ColorPickerParts :: pub fn color(&self, s: &StructureCx<'_>) -> Rgba
@@ -1599,6 +1607,7 @@ impl<'a> EventCx<'a> :: pub fn focus_visible(&self) -> bool
 impl<'a> EventCx<'a> :: pub fn focused(&self) -> Option<NodeId>
 impl<'a> EventCx<'a> :: pub fn fullscreen(&self) -> Option<NodeId>
 impl<'a> EventCx<'a> :: pub fn get(&self, id: StateId) -> Option<StateValue>
+impl<'a> EventCx<'a> :: pub fn haptic(&mut self, haptic: crate::feedback::Haptic)
 impl<'a> EventCx<'a> :: pub fn hold_step(&mut self, id: NodeId, half: Option<crate::stepper::StepHalf>)
 impl<'a> EventCx<'a> :: pub fn hover_day(&mut self, id: NodeId, day: Option<u8>)
 impl<'a> EventCx<'a> :: pub fn ime(&self) -> Option<&ImeEvent>
@@ -1617,6 +1626,7 @@ impl<'a> EventCx<'a> :: pub fn page_dots(&self, id: NodeId) -> Option<crate::pag
 impl<'a> EventCx<'a> :: pub fn pasted(&self) -> Option<&crate::clipboard::ClipboardData>
 impl<'a> EventCx<'a> :: pub fn phase(&self) -> DispatchPhase
 impl<'a> EventCx<'a> :: pub fn pinch(&self) -> Option<crate::pinch::PinchSample>
+impl<'a> EventCx<'a> :: pub fn play(&mut self, id: NodeId, track: crate::animation::Keyframes)
 impl<'a> EventCx<'a> :: pub fn play_timeline( &mut self, timeline: crate::timeline::Timeline, ) -> crate::timeline::TimelineId
 impl<'a> EventCx<'a> :: pub fn play_video(&mut self, id: NodeId, playing: bool)
 impl<'a> EventCx<'a> :: pub fn playback(&self, id: NodeId) -> Option<crate::video::Playback>
@@ -1737,6 +1747,7 @@ pub const KNOB_SIZE: Vec2 = Vec2
 pub const LIGHT: [u32; 14] = [ 0xffff_ffff, 0x1b1f_24ff, 0xf5f6_f8ff, 0x1b1f_24ff, 0x3b6c_f0ff, 0xffff_ffff, 0x2f5c_d6ff, 0x8a4f_ffff, 0x6970_7eff, 0xd0d5_ddff, 0xd93a_3aff, 0xffff_ffff, 0x3b6c_f099, 0x0000_0066, ]
 pub const LINE_STEP: f32 = 40.0
 pub const LONG_PRESS: Duration = Duration::from_millis(500)
+pub const MAX_LENGTH: usize = 12
 pub const MOUSE_SLOP: f32 = 4.0
 pub const NATIVE_RIPPLE: bool = cfg!(target_os = "android")
 pub const NO_DATE: i32 = i32::MIN
@@ -2506,6 +2517,7 @@ pub mod calendar
 pub mod check_mark
 pub mod clicks
 pub mod clipboard
+pub mod code_field
 pub mod color_picker
 pub mod color_plane
 pub mod combo_box
@@ -2742,6 +2754,27 @@ pub struct ClientResource :: pub bytes: Option<u64>
 pub struct ClientResource :: pub count: u64
 pub struct ClientResource :: pub group: &'static str
 pub struct ClientResource :: pub name: &'static str
+pub struct CodeFieldStyle
+pub struct CodeFieldStyle :: pub active: BoxStyle
+pub struct CodeFieldStyle :: pub caret: Rgba
+pub struct CodeFieldStyle :: pub cell: BoxStyle
+pub struct CodeFieldStyle :: pub cell_size: Vec2
+pub struct CodeFieldStyle :: pub font_size: f32
+pub struct CodeFieldStyle :: pub gap: f32
+pub struct CodeFieldStyle :: pub ink: Rgba
+pub struct CodeFieldStyle :: pub invalid: BoxStyle
+pub struct CodeFieldStyle :: pub weight: FontWeight
+pub struct CodeParts(Rc<CodeState>)
+pub struct CodeSpec
+pub struct CodeSpec :: pub autofill: Option<Autofill>
+pub struct CodeSpec :: pub invalid: bool
+pub struct CodeSpec :: pub kind: InputKind
+pub struct CodeSpec :: pub label: String
+pub struct CodeSpec :: pub length: usize
+pub struct CodeSpec :: pub secure: bool
+pub struct CodeSpec :: pub size: Sizing
+pub struct CodeSpec :: pub style: CodeFieldStyle
+pub struct CodeSpec :: pub text: String
 pub struct ColorPickerLabels
 pub struct ColorPickerLabels :: pub brightness: String
 pub struct ColorPickerLabels :: pub hex: String
@@ -3803,6 +3836,8 @@ pub trait OnAxis :: fn on(self, axis: Axis) -> f32
 pub trait PartWrites
 pub trait PartWrites :: fn focused(&self) -> Option<NodeId>
 pub trait PartWrites :: fn get(&self, id: StateId) -> Option<StateValue>
+pub trait PartWrites :: fn haptic(&mut self, haptic: Haptic)
+pub trait PartWrites :: fn play(&mut self, id: NodeId, track: Keyframes)
 pub trait PartWrites :: fn replace_text(&mut self, field: NodeId, seed: FieldSeed)
 pub trait PartWrites :: fn scroll_into_view(&mut self, id: NodeId)
 pub trait PartWrites :: fn set(&mut self, id: StateId, value: StateValue)

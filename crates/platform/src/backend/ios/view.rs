@@ -1501,6 +1501,7 @@ impl VisoView {
         ivars.shows_text.get()
             && !ivars.secure.get()
             && matches!(ivars.kind.get(), InputKind::Text | InputKind::Search)
+            && ivars.autofill.get() != Some(Autofill::OneTimeCode)
     }
 
     /// Show the keyboard the text around the focused field's caret. UIKit

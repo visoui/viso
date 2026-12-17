@@ -566,6 +566,17 @@ dialog.vx-layer:not([open]), .vx-layer[hidden] { display: none; }
 .vx-chip[aria-pressed=\"true\"]::before { width: 18px; margin-inline: -4px 8px; }
 .vx-chip[data-removable=\"true\"]::after { content: \"\\00d7\"; flex: none; width: 18px; margin-inline: 8px -4px; font-size: 18px; text-align: center; opacity: 0.8; }
 @media (prefers-reduced-motion: reduce) { .vx-chip, .vx-chip::before { transition: none; } }
+.vx-code { position: relative; display: inline-flex; align-self: center; }
+.vx-code-cells { display: flex; gap: 8px; }
+.vx-code-cell { box-sizing: border-box; display: flex; align-items: center; justify-content: center; width: 44px; height: 52px; border: 1px solid #c4c7cf; border-radius: 10px; background: rgba(110, 115, 125, 0.06); font-size: 24px; font-weight: 600; }
+.vx-code-cell[data-active] { border: 2px solid #417ed9; }
+.vx-code-cell[data-caret]::after { content: \"\"; width: 2px; height: 28px; border-radius: 1px; background: #417ed9; }
+.vx-code[data-invalid=\"true\"] .vx-code-cell { border: 2px solid #d93025; background: rgba(217, 48, 37, 0.06); }
+.vx-code-value { position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 0; border: 0; outline: none; background: transparent; color: transparent; caret-color: transparent; font-size: 16px; letter-spacing: 0; }
+.vx-code-value::selection { background: transparent; }
+.vx-code.vx-shake .vx-code-cells { animation: vx-shake 0.42s; }
+@keyframes vx-shake { 14% { transform: translateX(-10px); } 28% { transform: translateX(9px); } 42% { transform: translateX(-7px); } 56% { transform: translateX(5px); } 70% { transform: translateX(-3px); } 85% { transform: translateX(1.5px); } }
+@media (prefers-reduced-motion: reduce) { .vx-code.vx-shake .vx-code-cells { animation: none; } }
 .vx-combo, .vx-search { display: inline-flex; flex-direction: column; min-width: 160px; }
 .vx-search { min-width: 200px; }
 .vx-listed-value { box-sizing: border-box; width: 100%; font: inherit; padding: 6px 10px; border: 1px solid #c4c7cf; border-radius: 6px; background: #fff; color: inherit; }

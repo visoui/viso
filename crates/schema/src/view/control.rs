@@ -191,11 +191,17 @@ pub enum ControlKind {
     /// buttons over a self-drawn title bar (none where the window draws
     /// none), and, unless sized, as tall as the bar that centres them.
     WindowButtons = 44,
+    /// `CodeField`: a verification code typed into a row of `length` cells,
+    /// a character each, through one text field over them that asks the
+    /// system for a one-time code; parts the framework builds inside it.
+    /// Reports each edit, and the code submitted once the last cell fills;
+    /// turning `invalid` shakes it.
+    CodeField = 45,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 45] = [
+    pub const ALL: [ControlKind; 46] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -241,6 +247,7 @@ impl ControlKind {
         ControlKind::QrCode,
         ControlKind::WindowDrag,
         ControlKind::WindowButtons,
+        ControlKind::CodeField,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -279,6 +286,7 @@ impl ControlKind {
             "ColorPicker" => ControlKind::ColorPicker,
             "ComboBox" => ControlKind::ComboBox,
             "SearchField" => ControlKind::SearchField,
+            "CodeField" => ControlKind::CodeField,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -334,6 +342,7 @@ impl ControlKind {
                 | ControlKind::ColorPicker
                 | ControlKind::ComboBox
                 | ControlKind::SearchField
+                | ControlKind::CodeField
                 | ControlKind::Router
                 | ControlKind::Rust
                 | ControlKind::Scope
@@ -353,6 +362,7 @@ impl ControlKind {
             ControlKind::ColorPicker
                 | ControlKind::ComboBox
                 | ControlKind::SearchField
+                | ControlKind::CodeField
                 | ControlKind::Router
         )
     }
@@ -374,6 +384,7 @@ impl ControlKind {
                     | ControlKind::ColorPicker
                     | ControlKind::ComboBox
                     | ControlKind::SearchField
+                    | ControlKind::CodeField
                     | ControlKind::Glass
                     | ControlKind::Router
                     | ControlKind::Rust
@@ -403,10 +414,11 @@ impl ControlKind {
                     | ControlKind::Stepper
                     | ControlKind::ColorPicker
                     | ControlKind::ComboBox
-                    | ControlKind::SearchField,
+                    | ControlKind::SearchField
+                    | ControlKind::CodeField,
                 EventRoute::Changed
             ) | (
-                ControlKind::TextInput | ControlKind::SearchField,
+                ControlKind::TextInput | ControlKind::SearchField | ControlKind::CodeField,
                 EventRoute::Submitted
             ) | (
                 ControlKind::Select | ControlKind::Segmented,
@@ -580,7 +592,8 @@ impl ControlKind {
                 ControlKind::TextInput
                 | ControlKind::Number
                 | ControlKind::ComboBox
-                | ControlKind::SearchField,
+                | ControlKind::SearchField
+                | ControlKind::CodeField,
                 "value",
             )
             | (ControlKind::Label | ControlKind::Button, "text")
@@ -596,12 +609,14 @@ impl ControlKind {
             (ControlKind::ComboBox, "free_text") => ControlInput::FreeText,
             (ControlKind::ComboBox, "empty_text") => ControlInput::EmptyText,
             (ControlKind::SearchField, "debounce") => ControlInput::Debounce,
-            (ControlKind::TextInput, "secure") => ControlInput::Secure,
+            (ControlKind::TextInput | ControlKind::CodeField, "secure") => ControlInput::Secure,
             (ControlKind::TextInput, "multiline") => ControlInput::Multiline,
-            (ControlKind::TextInput, "input") => ControlInput::InputKind,
-            (ControlKind::TextInput, "autofill") => ControlInput::Autofill,
-            (ControlKind::TextInput, "max_length") => ControlInput::MaxLength,
-            (ControlKind::TextInput, "invalid") => ControlInput::Invalid,
+            (ControlKind::TextInput | ControlKind::CodeField, "input") => ControlInput::InputKind,
+            (ControlKind::TextInput | ControlKind::CodeField, "autofill") => ControlInput::Autofill,
+            (ControlKind::TextInput, "max_length") | (ControlKind::CodeField, "length") => {
+                ControlInput::MaxLength
+            }
+            (ControlKind::TextInput | ControlKind::CodeField, "invalid") => ControlInput::Invalid,
             (
                 ControlKind::Progress
                 | ControlKind::Ring
@@ -660,6 +675,7 @@ impl ControlKind {
                 | ControlKind::ColorPicker
                 | ControlKind::ComboBox
                 | ControlKind::SearchField
+                | ControlKind::CodeField
                 | ControlKind::Meter
                 | ControlKind::Needle
                 | ControlKind::QrCode,
@@ -779,6 +795,7 @@ impl ControlKind {
             ControlKind::QrCode => "QrCode",
             ControlKind::WindowDrag => "WindowDrag",
             ControlKind::WindowButtons => "WindowButtons",
+            ControlKind::CodeField => "CodeField",
         }
     }
 

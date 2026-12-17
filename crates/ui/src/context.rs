@@ -626,6 +626,8 @@ pub enum StoreRequest {
     Window(crate::window::WindowAsk),
     /// Run an animation on a node.
     Animate(NodeId, LookValue, Timing),
+    /// Play a keyframe track on a node.
+    Track(NodeId, Box<crate::animation::Keyframes>),
     /// Play a timeline under the name given out for it.
     Timeline(crate::timeline::TimelineId, TimelineRequest),
     /// Play, pause, turn, seek or forget a timeline.
@@ -691,6 +693,9 @@ impl StoreRequest {
             StoreRequest::Window(ask) => store.ask_window(ask),
             StoreRequest::Animate(id, to, timing) => {
                 store.animate(id, to, timing, None);
+            }
+            StoreRequest::Track(id, track) => {
+                store.play(id, *track, None);
             }
             StoreRequest::Timeline(id, timeline) => {
                 if let Some(timeline) = timeline.0.borrow_mut().take() {
@@ -1954,6 +1959,18 @@ impl<'a> EventCx<'a> {
     pub fn animate(&mut self, id: NodeId, to: LookValue, timing: Timing) {
         self.store_requests
             .push(StoreRequest::Animate(id, to, timing));
+    }
+
+    /// Plays keyframe track `track` on node `id` once this handler returns,
+    /// as [`NodeStore::play`] plays one.
+    pub fn play(&mut self, id: NodeId, track: crate::animation::Keyframes) {
+        self.store_requests
+            .push(StoreRequest::Track(id, Box::new(track)));
+    }
+
+    /// Plays `haptic` once the handler returns, whatever made the change.
+    pub fn haptic(&mut self, haptic: crate::feedback::Haptic) {
+        self.store_requests.push(StoreRequest::Haptic(haptic));
     }
 
     /// Play `timeline` once the handler returns ([`NodeStore::play_timeline`]),

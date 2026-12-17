@@ -84,6 +84,7 @@ pub use controls::{
     GridSelect, GridSelection, data_grid, grid_column,
 };
 pub use controls::{Chip, ChipStyle, chip};
+pub use controls::{CodeField, CodeFieldHandle, CodeFieldStyle, code_field};
 pub use controls::{ColorPicker, ColorPickerLabels, ColorPickerStyle, color_picker};
 pub use controls::{ComboBox, ComboBoxHandle, ComboBoxStyle, combo_box};
 pub use controls::{

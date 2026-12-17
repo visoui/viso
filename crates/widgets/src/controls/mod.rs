@@ -18,6 +18,7 @@ mod caption_bar;
 mod check;
 mod checkbox;
 mod chip;
+mod code_field;
 mod color_picker;
 mod combo_box;
 mod data_grid;
@@ -80,6 +81,7 @@ pub use calendar::{Calendar, CalendarStyle, DateNames, calendar};
 pub use caption_bar::{CaptionBar, CaptionBarStyle, caption_bar};
 pub use checkbox::{CheckBox, CheckBoxStyle, checkbox};
 pub use chip::{Chip, ChipStyle, chip};
+pub use code_field::{CodeField, CodeFieldHandle, CodeFieldStyle, code_field};
 pub use color_picker::{ColorPicker, ColorPickerLabels, ColorPickerStyle, color_picker};
 pub use combo_box::{ComboBox, ComboBoxHandle, ComboBoxStyle, combo_box};
 pub use data_grid::{

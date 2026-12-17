@@ -215,6 +215,9 @@ class Store {
   swipeRow(el) {
     swipeRow(el);
   }
+  coding(el) {
+    coding(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -320,6 +323,7 @@ export const show = {
   stepper: P.stepper,
   picker: P.picker,
   listed: P.listed,
+  code: P.code,
   avatar: P.avatar,
   maskSize: (v) => fitSize(fits[Number(v ?? 0n)] || "contain"),
   maskRepeat: (v) => (fits[Number(v ?? 0n)] === "tile" ? "repeat" : "no-repeat"),

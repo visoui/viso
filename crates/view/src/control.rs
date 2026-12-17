@@ -72,6 +72,7 @@ impl Drive for Control {
             ControlKind::ColorPicker
             | ControlKind::ComboBox
             | ControlKind::SearchField
+            | ControlKind::CodeField
             | ControlKind::Router
             | ControlKind::Rust => None,
             ControlKind::Select | ControlKind::Segmented => select(self, host, scope, cx),
@@ -549,10 +550,10 @@ fn text_input(
         return None;
     }
     if let Some(text) = cx.text_change() {
-        if control.echo.is_some()
+        if control.value.is_some()
             && let Some(node) = cx.node()
         {
-            host.note_typed(node, text);
+            host.note_typed(node, Value::str(text));
         }
         return Some((EventRoute::Changed, field(Value::str(text))));
     }

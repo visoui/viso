@@ -92,6 +92,8 @@ pub(super) enum Wire {
     /// Makes the element a swipe row: a drag across slides its content
     /// aside to show its panels.
     SwipeRow,
+    /// Makes the element a code field: its cells show what its input holds.
+    CodeField,
     /// Makes the element a sheet: its panel slides in from its edge to its
     /// detent while open, and a drag carries it between them or off.
     Sheet,
@@ -177,6 +179,10 @@ pub(super) enum Prop {
     /// `debounce`: its input's text, placeholder or name, the labels its
     /// list offers, whether it takes any text, or how long it waits.
     Listed(&'static str),
+    /// A code field's `value`, `length`, `input`, `secure`, `invalid` or
+    /// `label`: its input's text, its cells, what it takes, whether its cells
+    /// draw dots, whether it is invalid (shaking as it turns so) and its name.
+    Code(&'static str),
     /// A badge's `count` or `max`, which the script shows as its text.
     Badge(&'static str),
     /// An avatar's `name` or `image`, which the script shows as its
@@ -857,6 +863,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             "ColorPicker" => el.classes.push("vx-color".to_owned()),
             "ComboBox" => el.classes.push("vx-combo".to_owned()),
             "SearchField" => el.classes.push("vx-search".to_owned()),
+            "CodeField" => el.classes.push("vx-code".to_owned()),
             "Modal" | "Sheet" => el.classes.push("vx-layer".to_owned()),
             "Toast" => el
                 .classes
@@ -1843,6 +1850,110 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a code field as an input over a row of cells, a character
+    /// each: the input, drawing nothing itself, takes the typing and asks the
+    /// browser for a one-time code (`autocomplete="one-time-code"`), and the
+    /// page's script shows what it holds in the cells; an `autofill` names
+    /// another hint, or with none (a PIN) turns the browser's off. Its
+    /// `length` is the
+    /// cells and the input's `maxlength`; with `input: text` it takes letters
+    /// too; a `secure` one is a password input whose cells draw dots; an
+    /// `invalid` one is `aria-invalid`.
+    fn code_field(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        let mut code = |this: &mut Self, entry, name, what| {
+            this.bind(wires, entry, Prop::Code(name), what, at)
+        };
+        let value = code(self, control.value, "value", "the code").map(|f| f.text());
+        let length = code(
+            self,
+            control.max_length,
+            "length",
+            "how many characters it has",
+        )
+        .and_then(|f| f.int())
+        .unwrap_or(6)
+        .clamp(1, 12);
+        let kind = code(self, control.input_kind, "input", "what it takes")
+            .and_then(|f| f.int())
+            .unwrap_or(1);
+        let secure = code(
+            self,
+            control.secure,
+            "secure",
+            "whether its cells draw dots",
+        )
+        .is_some_and(|f| f.truth());
+        let invalid =
+            code(self, control.invalid, "invalid", "its validity").is_some_and(|f| f.truth());
+        // A one-time code unless it names another hint, or none: a PIN.
+        let autofill = match code(self, control.autofill, "autofill", "its autofill") {
+            Some(fixed) => fixed.int().and_then(autofill_token).unwrap_or("off"),
+            None => "one-time-code",
+        };
+        let label = match control.semantics.label {
+            None => code(self, control.caption, "label", "the label").map(|f| f.text()),
+            Some(_) => None,
+        }
+        .unwrap_or_else(|| "Code".to_owned());
+        wires.push(Wire::CodeField);
+        let letters = !(1..=4).contains(&kind);
+        el.attr("data-length", &length.to_string());
+        if letters {
+            el.attr("data-letters", "true");
+        }
+        if secure {
+            el.attr("data-secure", "true");
+        }
+        if invalid {
+            el.attr("data-invalid", "true");
+        }
+        let mut markup = String::from(
+            "<input class=\"vx-code-value\" spellcheck=\"false\" autocapitalize=\"off\" \
+             autocorrect=\"off\"",
+        );
+        let mut put = |name: &str, value: &str| {
+            markup.push(' ');
+            markup.push_str(name);
+            markup.push_str("=\"");
+            escape_attr(value, &mut markup);
+            markup.push('"');
+        };
+        put("type", if secure { "password" } else { "text" });
+        put("autocomplete", autofill);
+        put("inputmode", if letters { "text" } else { "numeric" });
+        if !letters {
+            put("pattern", "[0-9]*");
+        }
+        put("maxlength", &length.to_string());
+        put("aria-label", &label);
+        if invalid {
+            put("aria-invalid", "true");
+        }
+        let chars: Vec<char> = value.as_deref().unwrap_or_default().chars().collect();
+        if !chars.is_empty() {
+            let held: String = chars.iter().take(length as usize).collect();
+            put("value", &held);
+        }
+        markup.push_str("><span class=\"vx-code-cells\" aria-hidden=\"true\">");
+        for i in 0..length as usize {
+            markup.push_str("<span class=\"vx-code-cell\">");
+            match chars.get(i) {
+                Some(_) if secure => markup.push('\u{2022}'),
+                Some(&c) => escape_attr(&c.to_string(), &mut markup),
+                None => {}
+            }
+            markup.push_str("</span>");
+        }
+        markup.push_str("</span>");
+        el.markup = Some(markup);
+    }
+
     /// Writes a level meter's or a needle meter's reading as a progress
     /// indicator's, its range `0..=1`, a needle meter's `0..=100`, unless it
     /// says otherwise; with no value it reads its minimum. An upright level
@@ -2690,6 +2801,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::ComboBox | ControlKind::SearchField => {
                 self.listed(key, control, el, wires, at);
             }
+            ControlKind::CodeField => self.code_field(control, el, wires, at),
             ControlKind::Avatar => self.avatar(key, control, el, decls, wires, at),
             ControlKind::Viewer => {
                 for (entry, name, what) in [
