@@ -164,6 +164,34 @@ fn gather_steps(items: &mut [UiItem], step: Option<&(String, TextRange, u32)>) {
     }
 }
 
+/// What a splitter's bar reads of its splitter.
+const SPLIT_BAR_READS: [&str; 5] = ["at", "axis", "label", "min_lead", "min_trail"];
+
+/// The bar between a splitter's panes, reading `reads` of its splitter.
+fn split_bar(reads: Vec<(String, TextRange, u32)>, origin: TextRange, instance: u32) -> UiItem {
+    UiItem::Node(Box::new(UiNode {
+        type_name: "SplitBar".to_string(),
+        local_name: None,
+        node_ref: None,
+        kind: NodeKind::Leaf,
+        control: ControlKind::SplitBar,
+        style: StyleIr::default(),
+        pending: Vec::new(),
+        handlers: Vec::new(),
+        control_reads: reads,
+        control_echo: None,
+        styled: None,
+        styles: Vec::new(),
+        role: Some(viso_schema::Role::Separator),
+        live: None,
+        merged: false,
+        children: Vec::new(),
+        origin,
+        instance,
+        migratable: MigratableState::FOCUS,
+    }))
+}
+
 /// The panel a menu's `entries` gather into: a column the runtime makes an
 /// anchored layer, a `menu`.
 fn menu_panel(entries: Vec<UiItem>, origin: TextRange, instance: u32) -> UiItem {
@@ -988,7 +1016,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
             "MenuBar" | "TagField" | "Banner" | "Toolbar" | "Accordion" => {
                 (Some(fill), Some(LengthIr::Fit))
             }
-            "EmptyState" => (Some(fill), Some(fill)),
+            "EmptyState" | "Splitter" => (Some(fill), Some(fill)),
             "Icon" => (
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
@@ -1031,8 +1059,9 @@ impl<'a, 'l> Lowering<'a, 'l> {
             }
             style.align.get_or_insert(Align::Stretch);
         }
-        // An accordion's sections take its width.
-        if type_name == "Accordion" {
+        // An accordion's sections take its width, a splitter's panes its
+        // cross extent.
+        if type_name == "Accordion" || type_name == "Splitter" {
             style.align.get_or_insert(Align::Stretch);
         }
         // A badge's count draws small; an avatar's initials grow with its
@@ -1076,6 +1105,14 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 .find(|(name, ..)| name == "step")
                 .cloned();
             gather_steps(&mut children, step.as_ref());
+        }
+        if control == ControlKind::Splitter {
+            let reads = control_reads
+                .iter()
+                .filter(|(name, ..)| SPLIT_BAR_READS.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            self.split_panes(&mut children, reads, origin, instance);
         }
         style.settle_rules(&laid_slots(&laid));
         out.push(UiItem::Node(Box::new(UiNode {
@@ -1162,6 +1199,25 @@ impl<'a, 'l> Lowering<'a, 'l> {
     /// `if`, `for` and `match`, one of its sections: it reads the
     /// accordion's `open`, and its own `expanded` and `changed` are the
     /// accordion's. Anything else there is reported.
+    /// Puts the bar reading `reads` between a splitter's two panes,
+    /// `children`, or reports that they are not two.
+    fn split_panes(
+        &mut self,
+        children: &mut Vec<UiItem>,
+        reads: Vec<(String, TextRange, u32)>,
+        origin: TextRange,
+        instance: u32,
+    ) {
+        if children.len() != 2 || !children.iter().all(|c| matches!(c, UiItem::Node(_))) {
+            self.unmount((
+                origin,
+                "a splitter holds two panes, its first child and its second, written as they are, not by an `if`, `for` or `match`".to_string(),
+            ));
+            return;
+        }
+        children.insert(1, split_bar(reads, origin, instance));
+    }
+
     fn gather_sections(
         &mut self,
         children: &mut [UiItem],

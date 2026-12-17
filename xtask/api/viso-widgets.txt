@@ -601,7 +601,7 @@ impl SplitHandle :: pub fn stacked(self, ev: &mut EventCx<'_>) -> bool
 impl Splitter :: pub fn at(mut self, at: SplitAt) -> Self
 impl Splitter :: pub fn axis(mut self, axis: Axis) -> Self
 impl Splitter :: pub fn min(mut self, lead: f32, trail: f32) -> Self
-impl Splitter :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, SplitAt) + 'static) -> Self
+impl Splitter :: pub fn on_change(mut self, handler: impl FnMut(&mut EventCx<'_>, SplitAt) + 'static) -> Self
 impl Splitter :: pub fn panes( mut self, lead: impl Fn(&mut BuildCx<'_>) + 'static, trail: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
 impl Splitter :: pub fn size(mut self, size: Sizing) -> Self
 impl Splitter :: pub fn style(mut self, style: SplitterStyle) -> Self
@@ -815,10 +815,6 @@ pub enum SelectOp
 pub enum SelectOp :: Range
 pub enum SelectOp :: Replace
 pub enum SelectOp :: Toggle
-pub enum SplitAt
-pub enum SplitAt :: End(f32)
-pub enum SplitAt :: Fraction(f32)
-pub enum SplitAt :: Start(f32)
 pub enum SplitPane
 pub enum SplitPane :: Detail
 pub enum SplitPane :: List
@@ -1279,13 +1275,6 @@ pub struct Slider
 pub struct Spinner
 pub struct SplitButton
 pub struct Splitter
-pub struct SplitterStyle
-pub struct SplitterStyle :: pub axis: Axis
-pub struct SplitterStyle :: pub bar: BoxStyle
-pub struct SplitterStyle :: pub bar_size: f32
-pub struct SplitterStyle :: pub drag: BoxStyle
-pub struct SplitterStyle :: pub hover: BoxStyle
-pub struct SplitterStyle :: pub size: Sizing
 pub struct Stepper
 pub struct StepperStyle
 pub struct StepperStyle :: pub color: Rgba
@@ -1474,6 +1463,7 @@ pub use viso_ui::select::
 pub use viso_ui::skeleton::
 pub use viso_ui::slider::SliderStyle
 pub use viso_ui::speed_dial::
+pub use viso_ui::splitter::
 pub use viso_ui::toolbar::
 pub use viso_ui::tooltip::
 pub use viso_ui::wheel_picker::

@@ -653,6 +653,16 @@ const DISCLOSURE: &[WidgetProperty] = &[two_way("expanded", "Bool")];
 /// Which of an `Accordion`'s sections is open, by its place among them, or
 /// none.
 const ACCORDION: &[WidgetProperty] = &[two_way("open", "Option<U32>")];
+
+/// A `Splitter`'s bar: where it stands (`at`), the `axis` its panes are laid
+/// along, the `label` that names it, and the least each pane keeps across.
+const SPLITTER: &[WidgetProperty] = &[
+    two_way("at", "SplitAt"),
+    prop("axis", "Axis"),
+    prop("label", "String").localizable(),
+    prop("min_lead", "Dp"),
+    prop("min_trail", "Dp"),
+];
 const OPEN: &[WidgetProperty] = &[two_way("open", "Bool")];
 
 /// Whether a `Toast` shows: it never closes itself, so its owner says.
@@ -858,6 +868,7 @@ const TEXT_INPUT_EVENTS: &[WidgetEvent] = &[
 const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "SelectionChanged")];
 const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
 const OPENED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChoiceChanged")];
+const SPLIT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "SplitChanged")];
 const TOUR_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ChoiceChanged"),
     WidgetEvent::signal("ended"),
@@ -1372,6 +1383,10 @@ pub const STANDARD: &[NativeWidget] = &[
     .events(&[OPENED_EVENTS, STANDARD_EVENTS])
     .slots(CHILDREN)
     .interactive(),
+    layout("Splitter", ROW, &[SPLITTER, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[SPLIT_EVENTS, STANDARD_EVENTS])
+        .slots(CHILDREN)
+        .interactive(),
     layout(
         "Modal",
         WidgetNode::Stack,

@@ -174,11 +174,6 @@ pub fn string(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
 }
 
-/// A delivered `Bool`.
-pub fn boolean(value: &Value) -> bool {
-    value.as_int().is_some_and(|n| n != 0)
-}
-
 /// A delivered `I64`.
 pub fn int(value: &Value) -> i64 {
     value.as_int().unwrap_or_default()

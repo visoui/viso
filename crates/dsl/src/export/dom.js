@@ -1532,6 +1532,94 @@ const touring = (el) => {
   new MutationObserver(() => el.$show()).observe(el, { childList: true, subtree: true });
   el.$show();
 };
+// A splitter's bar: a drag moves it under the pointer, the grab point
+// held; the arrows step it 10px (Shift 50), Home and End send it to the
+// ends, and Enter folds the leading pane and back. Neither pane goes below
+// its least. Each move sizes the panes either side, and is a `viso-split`
+// of the splitter with where the bar stands: `{ t, f: [v] }`, a share (0),
+// or the leading (1) or the trailing (2) pane's extent.
+const splitting = (bar) => {
+  if (bar.$splitting) return;
+  bar.$splitting = true;
+  bar.$at ??= { t: Number(bar.dataset.kind ?? 0), v: Number(bar.dataset.at ?? 0.5) };
+  const root = () => bar.parentElement;
+  const column = () => bar.dataset.axis === "column";
+  const room = () => {
+    const r = root().getBoundingClientRect(), b = bar.getBoundingClientRect();
+    const rtl = !column() && getComputedStyle(root()).direction === "rtl";
+    return column()
+      ? { start: r.top, free: r.height - b.height, rtl }
+      : { start: rtl ? r.right : r.left, free: r.width - b.width, rtl };
+  };
+  const least = () => [Number(bar.dataset.minLead ?? 0), Number(bar.dataset.minTrail ?? 0)];
+  const leadOf = ({ t, v }, free) => (t === 0 ? v * free : t === 1 ? v : free - v);
+  bar.$show = () => {
+    const lead = bar.previousElementSibling, trail = bar.nextElementSibling;
+    if (!lead || !trail) return;
+    const { t, v } = bar.$at;
+    const [a, b] = t === 0 ? [`${v} 1 0px`, `${1 - v} 1 0px`] : t === 1 ? [`0 0 ${v}px`, "1 1 0px"] : ["1 1 0px", `0 0 ${v}px`];
+    const zero = column() ? "minHeight" : "minWidth";
+    lead.style.flex = a;
+    trail.style.flex = b;
+    lead.style[zero] = trail.style[zero] = "0";
+    bar.setAttribute("aria-orientation", column() ? "horizontal" : "vertical");
+    if (t === 0) {
+      bar.setAttribute("aria-valuenow", String(Math.round(v * 1000) / 10));
+      bar.setAttribute("aria-valuemin", "0");
+      bar.setAttribute("aria-valuemax", "100");
+    } else {
+      bar.setAttribute("aria-valuenow", String(v));
+      bar.removeAttribute("aria-valuemin");
+      bar.removeAttribute("aria-valuemax");
+    }
+  };
+  const place = (lead, free) => {
+    const [lo, tail] = least(), hi = free - tail;
+    lead = lo > hi ? (lo + tail > 0 ? (free * lo) / (lo + tail) : free / 2) : Math.min(Math.max(lead, lo), hi);
+    const t = bar.$at.t, v = t === 0 ? (free > 0 ? lead / free : 0.5) : t === 1 ? lead : free - lead;
+    if (v === bar.$at.v) return;
+    bar.$at = { t, v };
+    bar.$show();
+    root().dispatchEvent(new CustomEvent("viso-split", { detail: { t, f: [v] } }));
+  };
+  let grab = null;
+  const main = (e) => (column() ? e.clientY : e.clientX);
+  bar.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const b = bar.getBoundingClientRect();
+    grab = main(e) - (column() ? b.top : room().rtl ? b.right : b.left);
+    bar.setPointerCapture?.(e.pointerId);
+    bar.classList.add("vx-dragging");
+    bar.focus({ preventScroll: true });
+    e.preventDefault();
+  });
+  bar.addEventListener("pointermove", (e) => {
+    if (grab === null) return;
+    const { start, free, rtl } = room();
+    place(rtl ? start - (main(e) - grab) : main(e) - grab - start, free);
+  });
+  const drop = () => { grab = null; bar.classList.remove("vx-dragging"); };
+  bar.addEventListener("pointerup", drop);
+  bar.addEventListener("pointercancel", drop);
+  let unfolded = null;
+  bar.addEventListener("keydown", (e) => {
+    const { free, rtl } = room(), now = leadOf(bar.$at, free), step = e.shiftKey ? 50 : 10;
+    const ahead = { ArrowRight: !rtl, ArrowLeft: rtl, ArrowDown: true, ArrowUp: false }[e.key];
+    let lead;
+    if (e.key === "Home") lead = 0;
+    else if (e.key === "End") lead = free;
+    else if (e.key === "Enter") {
+      if (unfolded === null || now > least()[0] + 0.5) { unfolded = now; lead = 0; }
+      else { lead = unfolded; unfolded = null; }
+    } else if (ahead !== undefined) lead = ahead ? now + step : now - step;
+    else return;
+    if (e.key !== "Enter") unfolded = null;
+    e.preventDefault();
+    e.stopPropagation();
+    place(lead, free);
+  });
+  bar.$show();
+};
 // A placeholder announces its first child, the skeleton, as the progress
 // it stands for, named by its label.
 const placeholding = (el) => {
@@ -2360,6 +2448,21 @@ const P = {
     el.$step = v === null ? null : Number(v);
     touring(el);
     el.$show();
+  },
+  // A splitter bar's place, its axis, its least panes or its name.
+  split(bar, v, name) {
+    splitting(bar);
+    if (name === "at") {
+      if (!v || !Array.isArray(v.f)) return;
+      const at = { t: Number(v.t), v: Number(v.f[0]) };
+      if (at.t === bar.$at.t && at.v === bar.$at.v) return;
+      bar.$at = at;
+    } else if (name === "axis") {
+      attr(bar, "data-axis", v === 1n || v === 1 ? "column" : null);
+    } else if (name === "min_lead") attr(bar, "data-min-lead", v === null ? null : String(v));
+    else if (name === "min_trail") attr(bar, "data-min-trail", v === null ? null : String(v));
+    else if (name === "label") attr(bar, "aria-label", v === null || v === "" ? null : String(v));
+    bar.$show();
   },
   // A tour step's title or text.
   tourText(el, v, name) {
@@ -3871,6 +3974,9 @@ const listen = (el, route, capture, control, fire) => {
       if (!crossed(el, e)) fire(rec([bool(el.getAttribute("aria-pressed") !== "true")]));
     }), capture);
     else if (control === CONTROL.Disclosure) el.addEventListener("toggle", () => fire(rec([bool(el.open)])), capture);
+    else if (control === CONTROL.Splitter) {
+      el.addEventListener("viso-split", (e) => fire(rec([e.detail])), capture);
+    }
     else if (control === CONTROL.Tour) {
       touring(el);
       el.addEventListener("viso-tour", (e) => fire(rec([e.detail === null ? null : BigInt(e.detail)])), capture);
@@ -4197,6 +4303,10 @@ const sync = (el, control, value) => {
   else if (control === CONTROL.Disclosure) el.open = truth(v);
   else if (control === CONTROL.Accordion) P.sections(el, v);
   else if (control === CONTROL.Tour) P.tour(el, v);
+  else if (control === CONTROL.Splitter) {
+    const bar = el.querySelector(":scope > .vx-split-bar");
+    if (bar && value) P.split(bar, v, "at");
+  }
   else if (control === CONTROL.Dialog || control === CONTROL.Toast || control === CONTROL.Sheet) P.layer(el, v);
   else if (control === CONTROL.Slider) el.value = v === null ? el.min : String(v);
   else if (control === CONTROL.Number) P.number(el, v);

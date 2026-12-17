@@ -633,6 +633,11 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-tool-more > svg { width: 16px; height: 16px; }
 .vx-popover.vx-tool-panel { flex-direction: column; padding: 4px; background: var(--colors-surface, #fff); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
 .vx-popover.vx-tool-panel:popover-open { display: flex; }
+.vx-leaf.vx-split-bar { flex: 0 0 6px; width: auto; height: auto; align-self: stretch; background: var(--colors-outline, #ccc); cursor: col-resize; touch-action: none; }
+.vx-split-bar[data-axis=column] { cursor: row-resize; }
+.vx-split-bar:hover { background: var(--colors-muted, #999); }
+.vx-split-bar.vx-dragging { background: var(--colors-primary, #36c); }
+.vx-split-bar:focus-visible { outline: 2px solid var(--colors-primary, #36c); outline-offset: -2px; }
 .vx-popover.vx-tour-bubble { box-sizing: border-box; width: 280px; padding: 14px; gap: 8px; flex-direction: column; background: var(--colors-background, #fff); border: 1px solid color-mix(in srgb, var(--colors-primary, #36c) 60%, transparent); border-radius: 10px; }
 .vx-popover.vx-tour-bubble:popover-open { display: flex; }
 .vx-tour-title { font-size: 16px; font-weight: 600; }

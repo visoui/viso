@@ -107,6 +107,8 @@ impl Drive for Control {
             | ControlKind::Section
             | ControlKind::Tour
             | ControlKind::TourStep
+            | ControlKind::Splitter
+            | ControlKind::SplitBar
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

@@ -121,6 +121,7 @@ mod sparse;
 pub mod speed_dial;
 pub mod spinner;
 pub mod split_button;
+pub mod splitter;
 pub mod state;
 #[cfg(feature = "hot-reload")]
 pub mod state_origin;

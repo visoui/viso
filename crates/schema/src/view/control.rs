@@ -324,11 +324,18 @@ pub enum ControlKind {
     /// in a bubble beside it while the tour's `step` names its place among
     /// the tour's steps; parts the framework builds inside it.
     TourStep = 80,
+    /// `Splitter`: two panes and a bar between them that the pointer or the
+    /// keys move. Reports where the bar stands after each move.
+    Splitter = 81,
+    /// The bar between a `Splitter`'s two panes, which the compiler puts
+    /// there: it reads its splitter's `at`, `axis`, `label` and minimums and
+    /// sizes the panes; parts the framework wires on it.
+    SplitBar = 82,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 81] = [
+    pub const ALL: [ControlKind; 83] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -410,6 +417,8 @@ impl ControlKind {
         ControlKind::Section,
         ControlKind::Tour,
         ControlKind::TourStep,
+        ControlKind::Splitter,
+        ControlKind::SplitBar,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -481,6 +490,7 @@ impl ControlKind {
             "Accordion" => ControlKind::Accordion,
             "Tour" => ControlKind::Tour,
             "TourStep" => ControlKind::TourStep,
+            "Splitter" => ControlKind::Splitter,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -555,6 +565,8 @@ impl ControlKind {
                 | ControlKind::Section
                 | ControlKind::Tour
                 | ControlKind::TourStep
+                | ControlKind::Splitter
+                | ControlKind::SplitBar
                 | ControlKind::Banner
                 | ControlKind::EmptyState
                 | ControlKind::SearchField
@@ -615,6 +627,7 @@ impl ControlKind {
                 | ControlKind::SpeedDial
                 | ControlKind::Toolbar
                 | ControlKind::Tour
+                | ControlKind::Splitter
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
@@ -662,6 +675,8 @@ impl ControlKind {
                     | ControlKind::Section
                     | ControlKind::Tour
                     | ControlKind::TourStep
+                    | ControlKind::Splitter
+                    | ControlKind::SplitBar
                     | ControlKind::Skeleton
                     | ControlKind::Placeholder
                     | ControlKind::Banner
@@ -716,6 +731,7 @@ impl ControlKind {
                     | ControlKind::Rating
                     | ControlKind::Accordion
                     | ControlKind::Tour
+                    | ControlKind::Splitter
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -903,6 +919,7 @@ impl ControlKind {
             | (ControlKind::Disclosure, "expanded")
             | (ControlKind::Accordion | ControlKind::Section, "open")
             | (ControlKind::Tour | ControlKind::TourStep, "step")
+            | (ControlKind::Splitter | ControlKind::SplitBar, "at")
             | (
                 ControlKind::Dialog | ControlKind::Sheet | ControlKind::Toast | ControlKind::Popup,
                 "open",
@@ -1107,6 +1124,10 @@ impl ControlKind {
             (ControlKind::Slider | ControlKind::RangeSlider, "marks") => ControlInput::Marks,
             (ControlKind::Slider | ControlKind::RangeSlider, "axis") => ControlInput::Axis,
             (ControlKind::RangeSlider, "min_gap") => ControlInput::FillOrigin,
+            (ControlKind::Splitter | ControlKind::SplitBar, "axis") => ControlInput::Axis,
+            (ControlKind::Splitter | ControlKind::SplitBar, "min_lead") => ControlInput::Min,
+            (ControlKind::Splitter | ControlKind::SplitBar, "min_trail") => ControlInput::Max,
+            (ControlKind::Splitter | ControlKind::SplitBar, "label") => ControlInput::Caption,
             (ControlKind::RangeSlider, "thumb_labels")
             | (ControlKind::Breadcrumb, "steps")
             | (ControlKind::Timeline, "events")
@@ -1268,6 +1289,8 @@ impl ControlKind {
             ControlKind::Section => "Section",
             ControlKind::Tour => "Tour",
             ControlKind::TourStep => "TourStep",
+            ControlKind::Splitter => "Splitter",
+            ControlKind::SplitBar => "SplitBar",
         }
     }
 

@@ -263,6 +263,9 @@ class Store {
   touring(el) {
     touring(el);
   }
+  splitting(el) {
+    splitting(el);
+  }
   sheet(el) {
     sheet(el);
   }
@@ -385,6 +388,7 @@ export const show = {
   sections: P.sections,
   tour: P.tour,
   tourText: P.tourText,
+  split: P.split,
   skeleton: P.skeleton,
   loading: P.loading,
   notice: P.notice,

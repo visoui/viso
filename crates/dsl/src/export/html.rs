@@ -135,6 +135,10 @@ pub(super) enum Wire {
     /// Makes the element a tour: its steps show their bubbles one at a
     /// time, whose buttons and keys report the step to show.
     Tour,
+    /// Makes the element a splitter's bar: the pointer and the keys move it
+    /// between the panes either side, which it sizes, and its splitter
+    /// reports where it stands.
+    Splitter,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -265,6 +269,8 @@ pub(super) enum Prop {
     TourAt,
     /// A tour step's `title` or `text`.
     TourText(&'static str),
+    /// A splitter bar's `at`, `axis`, `label`, `min_lead` or `min_trail`.
+    Split(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
     Skeleton(&'static str),
     /// A placeholder's `loading` or `label`.
@@ -3077,6 +3083,64 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
     /// Writes a tour step as what it holds with its bubble before it: a
     /// popover dialog named by the step's title, saying its text, with the
     /// count its tour fills in and Skip, Back and Next buttons.
+    fn split_bar(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-split-bar".to_owned());
+        el.attr("role", "separator");
+        el.attr("tabindex", "0");
+        wires.push(Wire::Splitter);
+        let fixed = self.bind(
+            wires,
+            control.value,
+            Prop::Split("at"),
+            "where the bar stands",
+            at,
+        );
+        if let Some(Fixed::Value(Value::Agg(place))) = fixed
+            && let Some(v) = place.fields.first().and_then(Value::as_float)
+        {
+            el.attr("data-kind", &place.tag.to_string());
+            el.attr("data-at", &v.to_string());
+        }
+        let axis = self.bind(wires, control.axis, Prop::Split("axis"), "the axis", at);
+        if axis.and_then(|f| f.int()) == Some(1) {
+            el.attr("data-axis", "column");
+        }
+        let mut least = |this: &mut Self, entry, name, attr| {
+            if let Some(v) = this
+                .bind(
+                    wires,
+                    entry,
+                    Prop::Split(name),
+                    "the least a pane keeps",
+                    at,
+                )
+                .and_then(|f| f.float())
+            {
+                el.attr(attr, &v.to_string());
+            }
+        };
+        least(self, control.min, "min_lead", "data-min-lead");
+        least(self, control.max, "min_trail", "data-min-trail");
+        if let Some(label) = self.bind(
+            wires,
+            control.caption,
+            Prop::Split("label"),
+            "the label",
+            at,
+        ) {
+            let label = label.text();
+            if !label.is_empty() {
+                el.attr("aria-label", &label);
+            }
+        }
+    }
+
     fn tour_step(
         &mut self,
         control: &Control,
@@ -4312,6 +4376,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 }
             }
             ControlKind::TourStep => self.tour_step(control, el, wires, at),
+            // Its bar moves between its panes and reports for it.
+            ControlKind::Splitter => el.classes.push("vx-splitter".to_owned()),
+            ControlKind::SplitBar => self.split_bar(control, el, wires, at),
             ControlKind::Disclosure => {
                 if let Some(fixed) = self.bind(
                     wires,

@@ -26,7 +26,7 @@ kinds! {
     RangeCalendar, DateRangePicker,
     SearchField, CodeField, ColorPicker, RouterView, Image, Svg, Icon, Video, CameraView,
     ProgressBar, ProgressRing, Spinner, Skeleton, Placeholder, Banner, EmptyState, Timeline, Badge, Avatar, LevelMeter, NeedleMeter, QrCode, ShaderView, Tabs,
-    NavigationStack, Disclosure, Accordion, Modal, Sheet, Toast, Popup, Tooltip, Tour, TourStep, Menu, ContextMenu, MenuItem,
+    NavigationStack, Disclosure, Accordion, Splitter, Modal, Sheet, Toast, Popup, Tooltip, Tour, TourStep, Menu, ContextMenu, MenuItem,
     Separator, MenuBar, RadioGroup, SegmentedControl, FocusScope,
     KeyShortcut, SystemButtonsRoom, WindowDragArea, VirtualList,
 }

@@ -848,6 +848,65 @@ fn a_toolbar_button_says_what_it_does_after_a_rest() {
     assert!(shows(&app, tip), "the bubble after the rest");
 }
 
+/// The splitter page's bars move under a drag and the keys, and their
+/// readouts say where they stand.
+#[test]
+fn the_splitters_bars_move_and_say_where_they_stand() {
+    let mut script = opened("splitter", 1180, 1100);
+    let app = drive(&script);
+    assert_eq!(readout(&app, "split at"), "35.0%");
+    assert_eq!(readout(&app, "console"), "120.0dp from the end");
+    let store = app.store();
+    let root = app.root().expect("mounted");
+    let bar = find(store, root, Some(Role::Separator), "Sidebar and content").expect("the bar");
+    let sidebar = find(store, root, Some(Role::Region), "Sidebar").expect("the sidebar");
+    let width = store.world(sidebar).w;
+    let r = store.world(bar);
+    let at = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    script.push(mouse(at, PointerButtons::NONE, PointerPhase::Moved));
+    script.push(mouse(at, PointerButtons::PRIMARY, PointerPhase::Down));
+    script.push(mouse(
+        (at.0 + 100.0, at.1),
+        PointerButtons::PRIMARY,
+        PointerPhase::Moved,
+    ));
+    script.push(mouse(
+        (at.0 + 100.0, at.1),
+        PointerButtons::PRIMARY,
+        PointerPhase::Up,
+    ));
+    script.extend(frames(2));
+    let app = drive(&script);
+    shoot(&app, "splitter");
+    let store = app.store();
+    let sidebar = find(
+        store,
+        app.root().expect("mounted"),
+        Some(Role::Region),
+        "Sidebar",
+    )
+    .unwrap();
+    assert!(
+        (store.world(sidebar).w - width - 100.0).abs() < 1.0,
+        "the sidebar grew by the drag"
+    );
+    assert_ne!(readout(&app, "split at"), "35.0%", "the readout follows");
+    script.extend(key(KeyCode::Home));
+    let app = drive(&script);
+    let store = app.store();
+    let sidebar = find(
+        store,
+        app.root().expect("mounted"),
+        Some(Role::Region),
+        "Sidebar",
+    )
+    .unwrap();
+    assert!(
+        (store.world(sidebar).w - 80.0).abs() < 1.0,
+        "Home: the sidebar's least"
+    );
+}
+
 /// The tour walks its steps in a bubble beside each, and Done reports it
 /// finished.
 #[test]

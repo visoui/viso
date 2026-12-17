@@ -187,6 +187,49 @@ fn an_accordions_disclosures_become_its_sections() {
 }
 
 #[test]
+fn a_splitters_bar_stands_between_its_two_panes() {
+    let lowered = lower_view(
+        "Splitter {\n at: SplitAt::start(120dp)\n axis: column\n label: \"Panes\"\n Column { }\n Column { }\n }",
+    );
+    assert!(lowered.unmounted.is_empty(), "{:?}", lowered.unmounted);
+    let UiItem::Node(splitter) = &lowered.tree.items[0] else {
+        panic!("expected a node");
+    };
+    let controls: Vec<ControlKind> = splitter
+        .children
+        .iter()
+        .map(|item| match item {
+            UiItem::Node(n) => n.control,
+            other => panic!("expected a node, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(controls[1], ControlKind::SplitBar, "{controls:?}");
+    assert_eq!(controls.len(), 3);
+    let UiItem::Node(bar) = &splitter.children[1] else {
+        unreachable!()
+    };
+    let reads: Vec<&str> = bar.control_reads.iter().map(|(n, ..)| n.as_str()).collect();
+    for read in ["at", "axis", "label"] {
+        assert!(reads.contains(&read), "{read}: {reads:?}");
+    }
+    for source in [
+        "Splitter { Column { } }",
+        "Splitter { Column { } Column { } Column { } }",
+        "Splitter { Column { } for x in [1] { Column { } } }",
+    ] {
+        let lowered = lower_view(source);
+        assert!(
+            lowered
+                .unmounted
+                .iter()
+                .any(|u| u.reason.contains("two panes")),
+            "{source}: {:?}",
+            lowered.unmounted
+        );
+    }
+}
+
+#[test]
 fn a_fill_lowers_to_the_widgets_children() {
     let column = only_node(
         "Column { children { Text { } } Fragment { children { Button { } } } \

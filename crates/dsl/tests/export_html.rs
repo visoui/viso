@@ -4236,6 +4236,79 @@ fn a_tour_exports_as_bubbles_beside_its_steps_that_walk_them_in_order() {
     );
 }
 
+const PANES: &str = r#"
+export component Panes {
+    state split: SplitAt = SplitAt::fraction(0.25)
+    state moves = 0
+    view {
+        Column {
+            width: 700dp;
+            Splitter {
+                width: 606dp
+                height: 200dp
+                label: "Panes"
+                bind at <=> split
+                min_lead: 100dp
+                min_trail: 150dp
+                on changed(e) { moves += 1 }
+                Column { Text("lead") {} }
+                Column { Text("trail") {} }
+            }
+            Button("Even") { on click { split = SplitAt::fraction(0.5) } }
+            Text("{moves}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_splitter_exports_as_panes_either_side_of_a_bar_that_moves_and_reports() {
+    let page = export(PANES, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-splitter",
+        "vx-split-bar",
+        "role=\"separator\"",
+        "aria-label=\"Panes\"",
+        "data-min-lead=\"100\"",
+        "data-min-trail=\"150\"",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["splitting(", "P.split("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const bar = document.querySelector(\".vx-split-bar\");\n\
+         const lead = () => Math.round(bar.previousElementSibling.getBoundingClientRect().width);\n\
+         const trail = () => Math.round(bar.nextElementSibling.getBoundingClientRect().width);\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const x = () => {{ const r = bar.getBoundingClientRect(); return r.left + r.width / 2; }};\n\
+         const y = () => {{ const r = bar.getBoundingClientRect(); return r.top + r.height / 2; }};\n\
+         const ptr = (type, cx) => bar.dispatchEvent(new PointerEvent(type, {{ bubbles: true, button: 0, buttons: 1, clientX: cx, clientY: y(), pointerId: 1 }}));\n\
+         const key = (k) => bar.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: k, bubbles: true }}));\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(bar.getBoundingClientRect().width, lead(), trail(), bar.getAttribute(\"aria-valuenow\")); const from = x(); ptr(\"pointerdown\", from); ptr(\"pointermove\", from + 150); ptr(\"pointerup\", from + 150); }});\n\
+         at(200, () => {{ log.push(lead(), said(), bar.getAttribute(\"aria-valuenow\")); const from = x(); ptr(\"pointerdown\", from); ptr(\"pointermove\", from - 400); ptr(\"pointerup\", from - 400); }});\n\
+         at(300, () => {{ log.push(lead()); key(\"End\"); }});\n\
+         at(400, () => {{ log.push(trail()); key(\"Home\"); key(\"ArrowRight\"); }});\n\
+         at(500, () => {{ log.push(lead()); document.querySelector(\".vx-button\").click(); }});\n\
+         at(600, () => {{ log.push(lead(), bar.getAttribute(\"aria-orientation\")); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-panes", &[], chrome);
+    assert!(
+        dom.contains("data-log=\"6/150/450/25/300/1/50/100/150/110/300/vertical\""),
+        "{dom}"
+    );
+}
+
 const TOOLS: &str = r#"
 export component Tools {
     state used = -1

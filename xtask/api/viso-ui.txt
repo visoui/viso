@@ -1425,6 +1425,13 @@ impl SpeedDial :: pub fn action( mut self, caption: impl Into<String>, run: impl
 impl SpeedDial :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> NodeId
 impl Spinner :: pub fn new(look: SpinnerLook, side: f32, color: Rgba) -> Spinner
 impl SpinnerLook :: pub fn native() -> SpinnerLook
+impl SplitAt :: pub fn sane(self) -> SplitAt
+impl SplitAt :: pub fn value(self) -> f32
+impl SplitBar :: pub fn attach( cx: &mut BuildCx<'_>, nodes: SplitNodes, style: &SplitterStyle, label: &str, min: (f32, f32), at: SplitAt, on_split: OnSplit, ) -> SplitBar
+impl SplitBar :: pub fn set(&self, states: &mut StateStore, at: SplitAt)
+impl SplitBar :: pub fn set_axis(&self, store: &mut NodeStore, axis: Axis, at: SplitAt)
+impl SplitBar :: pub fn set_label(&self, store: &mut NodeStore, label: &str)
+impl SplitBar :: pub fn set_min(&self, min: (f32, f32))
 impl SplitButton :: pub fn build_parts(&self, cx: &mut BuildCx<'_>) -> SplitParts
 impl SplitButton :: pub fn keys(mut self, keys: impl FnMut(&mut EventCx<'_>) -> bool + 'static) -> Self
 impl SplitButton :: pub fn on_click(mut self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
@@ -2515,6 +2522,10 @@ pub enum SortOrder :: Descending
 pub enum SpinnerLook
 pub enum SpinnerLook :: Arc
 pub enum SpinnerLook :: Spokes
+pub enum SplitAt
+pub enum SplitAt :: End(f32)
+pub enum SplitAt :: Fraction(f32)
+pub enum SplitAt :: Start(f32)
 pub enum StaggerFrom
 pub enum StaggerFrom :: Center
 pub enum StaggerFrom :: First
@@ -2764,6 +2775,7 @@ pub fn settle_adaptive( store: &mut NodeStore, states: &mut StateStore, bindings
 pub fn settle_states( store: &mut NodeStore, states: &mut StateStore, bindings: &mut BindingTable, computeds: &mut ComputedStore, projectors: &mut SemanticProjector, effects: &mut EffectStore, lists: &mut VirtualLists, changed: &mut Vec<StateId>, ) -> Result<u32, ReactiveCycle>
 pub fn shortcut_text(modifiers: Modifiers, key: &str) -> String
 pub fn show_loading( s: &mut StructureCx<'_>, on: bool, skeleton: NodeId, content: NodeId, fade: bool, )
+pub fn size_on(axis: Axis, main: Length, cross: Length) -> Sizing
 pub fn skeleton_circle(diameter: f32) -> Skeleton
 pub fn skeleton_lines(lines: u32, width: Length) -> Skeleton
 pub fn skeleton_rect(size: Sizing) -> Skeleton
@@ -2906,6 +2918,7 @@ pub mod snap
 pub mod speed_dial
 pub mod spinner
 pub mod split_button
+pub mod splitter
 pub mod state
 pub mod state_origin
 pub mod stepper
@@ -4040,11 +4053,24 @@ pub struct Spinner :: pub natural: Vec2
 pub struct Spinner :: pub progress: f32
 pub struct Spinner :: pub spinning: bool
 pub struct Spinner :: pub time: f32
+pub struct SplitBar(Rc<Seam>)
 pub struct SplitButton
+pub struct SplitNodes
+pub struct SplitNodes :: pub bar: NodeId
+pub struct SplitNodes :: pub lead: NodeId
+pub struct SplitNodes :: pub root: NodeId
+pub struct SplitNodes :: pub trail: NodeId
 pub struct SplitParts
 pub struct SplitParts :: pub main: Flat
 pub struct SplitParts :: pub more: Flat
 pub struct SplitParts :: pub root: NodeId
+pub struct SplitterStyle
+pub struct SplitterStyle :: pub axis: Axis
+pub struct SplitterStyle :: pub bar: BoxStyle
+pub struct SplitterStyle :: pub bar_size: f32
+pub struct SplitterStyle :: pub drag: BoxStyle
+pub struct SplitterStyle :: pub hover: BoxStyle
+pub struct SplitterStyle :: pub size: Sizing
 pub struct StackStyle
 pub struct StackStyle :: pub align: Alignment2D
 pub struct StackStyle :: pub padding: Inset
@@ -4471,6 +4497,7 @@ pub type KeyOf = Box<dyn Fn(usize) -> ItemKey>
 pub type Keys = Rc<RefCell<dyn FnMut(&mut EventCx<'_>) -> bool>>
 pub type LineNames = Vec<(Box<str>, u16)>
 pub type NoticeHandler = Box<dyn FnMut(&Notice, &mut StateStore)>
+pub type OnSplit = Rc<dyn Fn(&mut EventCx<'_>, SplitAt)>
 pub type Pick = Box<dyn FnMut(&mut EventCx<'_>, usize)>
 pub type Pick = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, bool)>>
 pub type PickSink = Box<dyn FnMut(&mut EventCx<'_>, Rgba)>

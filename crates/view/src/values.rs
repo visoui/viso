@@ -3934,6 +3934,8 @@ enum Parts {
     Rust(Rc<RefCell<Built>>),
     /// A tour step's bubble, and where the step stands.
     Tour(Rc<TourParts>),
+    /// A splitter's bar, wired on the bar node itself.
+    Split(viso_ui::splitter::SplitBar),
 }
 
 /// What a tour step keeps: its bubble, and where it stands.
@@ -3968,7 +3970,7 @@ impl Parts {
             Parts::Popup(parts) => parts.arrow.get(),
             Parts::Video(parts) => Some(parts.root()),
             Parts::Router(root) | Parts::Menu(root) | Parts::Built(root) => Some(*root),
-            Parts::Rust(_) => None,
+            Parts::Rust(_) | Parts::Split(_) => None,
         }
     }
 
@@ -4254,6 +4256,98 @@ pub(crate) fn tour_step_parts(d: &mut Delivery<'_, '_>) {
         target: node,
     });
     built.bubble.show(d.cx.store, step);
+}
+
+/// Where a `SplitAt` stands: a share, or the leading or the trailing pane's
+/// extent; an even share for anything else.
+fn split_at(value: &Value) -> viso_ui::splitter::SplitAt {
+    use viso_ui::splitter::SplitAt;
+    let (Value::Agg(agg), Some(v)) = (value, value.fields().and_then(|f| f.first())) else {
+        return SplitAt::default();
+    };
+    let v = v.as_float().unwrap_or(0.5) as f32;
+    match agg.tag {
+        1 => SplitAt::Start(v),
+        2 => SplitAt::End(v),
+        _ => SplitAt::Fraction(v),
+    }
+}
+
+/// A `SplitAt` as the view holds it.
+fn split_value(at: viso_ui::splitter::SplitAt) -> Value {
+    use viso_ui::splitter::SplitAt;
+    let tag = match at {
+        SplitAt::Fraction(_) => 0,
+        SplitAt::Start(_) => 1,
+        SplitAt::End(_) => 2,
+    };
+    Value::variant(tag, [Value::Float(f64::from(at.value()))])
+}
+
+/// A splitter's bar: it moves between the panes either side of it, inside
+/// its splitter, which reports each move.
+pub(crate) fn split_bar_parts(d: &mut Delivery<'_, '_>) {
+    use viso_ui::splitter::{SplitBar, SplitNodes, SplitterStyle};
+    let [value, axis, min, max, label] = shown!(d.showing, Value, Axis, Min, Max, Caption);
+    let at = split_at(value);
+    let axis = match axis {
+        Value::Int(1) => viso_ui::Axis::Column,
+        _ => viso_ui::Axis::Row,
+    };
+    let dp = |v: &Value| v.as_float().unwrap_or(0.0) as f32;
+    let min = (dp(min), dp(max));
+    let label = label.as_str().unwrap_or_default();
+    let bar = d.node;
+    if let Some(Parts::Split(built)) = d.parts.as_ref().filter(|p| p.live(bar, d.cx.store)) {
+        let built = built.clone();
+        built.set(d.cx.states, at);
+        built.set_min(min);
+        built.set_axis(d.cx.store, axis, at);
+        built.set_label(d.cx.store, label);
+        return;
+    }
+    let store = &*d.cx.store;
+    let Some(root) = store.parent(bar) else {
+        return;
+    };
+    let panes: Vec<NodeId> = store.arena().children(root).collect();
+    let Some(i) = panes.iter().position(|&n| n == bar) else {
+        return;
+    };
+    let (Some(&lead), Some(&trail)) = (
+        i.checked_sub(1).and_then(|j| panes.get(j)),
+        panes.get(i + 1),
+    ) else {
+        return;
+    };
+    let this = d.host.this.clone();
+    let on_split = Rc::new(move |ev: &mut viso_ui::EventCx<'_>, at| {
+        let Some(host) = this.upgrade() else { return };
+        let Ok(mut host) = host.try_borrow_mut() else {
+            return;
+        };
+        host.fire(root, EventRoute::Changed, field(split_value(at)), ev);
+    });
+    let style = SplitterStyle {
+        axis,
+        ..SplitterStyle::default()
+    };
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, root);
+    let built = SplitBar::attach(
+        &mut build,
+        SplitNodes {
+            root,
+            lead,
+            bar,
+            trail,
+        },
+        &style,
+        label,
+        min,
+        at,
+        on_split,
+    );
+    *d.parts = Some(Parts::Split(built));
 }
 
 /// Where a tour bubble's button goes.

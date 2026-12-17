@@ -1,4 +1,4 @@
-//! Panes: a splitter, a dock, a data grid, a file tree, a list beside its
+//! Panes: a dock, a data grid, a file tree, a list beside its
 //! detail and adaptive navigation.
 
 use std::cell::RefCell;
@@ -7,17 +7,14 @@ use std::rc::Rc;
 use viso::native::{Value, WidgetEvent, WidgetProperty};
 use viso::ui::adaptive::SizeClass;
 use viso::ui::{
-    Axis, BuildCx, ColorToken, Component, NodeId, Role, Semantics, SortOrder, StateValue,
-    StructureCx,
+    Axis, BuildCx, ColorToken, NodeId, Role, Semantics, SortOrder, StateValue, StructureCx,
 };
 use viso::widgets::{
-    DockNode, DockTree, NodeKey, PanelKey, SplitAt, TreeNode, adaptive_navigation, adaptive_split,
-    data_grid, dock, file_tree, grid_column, splitter,
+    DockNode, DockTree, NodeKey, PanelKey, TreeNode, adaptive_navigation, adaptive_split,
+    data_grid, dock, file_tree, grid_column,
 };
 
-use crate::kit::{
-    Events, Sample, boolean, boxed, centered, filled, int, pressable, rebuild, strong, text,
-};
+use crate::kit::{Events, Sample, boxed, centered, filled, int, pressable, rebuild, strong, text};
 
 /// A pane of `fill` holding its name over a line about it.
 fn pane(cx: &mut BuildCx<'_>, name: &str, about: &str, fill: ColorToken) {
@@ -26,67 +23,6 @@ fn pane(cx: &mut BuildCx<'_>, name: &str, about: &str, fill: ColorToken) {
         text(cx, about, 12.0, ColorToken::Muted);
     });
     cx.semantics(area, Semantics::role(Role::Region).with_label(name));
-}
-
-pub static SPLITTER_PROPS: [WidgetProperty; 1] = [WidgetProperty::new("vertical", "Bool")];
-pub static SPLITTER_EVENTS: [WidgetEvent; 1] = [WidgetEvent::new("moved", "F64")];
-
-/// Two panes and the bar between them.
-#[derive(Default)]
-pub struct SplitterSample {
-    node: Option<NodeId>,
-    events: Events,
-    vertical: bool,
-}
-
-impl SplitterSample {
-    fn make(&self, cx: &mut BuildCx<'_>) {
-        let events = self.events.clone();
-        let (axis, lead, trail) = if self.vertical {
-            (
-                Axis::Column,
-                ("Top", "Drag the bar down"),
-                ("Bottom", "or up"),
-            )
-        } else {
-            (
-                Axis::Row,
-                ("Sidebar", "Drag the bar"),
-                ("Content", "It takes the rest of the room"),
-            )
-        };
-        let split = splitter("Panes")
-            .axis(axis)
-            .at(SplitAt::Fraction(0.35))
-            .min(80.0, 80.0)
-            .panes(
-                move |cx| pane(cx, lead.0, lead.1, ColorToken::Surface),
-                move |cx| pane(cx, trail.0, trail.1, ColorToken::Background),
-            )
-            .on_change(move |ev, at| {
-                if let SplitAt::Fraction(share) = at {
-                    events.fire(ev, 0, Value::Float(f64::from(share)));
-                }
-            });
-        Component::build(&split, cx);
-    }
-}
-
-impl Sample for SplitterSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, node: NodeId, events: Events) {
-        self.node = Some(node);
-        self.events = events;
-        self.make(cx);
-    }
-
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
-        if property == 0 && boolean(value) != self.vertical {
-            self.vertical = !self.vertical;
-            if let Some(node) = self.node {
-                rebuild(cx, node, |b| self.make(b));
-            }
-        }
-    }
 }
 
 /// An editor's dock: the files beside two files open in tabs over the

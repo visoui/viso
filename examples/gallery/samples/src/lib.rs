@@ -11,11 +11,9 @@ use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 use content::{HtmlSample, MarkdownSample};
 use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
-    SplitterSample,
 };
 
 kit::rust_widgets!(
-    SplitterSample,
     DockSample,
     DataGridSample,
     FileTreeSample,
@@ -30,10 +28,6 @@ pub static NATIVES: &[&NativeLibrary] = &[&SAMPLES];
 
 /// The package's Rust widgets.
 pub static WIDGETS: &[WidgetImpl] = &[
-    WidgetImpl {
-        name: "SplitterSample",
-        new: || Box::<SplitterSample>::default(),
-    },
     WidgetImpl {
         name: "DockSample",
         new: || Box::<DockSample>::default(),
@@ -73,9 +67,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
     traits: &[],
     derives: &[],
     widgets: &[
-        NativeWidget::rust("SplitterSample")
-            .properties(&[&panes::SPLITTER_PROPS])
-            .events(&[&panes::SPLITTER_EVENTS]),
         NativeWidget::rust("DockSample"),
         NativeWidget::rust("DataGridSample")
             .properties(&[&panes::GRID_PROPS])
@@ -114,11 +105,6 @@ mod tests {
     #[test]
     fn every_sample_builds_and_takes_its_properties() {
         let samples: Vec<(&str, Box<dyn Sample>, Vec<Value>)> = vec![
-            (
-                "splitter",
-                Box::<super::SplitterSample>::default(),
-                vec![Value::Int(1)],
-            ),
             ("dock", Box::<super::DockSample>::default(), vec![]),
             (
                 "data grid",

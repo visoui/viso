@@ -232,6 +232,7 @@ export record DateChanged { value: Date }
 export record TimeChanged { value: Time }
 export record DateRangeChanged { value: DateRange }
 export record ValueRangeChanged { value: ValueRange }
+export record SplitChanged { value: SplitAt }
 // A system back action about to pop a `RouterView`'s page.
 export record BackRequest {}
 
@@ -310,6 +311,10 @@ export record DateTime { date: Date; time: Time }
 export record DateRange { start: Date; end: Date }
 // The stretch from `low` to `high` a `RangeSlider` picks.
 export record ValueRange { low: F32; high: F32 }
+// Where a `Splitter`'s bar stands: the leading pane's share of the room the
+// panes divide, or the leading or the trailing pane's extent, kept as the
+// splitter resizes.
+export enum SplitAt { fraction(F32); start(Dp); end(Dp) }
 
 // Assets: only `asset("…")` makes an `ImageAsset` (a raster), which an `Image`
 // shows, an `SvgAsset`, which an `Svg` shows, a `VideoAsset` (MP4,
