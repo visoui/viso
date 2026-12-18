@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, drive_scripted};
+use viso::__test_support::{DrivenApp, drive_scripted, drive_scripted_frames};
 use viso::platform::{
     Modifiers, PointerButtons, PointerId, PointerKind, PointerPhase, RawEvent, RawPointer, WindowId,
 };
@@ -81,23 +81,25 @@ fn redraw() -> RawEvent {
 }
 
 /// A finger rising `per_frame` points a frame for `frames` frames from
-/// (100, 400), then held still `still` frames, then lifted.
+/// (100, 400), then held still `still` frames, then lifted in the frame of
+/// its last move, as a flick lifts while still moving. The run plays its
+/// script before the frames the app asks for, so no frame falls between
+/// the last move and the lift; then it has frames enough to come to rest.
 fn flick(per_frame: f32, frames: usize, still: usize) -> DrivenApp<ListApp> {
     let mut script = vec![redraw(), redraw(), finger(100.0, 400.0, PointerPhase::Down)];
-    script.push(redraw());
     let mut y = 400.0;
     for _ in 0..frames {
         y -= per_frame;
-        script.push(finger(100.0, y, PointerPhase::Moved));
         script.push(redraw());
+        script.push(finger(100.0, y, PointerPhase::Moved));
     }
     for _ in 0..still {
-        script.push(finger(100.0, y, PointerPhase::Moved));
         script.push(redraw());
+        script.push(finger(100.0, y, PointerPhase::Moved));
     }
     script.push(finger(100.0, y, PointerPhase::Up));
     script.push(redraw());
-    drive_scripted::<ListApp>(script, STEP)
+    drive_scripted_frames::<ListApp>(script, STEP, 600)
 }
 
 fn offset(app: &DrivenApp<ListApp>) -> f32 {

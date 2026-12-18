@@ -7,7 +7,7 @@
 use std::cell::Cell;
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, drive_scripted};
+use viso::__test_support::{DrivenApp, drive_scripted_frames};
 use viso::platform::{
     Modifiers, PointerButtons, PointerId, PointerKind, PointerPhase, RawEvent, RawPointer, WindowId,
 };
@@ -90,7 +90,8 @@ fn redraw() -> RawEvent {
 }
 
 /// A finger pulling the list down `travel` points over ten frames from the
-/// top, lifted, then `after` frames.
+/// top, lifted, then `after` frames. The run is the script's frames alone:
+/// a refreshing arc (off Apple systems) asks for a frame every frame.
 fn pull(travel: f32, after: usize, ends_at_once: bool) -> DrivenApp<FeedApp> {
     ASKED.with(|a| a.set(0));
     ENDS_AT_ONCE.with(|e| e.set(ends_at_once));
@@ -106,7 +107,7 @@ fn pull(travel: f32, after: usize, ends_at_once: bool) -> DrivenApp<FeedApp> {
     }
     script.push(finger(50.0 + travel, PointerPhase::Up));
     script.extend(std::iter::repeat_n(redraw(), after));
-    drive_scripted::<FeedApp>(script, STEP)
+    drive_scripted_frames::<FeedApp>(script, STEP, 0)
 }
 
 fn list(app: &DrivenApp<FeedApp>) -> NodeId {
