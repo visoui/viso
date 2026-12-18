@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use viso_ui::{Controls, EventCx};
+use viso_ui::{Controls, EventCx, StateWriter};
 
 use super::model::{NodeKey, SelectOp, TreeNode};
 use super::tree::Tree;
@@ -67,6 +67,39 @@ impl FileTreeHandle {
     /// again. A node handed over again under its key keeps its state.
     pub fn set_children(self, ev: &mut EventCx<'_>, key: NodeKey, children: Vec<TreeNode>) {
         self.with(ev, |tree, ev| tree.set_children(ev, key, children));
+    }
+
+    /// Replace every node with `roots`, as code tells it: a node handed over
+    /// again under its key keeps its open and selected state, so the rows
+    /// that stay keep their place, and nothing is reported.
+    pub fn set_roots(self, w: &mut dyn StateWriter, roots: Vec<TreeNode>) {
+        if let Some(parts) = w.control::<FileTreeParts>(self.0) {
+            parts.0.replace(w, roots);
+        }
+    }
+
+    /// Select exactly `keys` (the last of them in a single selection), as
+    /// code tells it: nothing is reported.
+    pub fn set_selected(self, w: &mut dyn StateWriter, keys: &[NodeKey]) {
+        if let Some(parts) = w.control::<FileTreeParts>(self.0) {
+            parts.0.set_selected_keys(w, keys);
+        }
+    }
+
+    /// Open exactly the folders `keys` names, as code tells it: nothing is
+    /// reported, and a folder whose children have not come does not ask for
+    /// them.
+    pub fn set_open(self, w: &mut dyn StateWriter, keys: &[NodeKey]) {
+        if let Some(parts) = w.control::<FileTreeParts>(self.0) {
+            parts.0.set_open_keys(w, keys);
+        }
+    }
+
+    /// The open folders' keys.
+    pub fn open_keys(self, cx: &impl Controls) -> Vec<NodeKey> {
+        cx.control::<FileTreeParts>(self.0)
+            .map(|parts| parts.0.open_keys())
+            .unwrap_or_default()
     }
 
     /// The selected keys, in the order they were selected.

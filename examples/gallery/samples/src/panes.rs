@@ -5,9 +5,7 @@ use std::rc::Rc;
 
 use viso::native::{Value, WidgetEvent, WidgetProperty};
 use viso::ui::{Axis, BuildCx, ColorToken, NodeId, Role, Semantics, SortOrder, StructureCx};
-use viso::widgets::{
-    DockNode, DockTree, NodeKey, PanelKey, TreeNode, data_grid, dock, file_tree, grid_column,
-};
+use viso::widgets::{DockNode, DockTree, PanelKey, data_grid, dock, grid_column};
 
 use crate::kit::{Events, Sample, boxed, centered, int, rebuild, strong, text};
 
@@ -168,81 +166,6 @@ impl Sample for DataGridSample {
         let rows = if rows == 0 { DEFAULT_ROWS } else { rows };
         if rows != self.rows {
             self.rows = rows;
-            if let Some(node) = self.node {
-                rebuild(cx, node, |b| self.make(b));
-            }
-        }
-    }
-}
-
-pub static TREE_PROPS: [WidgetProperty; 1] = [WidgetProperty::new("project", "String")];
-
-/// A project's files in a tree, its sources open.
-#[derive(Default)]
-pub struct FileTreeSample {
-    node: Option<NodeId>,
-    project: String,
-}
-
-impl FileTreeSample {
-    fn make(&self, cx: &mut BuildCx<'_>) {
-        file_tree(project_tree(&self.project))
-            .open(NodeKey(100))
-            .open(NodeKey(101))
-            .open(NodeKey(102))
-            .build(cx);
-    }
-}
-
-fn project_tree(name: &str) -> Vec<TreeNode> {
-    let mut key = 0;
-    let mut next = || {
-        key += 1;
-        NodeKey(key)
-    };
-    let mut file = |label: &str| TreeNode::file(next(), label);
-    let (main, lib, cargo, readme) = (
-        file("main.rs"),
-        file("lib.rs"),
-        file("Cargo.toml"),
-        file("README.md"),
-    );
-    let widgets = vec![file("button.rs"), file("slider.rs"), file("toggle.rs")];
-    let icons = vec![file("logo.svg"), file("search.svg")];
-    let fonts = vec![file("NotoSans-Regular.ttf")];
-    vec![TreeNode::dir(
-        NodeKey(100),
-        if name.is_empty() { "project" } else { name },
-        vec![
-            TreeNode::dir(
-                NodeKey(101),
-                "src",
-                vec![TreeNode::dir(NodeKey(102), "widgets", widgets), lib, main],
-            ),
-            TreeNode::dir(
-                NodeKey(103),
-                "assets",
-                vec![
-                    TreeNode::dir(NodeKey(104), "icons", icons),
-                    TreeNode::dir(NodeKey(105), "fonts", fonts),
-                ],
-            ),
-            cargo,
-            readme,
-        ],
-    )]
-}
-
-impl Sample for FileTreeSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, node: NodeId, _events: Events) {
-        self.node = Some(node);
-        self.make(cx);
-    }
-
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
-        let project = crate::kit::string(value);
-        if property == 0 && project != self.project {
-            self.project = project;
             if let Some(node) = self.node {
                 rebuild(cx, node, |b| self.make(b));
             }

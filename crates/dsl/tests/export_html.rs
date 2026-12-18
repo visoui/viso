@@ -4509,6 +4509,79 @@ fn adaptive_navigation_exports_as_a_strip_beside_the_page_selected() {
     );
 }
 
+const FILES: &str = r#"
+export component Files {
+    state files: List<TreeEntry> = [
+        TreeEntry { key: 1, label: "src", folder: true },
+        TreeEntry { key: 2, label: "main.rs", parent: Some(1) },
+        TreeEntry { key: 3, label: "lib.rs", parent: Some(1) },
+        TreeEntry { key: 4, label: "assets", folder: true, loaded: false },
+        TreeEntry { key: 5, label: "README.md" },
+    ]
+    state picked: List<I64> = []
+    state opened: List<I64> = [1]
+    state shown: I64 = 0
+    state loads = 0
+    view {
+        Column {
+            FileTree(files) {
+                height: 200dp
+                label: "Files"
+                bind selected <=> picked
+                bind open <=> opened
+                on activated(key) { shown = key }
+                on load(key) {
+                    loads += 1
+                    files.push(TreeEntry { key: 6, label: "logo.svg", parent: Some(key) })
+                }
+            }
+            Button("Pick lib") { on click { picked = [3] } }
+            Text("{picked.len()} {opened.len()} {shown} {loads}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_file_tree_exports_as_rows_that_select_open_and_load() {
+    let page = export(FILES, false).unwrap();
+    let index = &page.index;
+    for want in ["vx-file-tree", "role=\"tree\""] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["treeing(", "P.tree("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const tree = document.querySelector(\".vx-file-tree\");\n\
+         const rows = () => [...tree.querySelectorAll(\".vx-tree-row\")].map((r) => r.textContent + (r.getAttribute(\"aria-selected\") === \"true\" ? \"*\" : \"\")).join(\",\");\n\
+         const row = (label) => [...tree.querySelectorAll(\".vx-tree-row\")].find((r) => r.textContent === label);\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const key = (k) => tree.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: k, bubbles: true }}));\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(rows(), row(\"main.rs\").getAttribute(\"aria-level\"), tree.getAttribute(\"aria-label\")); row(\"README.md\").click(); }});\n\
+         at(200, () => {{ log.push(rows(), said()); key(\"Enter\"); }});\n\
+         at(300, () => {{ log.push(said()); row(\"src\").querySelector(\".vx-tree-chevron\").dispatchEvent(new MouseEvent(\"click\", {{ bubbles: true }})); }});\n\
+         at(400, () => {{ log.push(rows(), said()); row(\"assets\").click(); key(\"ArrowRight\"); }});\n\
+         at(500, () => {{ log.push(rows(), said()); document.querySelector(\".vx-button\").click(); }});\n\
+         at(600, () => {{ log.push(rows()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-file-tree", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"src,main.rs,lib.rs,assets,README.md/2/Files/src,main.rs,lib.rs,assets,README.md*/1 1 0 0/1 1 5 0/src,assets,README.md*/1 0 5 0/src,assets*,logo.svg,README.md/1 1 5 1/src,assets,logo.svg,README.md\""
+        ),
+        "{dom}"
+    );
+}
+
 const DOCUMENTS: &str = r###"
 export component Documents {
     state notes = "# Plan\n\nSome *soft* and **firm** words, `code` and [a link](https://example.com).\n\n- [ ] Write\n- [x] Read\n  1. nested\n\n> quoted\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n```rust\nfn main() {{}}\n```\n"

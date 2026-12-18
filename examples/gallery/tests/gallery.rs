@@ -989,6 +989,46 @@ fn adaptive_navigation_turns_its_pages_and_becomes_a_bar_when_narrow() {
     );
 }
 
+/// The file tree page nests its flat entries, writes back what the user
+/// selects and opens, reports the file opened and loads a folder's
+/// thousand entries as it first opens.
+#[test]
+fn the_file_tree_selects_opens_and_loads_a_folder() {
+    let row = |app: &DrivenApp<Gallery>, label: &str| {
+        find(
+            app.store(),
+            app.root().expect("mounted"),
+            Some(Role::TreeItem),
+            label,
+        )
+    };
+    let click_row = |script: &mut Vec<RawEvent>, label: &str| {
+        let app = drive(script);
+        let node = row(&app, label).unwrap_or_else(|| panic!("no row `{label}`"));
+        let r = app.store().world(node);
+        script.extend(click((r.x + r.w * 0.5, r.y + r.h * 0.5)));
+    };
+    let mut script = opened("file_tree", 1180, 900);
+    let app = drive(&script);
+    for label in ["viso", "src", "widgets", "button.rs", "assets", "README.md"] {
+        assert!(row(&app, label).is_some(), "{label}");
+    }
+    assert!(row(&app, "logo.svg").is_none(), "under a closed folder");
+    assert_eq!(readout(&app, "open folders"), "3");
+    click_row(&mut script, "README.md");
+    script.extend(key(KeyCode::Enter));
+    let app = drive(&script);
+    assert_eq!(readout(&app, "selected"), "1");
+    assert_eq!(readout(&app, "opened"), "README.md");
+    click_row(&mut script, "generated");
+    script.extend(key(KeyCode::Right));
+    let app = drive(&script);
+    shoot(&app, "file-tree");
+    assert_eq!(readout(&app, "open folders"), "4");
+    assert!(row(&app, "part_0.rs").is_some(), "the entries that came");
+    assert!(row(&app, "part_999.rs").is_none(), "virtual: not mounted");
+}
+
 /// The documents page renders its Markdown and HTML as headings and text,
 /// and a task box ticked in the document rewrites the source it shows.
 #[test]

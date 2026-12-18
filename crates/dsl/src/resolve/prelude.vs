@@ -362,6 +362,16 @@ export record ToolbarTool {
     priority: I32 = 0
     enabled: Bool = true
 }
+// An entry of a `FileTree`: its key, what its row shows, the folder it
+// stands in (`None` for a root), whether it is a folder, and, for a folder
+// with no entries yet, whether they come only when it first opens (`load`).
+export record TreeEntry {
+    key: I64
+    label: String
+    parent: Option<I64> = None
+    folder: Bool = false
+    loaded: Bool = true
+}
 // A destination of an `AdaptiveNavigation`: its caption, and the icon
 // above or beside it.
 export record NavigationDestination {

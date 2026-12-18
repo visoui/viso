@@ -144,6 +144,9 @@ pub(super) enum Wire {
     /// Makes the element an adaptive split: its panes stand side by side or
     /// one in front of the other by the size class at it.
     Adaptive,
+    /// Makes the element a file tree, showing first what the view fixes:
+    /// each property's name and its value as script.
+    Tree(Vec<(&'static str, String)>),
     /// Makes the element adaptive navigation: its destinations' strip a
     /// bar, a rail or a sidebar by the size class at it, beside the page of
     /// the one selected.
@@ -286,6 +289,9 @@ pub(super) enum Prop {
     /// One of an adaptive navigation's: the destination selected, or the
     /// destinations it offers.
     Nav(&'static str),
+    /// One of a file tree's: its entries, the keys selected, the folders
+    /// open, whether several can be selected, or its name.
+    Tree(&'static str),
     /// A document's `source`, `selectable`, `font_size` or `color`.
     Document(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
@@ -858,7 +864,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 }
                 return None;
             }
-            (_, ControlKind::Rust) if document_format(node).is_some() => {}
+            (_, ControlKind::Rust) if document_format(node).is_some() || is_file_tree(node) => {}
             (NodeKind::Component, _) | (_, ControlKind::Router | ControlKind::Rust) => {
                 self.need(
                     Need::Unsupported,
@@ -3157,6 +3163,53 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         }
     }
 
+    /// Writes a file tree: the page script lays its rows out from its
+    /// entries, the folders open and the keys selected, and reports what the
+    /// user changes, opens and asks for.
+    fn file_tree(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-file-tree".to_owned());
+        el.attr("role", "tree");
+        el.attr("tabindex", "0");
+        let Some(rust) = control.rust.as_deref() else {
+            wires.push(Wire::Tree(Vec::new()));
+            return;
+        };
+        let mut fixed = Vec::new();
+        for &(place, entry) in &rust.properties {
+            let Some(&name) = TREE_PROPERTIES.get(usize::from(place)) else {
+                continue;
+            };
+            if let Some(Fixed::Value(value)) =
+                self.bind(wires, Some(entry), Prop::Tree(name), "the tree", at)
+                && let Ok(js) = super::script::literal(&value)
+            {
+                fixed.push((name, js));
+            }
+        }
+        for &(place, handler) in &rust.events {
+            let route = match place {
+                0 => EventRoute::SelectedChanged,
+                1 => EventRoute::Changed,
+                2 => EventRoute::Submitted,
+                3 => EventRoute::Refresh,
+                _ => continue,
+            };
+            wires.push(Wire::On {
+                route,
+                handler,
+                capture: false,
+                kind: ControlKind::Rust,
+            });
+        }
+        wires.push(Wire::Tree(fixed));
+    }
+
     /// Writes an adaptive navigation's strip: a tab list of its destinations,
     /// each its icon and its caption, which the page script arranges and
     /// selects by.
@@ -4313,6 +4366,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         };
         if let Some(format) = document_format(node) {
             self.document(control, format, el, decls, wires, at);
+        }
+        if is_file_tree(node) {
+            self.file_tree(control, el, wires, at);
         }
         match control.kind {
             ControlKind::Label | ControlKind::Button => {
@@ -6885,6 +6941,14 @@ fn corner_radius(value: &Value) -> String {
 
 /// The own properties of the standard documents, by place.
 const DOCUMENT_PROPERTIES: [&str; 4] = ["source", "selectable", "font_size", "color"];
+
+/// A file tree's own properties, in the schema's order.
+const TREE_PROPERTIES: [&str; 5] = ["entries", "selected", "open", "multi", "label"];
+
+/// Whether `node` is the standard file tree.
+fn is_file_tree(node: &UiNode) -> bool {
+    node.control == ControlKind::Rust && node.type_name == "FileTree"
+}
 
 /// What a standard document's source reads as: `markdown` or `html`; none
 /// for any other node.

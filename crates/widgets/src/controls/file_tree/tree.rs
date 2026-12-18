@@ -11,9 +11,9 @@
 use std::cell::{Cell, RefCell};
 
 use viso_ui::virtual_list::{ItemKey, set_item_count};
-use viso_ui::{EventCx, NodeId, NodeStore, StateId, StateValue, StructureCx};
+use viso_ui::{BuildCx, EventCx, NodeId, NodeStore, StateId, StateValue, StateWriter, StructureCx};
 
-use super::build::restyle_row;
+use super::build::{build_row, restyle_row};
 use super::model::{Forest, NodeKey, SelectOp, TreeNode};
 use super::{FileTreeStyle, SelectMode};
 
@@ -59,6 +59,7 @@ pub(super) struct Handlers {
     pub(super) on_select: Option<OnSelect>,
     pub(super) on_activate: Option<OnKey>,
     pub(super) on_load: Option<OnKey>,
+    pub(super) on_open: Option<OnSelect>,
 }
 
 /// One file tree's state.
@@ -81,17 +82,30 @@ pub(super) struct Tree {
     handlers: RefCell<Handlers>,
     /// Reused: the rows an open folder adds.
     scratch: RefCell<Vec<u32>>,
+    /// The keys whose rows read otherwise since they were built: the hook
+    /// builds those mounted again.
+    stale: RefCell<Vec<NodeKey>>,
 }
 
 impl Tree {
     pub(super) fn new(
         roots: Vec<TreeNode>,
         open: Vec<NodeKey>,
+        selected: &[NodeKey],
         style: FileTreeStyle,
         mode: SelectMode,
         handlers: Handlers,
     ) -> Tree {
-        let forest = Forest::new(roots, open);
+        let mut forest = Forest::new(roots, open);
+        let chosen = match mode {
+            SelectMode::Single => selected.last().map_or(&[][..], std::slice::from_ref),
+            SelectMode::Multi => selected,
+        };
+        for &key in chosen {
+            if let Some(n) = forest.find(key) {
+                forest.set_selected(n, true);
+            }
+        }
         let mut rows = Vec::new();
         forest.rows(&mut rows);
         Tree {
@@ -107,6 +121,7 @@ impl Tree {
             built: Cell::new(None),
             handlers: RefCell::new(handlers),
             scratch: RefCell::new(Vec::new()),
+            stale: RefCell::new(Vec::new()),
         }
     }
 
@@ -147,17 +162,17 @@ impl Tree {
     }
 
     /// Ask the hook for `pending`, waking it through the revision cell.
-    pub(super) fn ask(&self, ev: &mut EventCx<'_>, pending: Pending) {
+    pub(super) fn ask(&self, w: &mut dyn StateWriter, pending: Pending) {
         let Some(built) = self.built.get() else {
             self.pending.set(self.pending.get() | pending);
             return;
         };
         self.pending.set(self.pending.get() | pending);
-        let n = match ev.get(built.revision) {
+        let n = match w.read(built.revision) {
             Some(StateValue::Int(n)) => n,
             _ => 0,
         };
-        ev.set(built.revision, StateValue::Int(n.wrapping_add(1)));
+        w.set(built.revision, StateValue::Int(n.wrapping_add(1)));
     }
 
     /// Open or close the folder on row `r`. Opening one whose children have
@@ -175,6 +190,7 @@ impl Tree {
         };
         self.respan(r);
         self.ask(ev, Pending::ROWS | Pending::LOOKS);
+        self.tell_open(ev);
         if ask {
             self.load(ev, key);
         }
@@ -231,10 +247,14 @@ impl Tree {
             return;
         }
         // A folder under a closed one shows no rows yet: its state waits.
-        let ask = {
+        let (changed, ask) = {
             let mut forest = self.forest.borrow_mut();
-            forest.set_open(n, open) && open && forest.ask_children(n)
+            let changed = forest.set_open(n, open);
+            (changed, changed && open && forest.ask_children(n))
         };
+        if changed {
+            self.tell_open(ev);
+        }
         if ask {
             self.load(ev, key);
         }
@@ -386,21 +406,100 @@ impl Tree {
             return;
         };
         if self.forest.borrow_mut().open_above(n) {
-            let forest = self.forest.borrow();
-            let mut rows = self.rows.borrow_mut();
-            forest.rows(&mut rows);
-            let refind = |at: Option<(u32, usize)>| {
-                at.and_then(|(m, _)| rows.iter().position(|&x| x == m).map(|i| (m, i)))
-            };
-            self.cursor.set(refind(self.cursor.get()));
-            self.anchor.set(refind(self.anchor.get()));
-            drop(rows);
+            self.relay();
             self.ask(ev, Pending::ROWS);
+            self.tell_open(ev);
         }
         if let Some(r) = self.row_of(n) {
             self.cursor.set(Some((n, r)));
         }
         self.ask(ev, Pending::LOOKS | Pending::REVEAL);
+    }
+
+    /// Lay every row anew, the cursor and the anchor following their
+    /// entries; one whose entry has no row any more goes.
+    fn relay(&self) {
+        let forest = self.forest.borrow();
+        let mut rows = self.rows.borrow_mut();
+        forest.rows(&mut rows);
+        let refind = |at: Option<(u32, usize)>| {
+            at.and_then(|(m, _)| rows.iter().position(|&x| x == m).map(|i| (m, i)))
+        };
+        self.cursor.set(refind(self.cursor.get()));
+        self.anchor.set(refind(self.anchor.get()));
+        if self.hovered.get().is_some_and(|m| !forest.shown(m)) {
+            self.hovered.set(None);
+        }
+    }
+
+    /// Replace every node with `roots`, as code tells it: a node handed over
+    /// again under its key keeps its open and selected state, the cursor and
+    /// the anchor stay on their keys, and nothing is reported.
+    pub(super) fn replace(&self, w: &mut dyn StateWriter, roots: Vec<TreeNode>) {
+        let key_of = |at: Option<(u32, usize)>| at.map(|(n, _)| self.forest.borrow().key(n));
+        let (cursor, anchor) = (key_of(self.cursor.get()), key_of(self.anchor.get()));
+        let stale = self.forest.borrow_mut().replace(roots);
+        self.stale.borrow_mut().extend(stale);
+        {
+            let forest = self.forest.borrow();
+            let mut rows = self.rows.borrow_mut();
+            forest.rows(&mut rows);
+            let at = |key: Option<NodeKey>| {
+                let n = forest.find(key?)?;
+                rows.iter().position(|&m| m == n).map(|r| (n, r))
+            };
+            self.cursor.set(at(cursor));
+            self.anchor.set(at(anchor));
+            self.hovered.set(None);
+        }
+        self.ask(w, Pending::ROWS | Pending::LOOKS);
+    }
+
+    /// Select exactly `keys`, as code tells it: nothing is reported.
+    pub(super) fn set_selected_keys(&self, w: &mut dyn StateWriter, keys: &[NodeKey]) {
+        {
+            let mut forest = self.forest.borrow_mut();
+            if forest.selected_keys() == keys {
+                return;
+            }
+            forest.clear_selection();
+            let keys = match self.mode {
+                SelectMode::Single => keys.last().map_or(&[][..], std::slice::from_ref),
+                SelectMode::Multi => keys,
+            };
+            for &key in keys {
+                if let Some(n) = forest.find(key) {
+                    forest.set_selected(n, true);
+                }
+            }
+        }
+        self.ask(w, Pending::LOOKS);
+    }
+
+    /// Open exactly the folders `keys` names, as code tells it: nothing is
+    /// reported, and a folder whose children have not come does not ask for
+    /// them.
+    pub(super) fn set_open_keys(&self, w: &mut dyn StateWriter, keys: &[NodeKey]) {
+        if !self.forest.borrow_mut().open_exactly(keys) {
+            return;
+        }
+        self.relay();
+        self.ask(w, Pending::ROWS | Pending::LOOKS);
+    }
+
+    /// The open folders' keys.
+    pub(super) fn open_keys(&self) -> Vec<NodeKey> {
+        self.forest.borrow().open_keys()
+    }
+
+    /// Tell the app the open folders.
+    fn tell_open(&self, ev: &mut EventCx<'_>) {
+        let Some(mut on_open) = self.handlers.borrow_mut().on_open.take() else {
+            return;
+        };
+        let keys = self.forest.borrow().open_keys();
+        on_open(ev, &keys);
+        self.handlers.borrow_mut().on_open.get_or_insert(on_open);
     }
 
     /// Tell the app the selection. A handler is taken out while it runs, so
@@ -484,7 +583,36 @@ pub(super) fn apply(tree: &Tree, s: &mut StructureCx<'_>) {
     {
         list.show_index(r);
     }
+    rebuild_stale(tree, built.viewport, s);
     restyle_mounted(tree, built.viewport, s);
+}
+
+/// Build again the mounted rows whose entries read otherwise now.
+fn rebuild_stale(tree: &Tree, viewport: NodeId, s: &mut StructureCx<'_>) {
+    let stale = std::mem::take(&mut *tree.stale.borrow_mut());
+    if stale.is_empty() {
+        return;
+    }
+    let Some(list) = s.lists.get(viewport) else {
+        return;
+    };
+    let hosts: Vec<(NodeKey, NodeId)> = list
+        .mounted_keys()
+        .map(|(key, host)| (NodeKey(key.0), host))
+        .filter(|(key, _)| stale.contains(key))
+        .collect();
+    let mut scratch = Vec::new();
+    for (key, host) in hosts {
+        let Some(n) = tree.forest.borrow().find(key) else {
+            continue;
+        };
+        let kids: Vec<NodeId> = s.store.arena().children(host).collect();
+        for kid in kids {
+            s.store.free_tree(kid, &mut *s.effects, &mut scratch);
+        }
+        let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, host);
+        build_row(&mut cx, tree, n);
+    }
 }
 
 /// Restyle every row the list has mounted, found by its key.

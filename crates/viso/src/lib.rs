@@ -46,6 +46,7 @@ pub mod dialog;
 pub mod documents;
 mod edit_menu;
 mod environment;
+mod file_tree;
 mod font_files;
 mod footprint;
 #[cfg(feature = "headless")]
@@ -129,12 +130,16 @@ pub mod __private {
 
     /// The standard Rust widgets' implementations: a view naming one links
     /// them.
-    pub use crate::markup::DOCUMENTS;
+    pub static STANDARD_WIDGETS: &[viso_view::WidgetImpl] = &[
+        crate::markup::MARKDOWN,
+        crate::markup::HTML,
+        crate::file_tree::FILE_TREE,
+    ];
 
     /// The standard Rust widgets a development build links whatever its
     /// view names, for a reload to name any; none in any other build.
     #[cfg(feature = "hot-reload")]
-    pub static DEV_WIDGETS: &[viso_view::WidgetImpl] = crate::markup::DOCUMENTS;
+    pub static DEV_WIDGETS: &[viso_view::WidgetImpl] = STANDARD_WIDGETS;
     #[cfg(not(feature = "hot-reload"))]
     pub static DEV_WIDGETS: &[viso_view::WidgetImpl] = &[];
 }

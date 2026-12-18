@@ -788,6 +788,9 @@ impl Jsx<'_> {
                         Prop::Document(name) => refs.push(format!(
                             "st.effect(() => show.document(el, {v}, \"{name}\"));"
                         )),
+                        Prop::Tree(name) => {
+                            refs.push(format!("st.effect(() => show.tree(el, {v}, \"{name}\"));"))
+                        }
                         Prop::Skeleton(name) => refs.push(format!(
                             "st.effect(() => show.skeleton(el, {v}, \"{name}\"));"
                         )),
@@ -978,6 +981,12 @@ impl Jsx<'_> {
                 Wire::Splitter => refs.push("st.splitting(el);".to_owned()),
                 Wire::Adaptive => refs.push("st.adapting(el);".to_owned()),
                 Wire::Navigation => refs.push("st.navigating(el);".to_owned()),
+                Wire::Tree(fixed) => {
+                    refs.push("st.treeing(el);".to_owned());
+                    for (name, js) in fixed {
+                        refs.push(format!("show.tree(el, {js}, \"{name}\");"));
+                    }
+                }
                 Wire::Document => refs.push("st.documenting(el);".to_owned()),
                 Wire::Placeholder => refs.push("st.placeholding(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),

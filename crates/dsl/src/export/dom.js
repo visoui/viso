@@ -1620,6 +1620,155 @@ const splitting = (bar) => {
   });
   bar.$show();
 };
+// A file tree: its entries, flat, laid out as the rows its open folders
+// show, each indented by its depth and a folder's chevron opening or
+// closing it. A press selects a row (Shift a range and the primary modifier
+// one more, where several can be selected); a second press opens a folder
+// or a file. Up and Down walk the rows, Right opens a folder or steps in,
+// Left closes one or steps out, Home and End go to the ends, Enter opens
+// and Space selects. What the user changes is a `viso-tree-select`, a
+// `viso-tree-open`, a `viso-tree-activate` or, for a folder with no
+// entries yet as it first opens, a `viso-tree-load` of the element.
+const treeing = (el) => {
+  if (el.$treeing) return;
+  el.$treeing = true;
+  el.$entries = [];
+  el.$selected = [];
+  el.$open = new Set();
+  el.$asked = new Set();
+  el.$multi = false;
+  el.$cursor = null;
+  el.$anchor = null;
+  el.$rows = [];
+  el.$byKey = new Map();
+  el.$kids = new Map();
+  const id = (k) => String(k);
+  const body = node("div");
+  body.className = "vx-tree-rows";
+  el.replaceChildren(body);
+  el.$render = () => {
+    const byKey = new Map(), kids = new Map(), roots = [];
+    el.$entries.forEach((e) => byKey.set(id(e.f[0]), e));
+    el.$entries.forEach((e) => {
+      if (byKey.get(id(e.f[0])) !== e) return;
+      const p = e.f[2];
+      if (p === null || p === undefined) return roots.push(e);
+      const folder = byKey.get(id(p));
+      if (!folder || !truth(folder.f[3])) return;
+      if (!kids.has(id(p))) kids.set(id(p), []);
+      kids.get(id(p)).push(e);
+    });
+    el.$byKey = byKey;
+    el.$kids = kids;
+    const rows = [], stack = roots.map((e) => [e, 0]).reverse();
+    while (stack.length) {
+      const [e, depth] = stack.pop();
+      rows.push([e, depth]);
+      const k = id(e.f[0]);
+      if (truth(e.f[3]) && el.$open.has(k)) stack.push(...(kids.get(k) ?? []).map((c) => [c, depth + 1]).reverse());
+    }
+    el.$rows = rows.map(([e]) => id(e.f[0]));
+    if (el.$multi) el.setAttribute("aria-multiselectable", "true");
+    else el.removeAttribute("aria-multiselectable");
+    body.replaceChildren(...rows.map(([e, depth]) => {
+      const k = id(e.f[0]), dir = truth(e.f[3]), open = el.$open.has(k);
+      const row = node("div");
+      row.className = "vx-tree-row";
+      row.setAttribute("role", "treeitem");
+      row.dataset.key = k;
+      row.setAttribute("aria-level", String(depth + 1));
+      row.style.paddingInlineStart = `${depth * 16}px`;
+      if (dir) row.setAttribute("aria-expanded", String(open));
+      row.setAttribute("aria-selected", String(el.$selected.includes(k)));
+      if (k === el.$cursor) row.dataset.cursor = "";
+      const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      mark.setAttribute("class", "vx-tree-chevron");
+      mark.setAttribute("viewBox", "0 0 16 16");
+      mark.setAttribute("aria-hidden", "true");
+      if (dir) P.icon(mark, open ? 5 : 7);
+      const words = node("span");
+      words.textContent = text(e.f[1]);
+      row.append(mark, words);
+      return row;
+    }));
+  };
+  const report = (name, detail) => el.dispatchEvent(new CustomEvent(name, { detail }));
+  const out = (keys) => keys.map((k) => BigInt(k));
+  const setOpen = (k, open) => {
+    const e = el.$byKey.get(k);
+    if (!e || !truth(e.f[3]) || el.$open.has(k) === open) return;
+    if (open) el.$open.add(k);
+    else el.$open.delete(k);
+    el.$render();
+    report("viso-tree-open", out([...el.$open]));
+    if (open && !truth(e.f[4]) && !el.$kids.get(k)?.length && !el.$asked.has(k)) {
+      el.$asked.add(k);
+      report("viso-tree-load", BigInt(k));
+    }
+  };
+  const select = (k, how) => {
+    let next;
+    if (!el.$multi || how === "one") next = [k];
+    else if (how === "toggle") next = el.$selected.includes(k) ? el.$selected.filter((s) => s !== k) : [...el.$selected, k];
+    else {
+      const a = el.$rows.indexOf(el.$anchor ?? k), b = el.$rows.indexOf(k);
+      next = el.$rows.slice(Math.min(a, b), Math.max(a, b) + 1);
+    }
+    if (how !== "range") el.$anchor = k;
+    el.$cursor = k;
+    const same = next.length === el.$selected.length && next.every((s, i) => s === el.$selected[i]);
+    el.$selected = next;
+    el.$render();
+    el.querySelector(`[data-key="${CSS.escape(k)}"]`)?.scrollIntoView?.({ block: "nearest" });
+    if (!same) report("viso-tree-select", out(next));
+  };
+  el.addEventListener("click", (e) => {
+    const row = e.target.closest?.(".vx-tree-row");
+    if (!row || !el.contains(row)) return;
+    const k = row.dataset.key, dir = row.hasAttribute("aria-expanded"), open = el.$open.has(k);
+    if (dir && e.target.closest(".vx-tree-chevron")) {
+      el.$cursor = k;
+      return setOpen(k, !open);
+    }
+    const primary = e.ctrlKey || e.metaKey;
+    if (e.detail >= 2 && !e.shiftKey && !primary) {
+      if (dir) setOpen(k, !open);
+      else report("viso-tree-activate", BigInt(k));
+      return;
+    }
+    select(k, e.shiftKey ? "range" : primary ? "toggle" : "one");
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.altKey || e.target !== el) return;
+    const rows = el.$rows;
+    if (!rows.length) return;
+    const rtl = getComputedStyle(el).direction === "rtl";
+    const key = rtl ? ({ ArrowLeft: "ArrowRight", ArrowRight: "ArrowLeft" }[e.key] ?? e.key) : e.key;
+    const go = (i) => select(rows[Math.max(0, Math.min(rows.length - 1, i))], e.shiftKey && el.$multi ? "range" : "one");
+    let at = rows.indexOf(el.$cursor);
+    if (at < 0 && (key === "ArrowDown" || key === "ArrowUp")) {
+      go(0);
+      return e.preventDefault();
+    }
+    at = Math.max(0, at);
+    const k = rows[at], entry = el.$byKey.get(k), dir = truth(entry.f[3]), open = el.$open.has(k);
+    const parent = entry.f[2] === null ? -1 : rows.indexOf(id(entry.f[2]));
+    if (key === "ArrowDown") go(at + 1);
+    else if (key === "ArrowUp") go(at - 1);
+    else if (key === "Home") go(0);
+    else if (key === "End") go(rows.length - 1);
+    else if (key === "ArrowRight" && dir && !open) setOpen(k, true);
+    else if (key === "ArrowRight" && dir && el.$kids.get(k)?.length) go(at + 1);
+    else if (key === "ArrowLeft" && dir && open) setOpen(k, false);
+    else if (key === "ArrowLeft" && parent >= 0) go(parent);
+    else if (key === "Enter" && dir) setOpen(k, !open);
+    else if (key === "Enter") report("viso-tree-activate", BigInt(k));
+    else if (key === " ") select(k, el.$multi ? "toggle" : "one");
+    else return;
+    e.preventDefault();
+  });
+  el.$render();
+};
 // Adaptive navigation: the page of the destination selected among its
 // pages, the rest folded, and its destinations' strip a bar below them
 // where the size class at it is compact, a rail before them where medium,
@@ -2711,6 +2860,19 @@ const P = {
     el.$step = v === null ? null : Number(v);
     touring(el);
     el.$show();
+  },
+  // One of a file tree's: its entries, the keys selected, the folders open,
+  // whether several can be selected, or its name.
+  tree(el, v, name) {
+    treeing(el);
+    if (name === "entries") el.$entries = v ?? [];
+    else if (name === "selected") {
+      const keys = (v ?? []).map(String);
+      el.$selected = el.$multi ? keys : keys.slice(-1);
+    } else if (name === "open") el.$open = new Set((v ?? []).map(String));
+    else if (name === "multi") el.$multi = truth(v);
+    else if (name === "label") attr(el, "aria-label", v === null || v === "" ? null : String(v));
+    el.$render();
   },
   // The destination adaptive navigation selects, or the destinations its
   // strip offers, each its caption and icon.
@@ -4297,7 +4459,10 @@ const listen = (el, route, capture, control, fire) => {
     else if (control === CONTROL.AdaptiveSplit) el.addEventListener("viso-detail", (e) => fire(rec([bool(e.detail)])), capture);
     // A Rust widget's change carries its whole new value: a document's
     // source.
-    else if (control === CONTROL.Rust) el.addEventListener("viso-source", (e) => fire(e.detail), capture);
+    else if (control === CONTROL.Rust) {
+      el.addEventListener("viso-source", (e) => fire(e.detail), capture);
+      el.addEventListener("viso-tree-open", (e) => fire(e.detail), capture);
+    }
     else if (control === CONTROL.Tour) {
       touring(el);
       el.addEventListener("viso-tour", (e) => fire(rec([e.detail === null ? null : BigInt(e.detail)])), capture);
@@ -4406,6 +4571,8 @@ const listen = (el, route, capture, control, fire) => {
       }, capture);
     }
     else el.addEventListener("input", () => fire(rec([el.value])), capture);
+  } else if (route === 10 && control === CONTROL.Rust) {
+    el.addEventListener("viso-tree-activate", (e) => fire(e.detail), capture);
   } else if (route === 10 && control === CONTROL.SearchField) {
     searching(el);
     el.addEventListener("viso-submit", () => fire(null), capture);
@@ -4425,6 +4592,10 @@ const listen = (el, route, capture, control, fire) => {
   } else if (route === 11 && (control === CONTROL.Breadcrumb || control === CONTROL.SpeedDial || control === CONTROL.Toolbar)) {
     crumbing(el);
     el.addEventListener("viso-step", (e) => fire(rec([BigInt(e.detail)])), capture);
+  } else if (route === 11 && control === CONTROL.Rust) {
+    el.addEventListener("viso-tree-select", (e) => fire(e.detail), capture);
+  } else if (route === 20 && control === CONTROL.Rust) {
+    el.addEventListener("viso-tree-load", (e) => fire(e.detail), capture);
   } else if (route === 11 && control === CONTROL.AdaptiveNavigation) {
     navigating(el);
     el.addEventListener("viso-nav", (e) => fire(rec([BigInt(e.detail)])), capture);

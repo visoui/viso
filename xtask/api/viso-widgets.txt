@@ -270,8 +270,10 @@ impl FileTree :: pub fn handle(mut self, handle: FileTreeHandle) -> Self
 impl FileTree :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl FileTree :: pub fn on_activate(self, handler: impl FnMut(&mut EventCx<'_>, NodeKey) + 'static) -> Self
 impl FileTree :: pub fn on_load(self, handler: impl FnMut(&mut EventCx<'_>, NodeKey) + 'static) -> Self
+impl FileTree :: pub fn on_open(self, handler: impl FnMut(&mut EventCx<'_>, &[NodeKey]) + 'static) -> Self
 impl FileTree :: pub fn on_select(self, handler: impl FnMut(&mut EventCx<'_>, &[NodeKey]) + 'static) -> Self
 impl FileTree :: pub fn open(mut self, key: NodeKey) -> Self
+impl FileTree :: pub fn select(mut self, key: NodeKey) -> Self
 impl FileTree :: pub fn select_mode(mut self, mode: SelectMode) -> Self
 impl FileTree :: pub fn size(mut self, size: Sizing) -> Self
 impl FileTree :: pub fn style(mut self, style: FileTreeStyle) -> Self
@@ -279,10 +281,14 @@ impl FileTreeHandle :: pub fn collapse(self, ev: &mut EventCx<'_>, key: NodeKey)
 impl FileTreeHandle :: pub fn cursor(self, cx: &impl Controls) -> Option<NodeKey>
 impl FileTreeHandle :: pub fn expand(self, ev: &mut EventCx<'_>, key: NodeKey)
 impl FileTreeHandle :: pub fn focus(self, ev: &mut EventCx<'_>, key: NodeKey)
+impl FileTreeHandle :: pub fn open_keys(self, cx: &impl Controls) -> Vec<NodeKey>
 impl FileTreeHandle :: pub fn reveal(self, ev: &mut EventCx<'_>, key: NodeKey)
 impl FileTreeHandle :: pub fn select(self, ev: &mut EventCx<'_>, key: NodeKey, op: SelectOp)
 impl FileTreeHandle :: pub fn selected(self, cx: &impl Controls) -> Vec<NodeKey>
 impl FileTreeHandle :: pub fn set_children(self, ev: &mut EventCx<'_>, key: NodeKey, children: Vec<TreeNode>)
+impl FileTreeHandle :: pub fn set_open(self, w: &mut dyn StateWriter, keys: &[NodeKey])
+impl FileTreeHandle :: pub fn set_roots(self, w: &mut dyn StateWriter, roots: Vec<TreeNode>)
+impl FileTreeHandle :: pub fn set_selected(self, w: &mut dyn StateWriter, keys: &[NodeKey])
 impl FileTreeHandle :: pub fn toggle(self, ev: &mut EventCx<'_>, key: NodeKey)
 impl Form :: pub fn is_valid(&self) -> bool
 impl Form :: pub fn new() -> Self

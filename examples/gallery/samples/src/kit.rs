@@ -128,11 +128,6 @@ macro_rules! rust_widgets {
 }
 pub(crate) use rust_widgets;
 
-/// A delivered `String`.
-pub fn string(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_owned()
-}
-
 /// A delivered `I64`.
 pub fn int(value: &Value) -> i64 {
     value.as_int().unwrap_or_default()

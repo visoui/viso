@@ -15,18 +15,17 @@ use viso_ui::{BuildCx, ColorToken, Component, Length, NodeId, Rgba, Sizing, Stru
 use viso_view::{RustWidget, WidgetEvents, WidgetImpl};
 use viso_widgets::{DocumentStyle, DocumentText, html, markdown};
 
-/// The standard document widgets' implementations, which a view naming
-/// either links.
-pub static DOCUMENTS: &[WidgetImpl] = &[
-    WidgetImpl {
-        name: "Markdown",
-        new: || Box::new(Shown::new(false)),
-    },
-    WidgetImpl {
-        name: "Html",
-        new: || Box::new(Shown::new(true)),
-    },
-];
+/// The standard `Markdown` widget's implementation.
+pub(crate) const MARKDOWN: WidgetImpl = WidgetImpl {
+    name: "Markdown",
+    new: || Box::new(Shown::new(false)),
+};
+
+/// The standard `Html` widget's implementation.
+pub(crate) const HTML: WidgetImpl = WidgetImpl {
+    name: "Html",
+    new: || Box::new(Shown::new(true)),
+};
 
 /// Their own properties' places, as the schema declares them.
 const SOURCE: usize = 0;

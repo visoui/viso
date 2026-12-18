@@ -468,6 +468,76 @@ impl Forest {
         any
     }
 
+    /// Replaces every node with `roots`. A node handed over again under its
+    /// key keeps its open, selected and asked-for state, the selection its
+    /// order; the keys of those whose row reads otherwise now — another
+    /// label, depth or kind — are returned.
+    pub(super) fn replace(&mut self, roots: Vec<TreeNode>) -> Vec<NodeKey> {
+        let was: HashMap<NodeKey, (String, u16, u8)> = self
+            .index
+            .iter()
+            .map(|(&key, &n)| {
+                let e = self.entries[n as usize];
+                (key, (self.label(n).to_owned(), e.depth, e.flags & DIR))
+            })
+            .collect();
+        let kept: Vec<(NodeKey, u8)> = self
+            .entries
+            .iter()
+            .filter(|e| e.flags & FREE == 0 && e.flags & (OPEN | LOADING) != 0)
+            .map(|e| (e.key, e.flags))
+            .collect();
+        let selected = self.selected_keys();
+        *self = Forest::new(roots, std::iter::empty());
+        for (key, flags) in kept {
+            let Some(n) = self.find(key) else { continue };
+            if flags & OPEN != 0 {
+                self.set_open(n, true);
+            }
+            if flags & LOADING != 0 && self.flag(n, UNLOADED) {
+                self.set_flag(n, LOADING, true);
+            }
+        }
+        for key in selected {
+            if let Some(n) = self.find(key) {
+                self.set_selected(n, true);
+            }
+        }
+        self.index
+            .iter()
+            .filter(|&(key, &n)| {
+                let e = self.entries[n as usize];
+                was.get(key).is_some_and(|(label, depth, dir)| {
+                    label != self.label(n) || *depth != e.depth || *dir != e.flags & DIR
+                })
+            })
+            .map(|(&key, _)| key)
+            .collect()
+    }
+
+    /// Opens the folders `keys` names and closes every other; whether any
+    /// changed.
+    pub(super) fn open_exactly(&mut self, keys: &[NodeKey]) -> bool {
+        let want: std::collections::HashSet<NodeKey> = keys.iter().copied().collect();
+        let mut changed = false;
+        for n in 0..self.entries.len() as u32 {
+            let e = self.entries[n as usize];
+            if e.flags & FREE == 0 {
+                changed |= self.set_open(n, want.contains(&e.key));
+            }
+        }
+        changed
+    }
+
+    /// The open folders' keys.
+    pub(super) fn open_keys(&self) -> Vec<NodeKey> {
+        self.entries
+            .iter()
+            .filter(|e| e.flags & FREE == 0 && e.flags & OPEN != 0)
+            .map(|e| e.key)
+            .collect()
+    }
+
     /// The selected nodes' keys, in the order they were selected.
     pub(super) fn selected_keys(&self) -> Vec<NodeKey> {
         self.selected.iter().map(|&n| self.key(n)).collect()
@@ -525,6 +595,28 @@ mod tests {
         assert_eq!(forest.label(a), "a");
         assert_eq!(forest.parent(a), forest.find(ROOT));
         assert_eq!(forest.len(), 5);
+    }
+
+    #[test]
+    fn replacing_keeps_state_by_key_and_names_the_rows_that_read_otherwise() {
+        let mut forest = Forest::new(fixture(), [ROOT, A]);
+        let a1 = forest.find(A1).unwrap();
+        forest.set_selected(a1, true);
+        let mut stale = forest.replace(vec![TreeNode::dir(
+            ROOT,
+            "root",
+            vec![
+                TreeNode::dir(A, "renamed", vec![TreeNode::file(A1, "a1")]),
+                TreeNode::file(A2, "a2"),
+            ],
+        )]);
+        stale.sort_by_key(|k| k.0);
+        assert_eq!(stale, [A, A2], "a relabelled, a2 a level up");
+        assert_eq!(keys(&forest), [(ROOT, 0), (A, 1), (A1, 2), (A2, 1)]);
+        assert_eq!(forest.selected_keys(), [A1], "still selected");
+        assert!(forest.open_exactly(&[ROOT]));
+        assert_eq!(forest.open_keys(), [ROOT]);
+        assert!(!forest.open_exactly(&[ROOT]), "nothing changed");
     }
 
     #[test]

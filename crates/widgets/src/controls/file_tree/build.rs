@@ -51,7 +51,7 @@ pub(super) fn build_list(cx: &mut BuildCx<'_>, tree: &Rc<Tree>, name: &str) -> H
 }
 
 /// Build entry `n`'s row: the indent, the chevron's slot and the label.
-fn build_row(cx: &mut BuildCx<'_>, tree: &Tree, n: u32) {
+pub(super) fn build_row(cx: &mut BuildCx<'_>, tree: &Tree, n: u32) {
     let style = tree.style;
     let forest = tree.forest.borrow();
     let indent = f32::from(forest.depth(n)) * style.indent;

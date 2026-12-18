@@ -633,6 +633,15 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-tool-more > svg { width: 16px; height: 16px; }
 .vx-popover.vx-tool-panel { flex-direction: column; padding: 4px; background: var(--colors-surface, #fff); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
 .vx-popover.vx-tool-panel:popover-open { display: flex; }
+.vx-file-tree { outline: none; }
+.vx-tree-rows { overflow: auto; min-height: 0; min-width: 0; }
+.vx-tree-row { display: flex; align-items: center; gap: 2px; height: 22px; padding-inline-end: 4px; border-radius: 4px; white-space: nowrap; box-sizing: border-box; cursor: default; }
+.vx-tree-row:hover { background: color-mix(in srgb, currentColor 4.5%, transparent); }
+.vx-tree-row[aria-selected=true] { background: color-mix(in srgb, currentColor 8%, transparent); }
+.vx-file-tree:focus .vx-tree-row[aria-selected=true] { background: color-mix(in srgb, var(--colors-primary, #36c) 18%, transparent); }
+.vx-file-tree:focus .vx-tree-row[data-cursor] { box-shadow: inset 0 0 0 1px var(--colors-primary, #36c); }
+.vx-tree-chevron { width: 16px; height: 16px; flex: none; }
+.vx-file-tree:dir(rtl) .vx-tree-chevron { transform: scaleX(-1); }
 .vx-adaptive-nav[data-layout=bar] { flex-direction: column; }
 .vx-adaptive-nav:not([data-layout=bar]) { flex-direction: row; }
 .vx-adaptive-nav > .vx-nav-strip { flex: none !important; align-self: stretch; min-width: 0; }

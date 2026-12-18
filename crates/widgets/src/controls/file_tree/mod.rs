@@ -119,6 +119,7 @@ impl Default for FileTreeStyle {
 pub struct FileTree {
     roots: RefCell<Vec<TreeNode>>,
     open: Vec<NodeKey>,
+    selected: Vec<NodeKey>,
     select_mode: SelectMode,
     style: FileTreeStyle,
     label: String,
@@ -131,6 +132,7 @@ pub fn file_tree(roots: Vec<TreeNode>) -> FileTree {
     FileTree {
         roots: RefCell::new(roots),
         open: Vec::new(),
+        selected: Vec::new(),
         select_mode: SelectMode::default(),
         style: FileTreeStyle::default(),
         label: String::new(),
@@ -143,6 +145,13 @@ impl FileTree {
     /// Open folder `key` from the start.
     pub fn open(mut self, key: NodeKey) -> Self {
         self.open.push(key);
+        self
+    }
+
+    /// Select `key` from the start: the last one given in a single
+    /// selection.
+    pub fn select(mut self, key: NodeKey) -> Self {
+        self.selected.push(key);
         self
     }
 
@@ -191,6 +200,13 @@ impl FileTree {
         self
     }
 
+    /// Call `handler` with the open folders' keys whenever the user (or the
+    /// handle) opens or closes one.
+    pub fn on_open(self, handler: impl FnMut(&mut EventCx<'_>, &[NodeKey]) + 'static) -> Self {
+        self.handlers.borrow_mut().on_open = Some(Box::new(handler));
+        self
+    }
+
     /// Bind `handle`, minted with [`BuildCx::handle`] before the tree is
     /// built, so closures declared earlier can drive it.
     pub fn handle(mut self, handle: FileTreeHandle) -> Self {
@@ -211,6 +227,7 @@ impl Component for FileTree {
         let tree = Rc::new(Tree::new(
             self.roots.take(),
             self.open.clone(),
+            &self.selected,
             self.style,
             self.select_mode,
             self.handlers.take(),
@@ -232,6 +249,8 @@ impl Component for FileTree {
                 canvas,
                 revision,
             }));
+            // What was told before the list stood.
+            tree::apply(&tree, s);
             s.store
                 .add_structure_hook(viewport, [revision], move |s, _| tree::apply(&hook, s));
         });

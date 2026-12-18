@@ -269,6 +269,9 @@ class Store {
   navigating(el) {
     navigating(el);
   }
+  treeing(el) {
+    treeing(el);
+  }
   splitting(el) {
     splitting(el);
   }
@@ -400,6 +403,7 @@ export const show = {
   split: P.split,
   adaptive: P.adaptive,
   nav: P.nav,
+  tree: P.tree,
   document: P.document,
   skeleton: P.skeleton,
   loading: P.loading,

@@ -447,6 +447,7 @@ fn mount(
                             format!("P.adaptive({el}, {value}, \"{name}\")")
                         }
                         Prop::Nav(name) => format!("P.nav({el}, {value}, \"{name}\")"),
+                        Prop::Tree(name) => format!("P.tree({el}, {value}, \"{name}\")"),
                         Prop::Document(name) => {
                             format!("P.document({el}, {value}, \"{name}\")")
                         }
@@ -618,6 +619,12 @@ fn mount(
                 }
                 Wire::Navigation => {
                     let _ = writeln!(out, "  navigating({el});");
+                }
+                Wire::Tree(fixed) => {
+                    let _ = writeln!(out, "  treeing({el});");
+                    for (name, js) in fixed {
+                        let _ = writeln!(out, "  P.tree({el}, {js}, \"{name}\");");
+                    }
                 }
                 Wire::Document => {
                     let _ = writeln!(out, "  documenting({el});");
@@ -792,6 +799,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::Splitter
                     | Wire::Adaptive
                     | Wire::Navigation
+                    | Wire::Tree(_)
                     | Wire::Document
                     | Wire::Placeholder
                     | Wire::Sheet

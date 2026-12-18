@@ -6,9 +6,9 @@ mod panes;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
-use panes::{DataGridSample, DockSample, FileTreeSample};
+use panes::{DataGridSample, DockSample};
 
-kit::rust_widgets!(DockSample, DataGridSample, FileTreeSample,);
+kit::rust_widgets!(DockSample, DataGridSample,);
 
 /// The package's native libraries: the samples' schema.
 pub static NATIVES: &[&NativeLibrary] = &[&SAMPLES];
@@ -22,10 +22,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
     WidgetImpl {
         name: "DataGridSample",
         new: || Box::<DataGridSample>::default(),
-    },
-    WidgetImpl {
-        name: "FileTreeSample",
-        new: || Box::<FileTreeSample>::default(),
     },
 ];
 
@@ -42,7 +38,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
         NativeWidget::rust("DataGridSample")
             .properties(&[&panes::GRID_PROPS])
             .events(&[&panes::GRID_EVENTS]),
-        NativeWidget::rust("FileTreeSample").properties(&[&panes::TREE_PROPS]),
     ],
 };
 
@@ -77,11 +72,6 @@ mod tests {
                 "data grid",
                 Box::<super::DataGridSample>::default(),
                 vec![Value::Int(200)],
-            ),
-            (
-                "file tree",
-                Box::<super::FileTreeSample>::default(),
-                vec![Value::str("viso")],
             ),
         ];
         for (name, mut sample, values) in samples {

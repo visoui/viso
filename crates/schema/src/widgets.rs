@@ -899,6 +899,24 @@ const DOCUMENT: &[WidgetProperty] = &[
 ];
 /// A Rust widget's change event carries its new value: the whole source.
 const DOCUMENT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "String")];
+/// A file tree's own: its entries, flat, each naming its folder; the keys
+/// selected and the folders open, written back as the user changes them;
+/// whether several can be selected; its name.
+const FILE_TREE: &[WidgetProperty] = &[
+    prop("entries", "List<TreeEntry>").primary(),
+    two_way("selected", "List<I64>"),
+    two_way("open", "List<I64>"),
+    prop("multi", "Bool"),
+    prop("label", "String"),
+];
+/// Each carries its new value: the keys selected, the folders open, the
+/// file opened, the folder whose entries are asked for.
+const FILE_TREE_EVENTS: &[WidgetEvent] = &[
+    WidgetEvent::new("selected_changed", "List<I64>"),
+    WidgetEvent::new("open_changed", "List<I64>"),
+    WidgetEvent::new("activated", "I64"),
+    WidgetEvent::new("load", "I64"),
+];
 const TOUR_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ChoiceChanged"),
     WidgetEvent::signal("ended"),
@@ -1123,6 +1141,9 @@ pub const STANDARD: &[NativeWidget] = &[
     NativeWidget::rust("Html")
         .properties(&[DOCUMENT])
         .events(&[DOCUMENT_EVENTS]),
+    NativeWidget::rust("FileTree")
+        .properties(&[FILE_TREE])
+        .events(&[FILE_TREE_EVENTS]),
     layout(
         "TextInput",
         WidgetNode::Leaf,

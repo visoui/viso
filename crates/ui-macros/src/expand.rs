@@ -1158,7 +1158,7 @@ fn package_widgets(
         widgets.push(tokens);
     }
     widgets.push(if named.iter().any(|name| standard.contains(&**name)) {
-        quote! { ::viso::__private::DOCUMENTS }
+        quote! { ::viso::__private::STANDARD_WIDGETS }
     } else {
         quote! { ::viso::__private::DEV_WIDGETS }
     });
