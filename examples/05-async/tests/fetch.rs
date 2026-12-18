@@ -2,11 +2,13 @@
 
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, drive_accessible};
+use viso::__test_support::{DrivenApp, drive_accessible_frames};
 use viso_example_05_async::App;
 
+/// Bounded: off Apple systems the spinner beats every frame it shows, and
+/// an unbounded run would carry on through the wait it spins for.
 fn app() -> DrivenApp<App> {
-    drive_accessible::<App>(Duration::from_millis(16))
+    drive_accessible_frames::<App>(Duration::from_millis(16))
 }
 
 #[test]

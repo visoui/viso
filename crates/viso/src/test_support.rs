@@ -471,6 +471,29 @@ pub fn drive_scripted<A: Application>(
 /// drives through [`DrivenApp::click`] and [`DrivenApp::type_text`],
 /// needing no node's place on screen.
 pub fn drive_accessible<A: Application>(step: Duration) -> DrivenApp<A> {
+    host_with_caps::<A>(
+        accessible_script(),
+        step,
+        viso_platform::PlatformCaps::DESKTOP,
+        None,
+    )
+}
+
+/// [`drive_accessible`] where each step runs the frames it names and no
+/// more, for an app that asks for frames while a test reads it between
+/// them: a spinner off Apple systems beats every frame it shows.
+pub fn drive_accessible_frames<A: Application>(step: Duration) -> DrivenApp<A> {
+    host_with_caps::<A>(
+        accessible_script(),
+        step,
+        viso_platform::PlatformCaps::DESKTOP,
+        Some(0),
+    )
+}
+
+/// An accessible drive's first frames: an assistive technology listens
+/// from the first.
+fn accessible_script() -> Vec<viso_platform::RawEvent> {
     let window = viso_platform::WindowId(1);
     let redraw = || viso_platform::RawEvent::RedrawRequested { window };
     let mut script = vec![
@@ -481,7 +504,7 @@ pub fn drive_accessible<A: Application>(step: Duration) -> DrivenApp<A> {
         },
     ];
     script.extend(std::iter::repeat_n(redraw(), 6));
-    drive_scripted_with_caps::<A>(script, step, viso_platform::PlatformCaps::DESKTOP)
+    script
 }
 
 thread_local! {
@@ -514,10 +537,24 @@ pub fn drive_scripted_with_caps<A: Application>(
     step: Duration,
     caps: viso_platform::PlatformCaps,
 ) -> DrivenApp<A> {
+    host_with_caps::<A>(script, step, caps, None)
+}
+
+/// A drive of `script` on a host offering `caps`, bounded to `frames`
+/// frames past the script's own when given.
+fn host_with_caps<A: Application>(
+    script: Vec<viso_platform::RawEvent>,
+    step: Duration,
+    caps: viso_platform::PlatformCaps,
+    frames: Option<u32>,
+) -> DrivenApp<A> {
     let mut app = Box::new(viso_platform::backend::headless::HeadlessApp::scripted(
         script,
     ));
     app.set_capabilities(caps);
+    if let Some(frames) = frames {
+        app.frame_budget(frames);
+    }
     let driver = fresh_driver::<A>(Some(crate::services::Services::unsupported()));
     let clock = FixedStepClock::new(Instant::now(), step);
     paused(app, driver, clock)
