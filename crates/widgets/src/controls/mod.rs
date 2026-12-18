@@ -38,7 +38,6 @@ mod pagination;
 mod popup;
 mod pressable;
 mod property_inspector;
-mod radial_menu;
 mod radio;
 mod rating;
 mod search_field;
@@ -104,10 +103,6 @@ pub use number_field::{NumberField, number_field};
 pub use pagination::{Pagination, PaginationStyle, pagination};
 pub use popup::{Popup, PopupArrow, PopupHandle, PopupStyle, popover, popup};
 pub use property_inspector::{PropertyInspector, PropertyValue, property_inspector};
-pub use radial_menu::{
-    RADIAL_SWEEP, RadialItem, RadialMenu, RadialMenuHandle, RadialMenuStyle, radial_item,
-    radial_menu,
-};
 pub use radio::{RadioGroup, RadioStyle, radio_group};
 pub use rating::{Rating, RatingStyle, rating};
 pub use search_field::{SearchField, SearchFieldHandle, SearchFieldStyle, search_field};
@@ -144,5 +139,9 @@ pub use viso_ui::calendar::{TimeNames, TimePicker, TimePickerStyle, time_picker}
 pub use viso_ui::dock::{
     Dock, DockHandle, DockNode, DockStyle, DockTree, DropPart, Floating, OnDockChange,
     PanelContent, PanelKey, dock,
+};
+pub use viso_ui::radial_menu::{
+    RADIAL_SWEEP, RadialItem, RadialMenu, RadialMenuHandle, RadialMenuStyle, radial_item,
+    radial_menu,
 };
 pub use viso_ui::wheel_picker::{WheelPicker, WheelPickerStyle, wheel_picker};

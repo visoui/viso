@@ -96,6 +96,7 @@ pub mod pointer_lock;
 pub mod press;
 pub mod progress;
 pub mod qr;
+pub mod radial_menu;
 pub mod range_slider;
 mod rasterize;
 pub mod rating;

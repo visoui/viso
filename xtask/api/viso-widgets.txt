@@ -453,20 +453,6 @@ impl QrCodeView :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl QrCodeView :: pub fn quiet(mut self, modules: usize) -> Self
 impl QrCodeView :: pub fn size(mut self, size: Sizing) -> Self
 impl QrCodeView :: pub fn themed(self) -> Self
-impl RadialItem :: pub fn disabled(mut self) -> Self
-impl RadialItem :: pub fn on_pick(mut self, f: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
-impl RadialMenu :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> RadialMenuHandle
-impl RadialMenu :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
-impl RadialMenu :: pub fn handle(mut self, handle: RadialMenuHandle) -> Self
-impl RadialMenu :: pub fn item(mut self, item: RadialItem) -> Self
-impl RadialMenu :: pub fn items(mut self, items: impl IntoIterator<Item = RadialItem>) -> Self
-impl RadialMenu :: pub fn label(mut self, label: impl Into<String>) -> Self
-impl RadialMenu :: pub fn size(mut self, size: Sizing) -> Self
-impl RadialMenu :: pub fn style(mut self, style: RadialMenuStyle) -> Self
-impl RadialMenuHandle :: pub fn close(self, ev: &mut EventCx<'_>)
-impl RadialMenuHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
-impl RadialMenuHandle :: pub fn lit(self, cx: &impl Controls) -> Option<usize>
-impl RadialMenuHandle :: pub fn open_at(self, ev: &mut EventCx<'_>, at: Vec2)
 impl RadioGroup :: pub fn bind(mut self, cell: impl Into<StateId>) -> Self
 impl RadioGroup :: pub fn color(mut self, color: Rgba) -> Self
 impl RadioGroup :: pub fn on_change(self, handler: impl FnMut(&mut EventCx<'_>, usize) + 'static) -> Self
@@ -746,7 +732,6 @@ impl<F: Component> Labelled<F> :: pub fn above(mut self) -> Self
 impl<F: Component> Labelled<F> :: pub fn color(mut self, color: Rgba) -> Self
 impl<F: Component> Labelled<F> :: pub fn gap(mut self, gap: f32) -> Self
 pub const METER_INK: MeterInk = MeterInk::THEME
-pub const RADIAL_SWEEP: f32 = 12.0
 pub enum DialogLook
 pub enum DialogLook :: Ios
 pub enum DialogLook :: Mac
@@ -842,8 +827,6 @@ pub fn progress_bar() -> ProgressIndicator
 pub fn progress_ring() -> ProgressIndicator
 pub fn property_inspector() -> PropertyInspector
 pub fn qr_code(text: impl Into<String>) -> QrCodeView
-pub fn radial_item(label: impl Into<String>) -> RadialItem
-pub fn radial_menu() -> RadialMenu
 pub fn radio_group<I, S>(options: I) -> RadioGroup
 pub fn reorder_handle() -> ReorderHandle
 pub fn rich_text<S: AsRef<str>>(pieces: impl IntoIterator<Item = (S, SpanStyle)>) -> Label
@@ -1151,21 +1134,6 @@ pub struct PopupStyle :: pub size: Sizing
 pub struct ProgressIndicator
 pub struct PropertyInspector
 pub struct QrCodeView
-pub struct RadialItem
-pub struct RadialMenu
-pub struct RadialMenuStyle
-pub struct RadialMenuStyle :: pub fill: Rgba
-pub struct RadialMenuStyle :: pub font_size: f32
-pub struct RadialMenuStyle :: pub gap: f32
-pub struct RadialMenuStyle :: pub highlight: Rgba
-pub struct RadialMenuStyle :: pub hole: f32
-pub struct RadialMenuStyle :: pub hub: Rgba
-pub struct RadialMenuStyle :: pub label_box: Vec2
-pub struct RadialMenuStyle :: pub outline: Rgba
-pub struct RadialMenuStyle :: pub quiet: Rgba
-pub struct RadialMenuStyle :: pub radius: f32
-pub struct RadialMenuStyle :: pub shadow: Option<Shadow>
-pub struct RadialMenuStyle :: pub text: Rgba
 pub struct RadioGroup
 pub struct RadioStyle
 pub struct RadioStyle :: pub color: Rgba
@@ -1347,7 +1315,6 @@ pub use popup::
 pub use progress::
 pub use property_inspector::
 pub use qr_code::
-pub use radial_menu::
 pub use radio::
 pub use rating::
 pub use reorder_handle::
@@ -1391,6 +1358,7 @@ pub use viso_ui::dock::
 pub use viso_ui::event_timeline::
 pub use viso_ui::menu::
 pub use viso_ui::pagination::
+pub use viso_ui::radial_menu::
 pub use viso_ui::range_slider::
 pub use viso_ui::rating::
 pub use viso_ui::search_field::SearchFieldStyle

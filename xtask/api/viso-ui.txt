@@ -1281,6 +1281,28 @@ impl QrCode :: pub fn size(&self) -> usize
 impl QrCode :: pub fn version(&self) -> u8
 impl QrEcc :: pub const ALL: [QrEcc; 4] = [QrEcc::Low, QrEcc::Medium, QrEcc::Quartile, QrEcc::High]
 impl QrMode :: pub fn of(text: &str) -> QrMode
+impl RadialItem :: pub fn disabled(mut self) -> Self
+impl RadialItem :: pub fn on_pick(mut self, f: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
+impl RadialMenu :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> RadialMenuHandle
+impl RadialMenu :: pub fn content(mut self, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl RadialMenu :: pub fn handle(mut self, handle: RadialMenuHandle) -> Self
+impl RadialMenu :: pub fn item(mut self, item: RadialItem) -> Self
+impl RadialMenu :: pub fn items(mut self, items: impl IntoIterator<Item = RadialItem>) -> Self
+impl RadialMenu :: pub fn label(mut self, label: impl Into<String>) -> Self
+impl RadialMenu :: pub fn size(mut self, size: Sizing) -> Self
+impl RadialMenu :: pub fn style(mut self, style: RadialMenuStyle) -> Self
+impl RadialMenuHandle :: pub fn close(self, ev: &mut EventCx<'_>)
+impl RadialMenuHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
+impl RadialMenuHandle :: pub fn lit(self, cx: &impl Controls) -> Option<usize>
+impl RadialMenuHandle :: pub fn open_at(self, ev: &mut EventCx<'_>, at: Vec2)
+impl RadialParts :: pub fn build( cx: &mut BuildCx<'_>, body: NodeId, items: &[RadialItem], style: &RadialMenuStyle, label: Option<&str>, ) -> RadialParts
+impl RadialParts :: pub fn close(&self, ev: &mut EventCx<'_>)
+impl RadialParts :: pub fn is_open(&self) -> bool
+impl RadialParts :: pub fn key(&self, ev: &mut EventCx<'_>)
+impl RadialParts :: pub fn lit(&self) -> Option<usize>
+impl RadialParts :: pub fn open_at(&self, ev: &mut EventCx<'_>, at: Vec2)
+impl RadialParts :: pub fn pointer(&self, ev: &mut EventCx<'_>)
+impl RadialParts :: pub fn ring(&self) -> NodeId
 impl RangeCalendar :: pub fn bind(mut self, start: StateId, end: StateId) -> Self
 impl RangeCalendar :: pub fn max_days(mut self, days: u32) -> Self
 impl RangeCalendar :: pub fn min_days(mut self, days: u32) -> Self
@@ -2023,6 +2045,7 @@ pub const NO_DATE: i32 = i32::MIN
 pub const NO_TIME: i32 = i32::MIN
 pub const PAGE: f64 = 10.0
 pub const PULSE_PERIOD: f32 = 2.0
+pub const RADIAL_SWEEP: f32 = 12.0
 pub const SCRUB_PX: f32 = 2.0
 pub const SETTLE_ROUNDS: u32 = 16
 pub const SLIDER_SIZE: Vec2 = Vec2
@@ -2810,6 +2833,8 @@ pub fn place( anchor: Rect, natural: Vec2, bounds: Rect, how: &Anchoring, rtl: b
 pub fn placeholder(loading: StateId) -> Placeholder
 pub fn plane_input(ev: &mut EventCx<'_>, node: NodeId, focus: PlanePart) -> Option<PlaneInput>
 pub fn pressed_key(ev: &EventCx<'_>) -> Option<Key>
+pub fn radial_item(label: impl Into<String>) -> RadialItem
+pub fn radial_menu() -> RadialMenu
 pub fn range_calendar(label: impl Into<String>) -> RangeCalendar
 pub fn range_slider(label: impl Into<String>) -> RangeSlider
 pub fn rating(value: u32) -> Rating
@@ -2963,6 +2988,7 @@ pub mod pointer_lock
 pub mod press
 pub mod progress
 pub mod qr
+pub mod radial_menu
 pub mod range_slider
 pub mod rating
 pub mod reactive
@@ -3884,6 +3910,22 @@ pub struct Progress :: pub time: f32
 pub struct Progress :: pub value: Option<f32>
 pub struct ProjectId
 pub struct QrCode
+pub struct RadialItem
+pub struct RadialMenu
+pub struct RadialMenuStyle
+pub struct RadialMenuStyle :: pub fill: Rgba
+pub struct RadialMenuStyle :: pub font_size: f32
+pub struct RadialMenuStyle :: pub gap: f32
+pub struct RadialMenuStyle :: pub highlight: Rgba
+pub struct RadialMenuStyle :: pub hole: f32
+pub struct RadialMenuStyle :: pub hub: Rgba
+pub struct RadialMenuStyle :: pub label_box: Vec2
+pub struct RadialMenuStyle :: pub outline: Rgba
+pub struct RadialMenuStyle :: pub quiet: Rgba
+pub struct RadialMenuStyle :: pub radius: f32
+pub struct RadialMenuStyle :: pub shadow: Option<Shadow>
+pub struct RadialMenuStyle :: pub text: Rgba
+pub struct RadialParts(Rc<RadialState>)
 pub struct RadiusScale
 pub struct RadiusScale :: pub large: f32
 pub struct RadiusScale :: pub medium: f32

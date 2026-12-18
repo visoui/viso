@@ -28,9 +28,14 @@
 //! Invalidation: the ring builds once with its content; opening and closing
 //! show and hide it, and a highlight shows one wedge and hides another.
 //!
+//! [`RadialParts::build`] builds the ring alone inside a node built already,
+//! anchored to it, for a node that hands the parts its pointer and key
+//! events ([`RadialParts::pointer`], [`RadialParts::key`]) to open it: a
+//! view's `RadialMenu`.
+//!
 //! ```
-//! use viso_widgets::{radial_item, radial_menu, label};
-//! use viso_ui::{BuildCx, Component, NodeStore};
+//! use viso_ui::radial_menu::{radial_item, radial_menu};
+//! use viso_ui::{BoxStyle, BuildCx, LeafStyle, NodeStore, Sizing};
 //!
 //! let mut store = NodeStore::new();
 //! let mut cx = BuildCx::new(&mut store);
@@ -38,7 +43,9 @@
 //!     .item(radial_item("Copy").on_pick(|_| {}))
 //!     .item(radial_item("Paste"))
 //!     .item(radial_item("Delete").disabled())
-//!     .content(|cx| label("Canvas").build(cx))
+//!     .content(|cx| {
+//!         cx.leaf(LeafStyle { size: Sizing::fixed(200.0, 120.0), style: BoxStyle::NONE });
+//!     })
 //!     .build(&mut cx);
 //! ```
 
@@ -46,14 +53,13 @@ use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
 use std::rc::Rc;
 
-use viso_ui::{
+use crate::press::{caption_leaf, line};
+use crate::{
     Align, AnchorAlign, Anchoring, Axis, BoxStyle, BuildCx, ColorToken, Component, Controls,
-    DispatchPhase, EventCx, FlexStyle, ImeEvent, Justify, Key, LeafStyle, Length, NodeId, PathCmd,
+    DispatchPhase, EventCx, FlexStyle, Handle, ImeEvent, Justify, Key, LeafStyle, NodeId, PathCmd,
     PointerButtons, PointerPhase, Rgba, Role, Semantics, Shadow, Side, Sizing, StackStyle, Stroke,
     Vec2,
 };
-
-use crate::label;
 
 /// How far the pointer moves from where the menu opened before its release
 /// picks rather than leaves the menu open.
@@ -63,6 +69,7 @@ type Pick = Rc<RefCell<dyn FnMut(&mut EventCx<'_>)>>;
 type Content = Box<dyn Fn(&mut BuildCx<'_>)>;
 
 /// One command of a radial menu. Construct one with [`radial_item`].
+#[derive(Clone)]
 pub struct RadialItem {
     label: String,
     enabled: bool,
@@ -137,7 +144,7 @@ impl Default for RadialMenuStyle {
     }
 }
 
-viso_ui::control_handle! {
+crate::control_handle! {
     /// A handle an application captures to open and close a built radial
     /// menu from its own handlers: `Copy`, an id alone. Once the menu is
     /// gone, every call is a no-op.
@@ -505,7 +512,7 @@ fn polar(c: Vec2, r: f32, turn: f32) -> Vec2 {
 /// quarter turn or less, after a line to its start (a move when `first`).
 fn arc(cmds: &mut Vec<PathCmd>, c: Vec2, r: f32, (a, b): (f32, f32), first: bool) {
     let start = polar(c, r, a);
-    let start = viso_ui::Point::new(start.x, start.y);
+    let start = crate::Point::new(start.x, start.y);
     cmds.push(if first {
         PathCmd::MoveTo(start)
     } else {
@@ -523,9 +530,9 @@ fn arc(cmds: &mut Vec<PathCmd>, c: Vec2, r: f32, (a, b): (f32, f32), first: bool
         let (p0, p1) = (polar(c, r, t0), polar(c, r, t1));
         let (d0, d1) = (tangent(t0), tangent(t1));
         cmds.push(PathCmd::CubicTo(
-            viso_ui::Point::new(p0.x + d0.x * k, p0.y + d0.y * k),
-            viso_ui::Point::new(p1.x - d1.x * k, p1.y - d1.y * k),
-            viso_ui::Point::new(p1.x, p1.y),
+            crate::Point::new(p0.x + d0.x * k, p0.y + d0.y * k),
+            crate::Point::new(p1.x - d1.x * k, p1.y - d1.y * k),
+            crate::Point::new(p1.x, p1.y),
         ));
     }
 }
@@ -568,7 +575,7 @@ fn wedge(cmds: &mut Vec<PathCmd>, c: Vec2, (hole, r): (f32, f32), i: usize, n: u
             false,
         );
     } else {
-        cmds.push(PathCmd::LineTo(viso_ui::Point::new(c.x, c.y)));
+        cmds.push(PathCmd::LineTo(crate::Point::new(c.x, c.y)));
     }
     cmds.push(PathCmd::Close);
 }
@@ -592,14 +599,6 @@ fn pass_through(cx: &mut BuildCx<'_>, id: NodeId, at: Option<Vec2>) {
 
 impl Component for RadialMenu {
     fn build(&self, cx: &mut BuildCx<'_>) {
-        let st = self.style;
-        let n = self.items.len().max(1);
-        let d = st.radius * 2.0;
-        let c = Vec2::new(st.radius, st.radius);
-        let ring_r = st.radius - 0.5;
-        let label_r = (st.radius + st.hole) * 0.5;
-        let mut slots = Vec::with_capacity(self.items.len());
-        let mut ring = None;
         let held = cx.flex(
             FlexStyle {
                 axis: Axis::Column,
@@ -608,136 +607,162 @@ impl Component for RadialMenu {
                 ..FlexStyle::default()
             },
             |cx| {
-                let body = cx.flex(
-                    FlexStyle {
-                        axis: Axis::Column,
-                        align: Align::Stretch,
+                if let Some(content) = &self.content {
+                    content(cx);
+                }
+            },
+        );
+        let parts = RadialParts::build(
+            cx,
+            held.id(),
+            &self.items,
+            &self.style,
+            self.label.as_deref(),
+        );
+        cx.long_pressable(held, true);
+        let p = parts.clone();
+        cx.on_pointer(held, move |ev| p.pointer(ev));
+        let p = parts.clone();
+        cx.on_key(held, move |ev| p.key(ev));
+        if let Some(handle) = self.handle.filter(|_| cx.is_reactive()) {
+            cx.bind_control(handle.0, held.id(), parts.0);
+        }
+    }
+}
+
+/// A radial menu's ring, built inside the node a press on which opens it.
+/// `Clone`: each clone is the same ring.
+#[derive(Clone)]
+pub struct RadialParts(Rc<RadialState>);
+
+impl RadialParts {
+    /// Builds a ring of `items` inside node `body`, anchored to it, hidden,
+    /// looking as `style` says and named `label`. The node's handlers hand
+    /// it their events; `body` should be long-pressable, so a long press
+    /// opens it too.
+    pub fn build(
+        cx: &mut BuildCx<'_>,
+        body: NodeId,
+        items: &[RadialItem],
+        style: &RadialMenuStyle,
+        label: Option<&str>,
+    ) -> RadialParts {
+        let st = *style;
+        let n = items.len().max(1);
+        let d = st.radius * 2.0;
+        let c = Vec2::new(st.radius, st.radius);
+        let ring_r = st.radius - 0.5;
+        let label_r = (st.radius + st.hole) * 0.5;
+        let mut slots = Vec::with_capacity(items.len());
+        let body = Handle::of(body);
+        let panel = cx.inside(body, |cx| {
+            cx.stack(
+                StackStyle {
+                    align: crate::Alignment2D::Center,
+                    size: Sizing::fixed(d, d),
+                    // Round, so its shadow is.
+                    style: BoxStyle {
+                        radius: st.radius,
+                        ..BoxStyle::NONE
+                    },
+                    ..StackStyle::default()
+                },
+                |cx| {
+                    // Every wedge, then each lit one over it, hidden.
+                    let mut cmds = Vec::new();
+                    for i in 0..n {
+                        wedge(&mut cmds, c, (st.hole, ring_r), i, n, st.gap);
+                    }
+                    let all = cx.leaf(LeafStyle {
                         size: Sizing::fill(),
-                        ..FlexStyle::default()
-                    },
-                    |cx| {
-                        if let Some(content) = &self.content {
-                            content(cx);
-                        }
-                    },
-                );
-                let panel = cx.stack(
-                    StackStyle {
-                        align: viso_ui::Alignment2D::Center,
-                        size: Sizing::fixed(d, d),
-                        // Round, so its shadow is.
-                        style: BoxStyle {
-                            radius: st.radius,
-                            ..BoxStyle::NONE
-                        },
-                        ..StackStyle::default()
-                    },
-                    |cx| {
-                        // Every wedge, then each lit one over it, hidden.
+                        style: BoxStyle::NONE,
+                    });
+                    let stroke = Stroke::new(1.0, st.outline);
+                    cx.path(all, cmds, Some(st.fill), Some(stroke), Vec2::new(d, d));
+                    pass_through(cx, all.id(), None);
+                    // The hole, a hub that closes the menu.
+                    if st.hole > 0.0 {
                         let mut cmds = Vec::new();
-                        for i in 0..n {
-                            wedge(&mut cmds, c, (st.hole, ring_r), i, n, st.gap);
-                        }
-                        let all = cx.leaf(LeafStyle {
+                        arc(&mut cmds, c, st.hole - st.gap, (0.0, 1.0), true);
+                        cmds.push(PathCmd::Close);
+                        let hub = cx.leaf(LeafStyle {
                             size: Sizing::fill(),
                             style: BoxStyle::NONE,
                         });
-                        let stroke = Stroke::new(1.0, st.outline);
-                        cx.path(all, cmds, Some(st.fill), Some(stroke), Vec2::new(d, d));
-                        pass_through(cx, all.id(), None);
-                        // The hole, a hub that closes the menu.
-                        if st.hole > 0.0 {
-                            let mut cmds = Vec::new();
-                            arc(&mut cmds, c, st.hole - st.gap, (0.0, 1.0), true);
-                            cmds.push(PathCmd::Close);
-                            let hub = cx.leaf(LeafStyle {
-                                size: Sizing::fill(),
-                                style: BoxStyle::NONE,
-                            });
-                            cx.path(hub, cmds, Some(st.hub), Some(stroke), Vec2::new(d, d));
-                            pass_through(cx, hub.id(), None);
+                        cx.path(hub, cmds, Some(st.hub), Some(stroke), Vec2::new(d, d));
+                        pass_through(cx, hub.id(), None);
+                    }
+                    let mut wedges = Vec::with_capacity(n);
+                    for i in 0..items.len() {
+                        let mut cmds = Vec::new();
+                        wedge(&mut cmds, c, (st.hole, ring_r), i, n, st.gap);
+                        let lit = cx.leaf(LeafStyle {
+                            size: Sizing::fill(),
+                            style: BoxStyle::NONE,
+                        });
+                        cx.path(lit, cmds, Some(st.highlight), None, Vec2::new(d, d));
+                        cx.set_hidden(lit, true);
+                        pass_through(cx, lit.id(), None);
+                        wedges.push(lit.id());
+                    }
+                    for (i, item) in items.iter().enumerate() {
+                        let at = polar(c, label_r, i as f32 / n as f32);
+                        let offset = Vec2::new(at.x - c.x, at.y - c.y);
+                        let node = cx.flex(
+                            FlexStyle {
+                                axis: Axis::Row,
+                                align: Align::Center,
+                                justify: Justify::Center,
+                                size: Sizing::fixed(st.label_box.x, st.label_box.y),
+                                ..FlexStyle::default()
+                            },
+                            |cx| {
+                                let color = if item.enabled { st.text } else { st.quiet };
+                                caption_leaf(cx, line(&item.label, st.font_size, color));
+                            },
+                        );
+                        pass_through(cx, node.id(), Some(offset));
+                        cx.focusable(node, item.enabled);
+                        if !item.enabled && cx.is_reactive() {
+                            cx.structure(|s| s.store.set_enabled(node.id(), false));
                         }
-                        let mut wedges = Vec::with_capacity(n);
-                        for i in 0..self.items.len() {
-                            let mut cmds = Vec::new();
-                            wedge(&mut cmds, c, (st.hole, ring_r), i, n, st.gap);
-                            let lit = cx.leaf(LeafStyle {
-                                size: Sizing::fill(),
-                                style: BoxStyle::NONE,
-                            });
-                            cx.path(lit, cmds, Some(st.highlight), None, Vec2::new(d, d));
-                            cx.set_hidden(lit, true);
-                            pass_through(cx, lit.id(), None);
-                            wedges.push(lit.id());
-                        }
-                        for (i, item) in self.items.iter().enumerate() {
-                            let at = polar(c, label_r, i as f32 / n as f32);
-                            let offset = Vec2::new(at.x - c.x, at.y - c.y);
-                            let node = cx.flex(
-                                FlexStyle {
-                                    axis: Axis::Row,
-                                    align: Align::Center,
-                                    justify: Justify::Center,
-                                    size: Sizing::fixed(st.label_box.x, st.label_box.y),
-                                    ..FlexStyle::default()
-                                },
-                                |cx| {
-                                    let color = if item.enabled { st.text } else { st.quiet };
-                                    label(item.label.clone())
-                                        .font_size(st.font_size)
-                                        .color(color)
-                                        .size(Sizing {
-                                            width: Length::Fit,
-                                            height: Length::Fit,
-                                        })
-                                        .build_node(cx);
-                                },
-                            );
-                            pass_through(cx, node.id(), Some(offset));
-                            cx.focusable(node, item.enabled);
-                            if !item.enabled && cx.is_reactive() {
-                                cx.structure(|s| s.store.set_enabled(node.id(), false));
-                            }
-                            cx.semantics(
-                                node,
-                                Semantics::role(Role::MenuItem).with_label(item.label.clone()),
-                            );
-                            slots.push(Slot {
-                                node: node.id(),
-                                wedge: wedges[i],
-                                enabled: item.enabled,
-                                key: item
-                                    .label
-                                    .chars()
-                                    .next()
-                                    .map(|c| c.to_lowercase().next().unwrap_or(c)),
-                                pick: item.pick.clone(),
-                            });
-                        }
-                    },
-                );
-                let how = Anchoring {
-                    side: Side::Bottom,
-                    align: AnchorAlign::Center,
-                    gap: -st.radius,
-                    flip: false,
-                    fit: false,
-                    ..Anchoring::default()
-                };
-                cx.anchored(panel, body, how);
-                if let Some(shadow) = st.shadow {
-                    cx.shadow(panel, shadow);
-                }
-                cx.light_dismiss(panel);
-                cx.set_hidden(panel, true);
-                cx.focusable(panel, true);
-                let mut semantics = Semantics::role(Role::Menu);
-                semantics.label = self.label.clone();
-                cx.semantics(panel, semantics);
-                ring = Some(panel);
-            },
-        );
-        let panel = ring.expect("the ring is built");
+                        cx.semantics(
+                            node,
+                            Semantics::role(Role::MenuItem).with_label(item.label.clone()),
+                        );
+                        slots.push(Slot {
+                            node: node.id(),
+                            wedge: wedges[i],
+                            enabled: item.enabled,
+                            key: item
+                                .label
+                                .chars()
+                                .next()
+                                .map(|c| c.to_lowercase().next().unwrap_or(c)),
+                            pick: item.pick.clone(),
+                        });
+                    }
+                },
+            )
+        });
+        let how = Anchoring {
+            side: Side::Bottom,
+            align: AnchorAlign::Center,
+            gap: -st.radius,
+            flip: false,
+            fit: false,
+            ..Anchoring::default()
+        };
+        cx.anchored(panel, body, how);
+        if let Some(shadow) = st.shadow {
+            cx.shadow(panel, shadow);
+        }
+        cx.light_dismiss(panel);
+        cx.set_hidden(panel, true);
+        cx.focusable(panel, true);
+        let mut semantics = Semantics::role(Role::Menu);
+        semantics.label = label.map(str::to_owned);
+        cx.semantics(panel, semantics);
         let state = Rc::new(RadialState {
             ring: panel.id(),
             slots,
@@ -753,29 +778,58 @@ impl Component for RadialMenu {
         cx.on_pointer(panel, move |ev| s.pointer(ev));
         let s = Rc::clone(&state);
         cx.on_key(panel, move |ev| s.key(ev));
-        cx.long_pressable(held, true);
-        let s = Rc::clone(&state);
-        cx.on_pointer(held, move |ev| {
-            if ev.phase() == DispatchPhase::Capture || s.open.get() {
-                return;
-            }
-            if let Some(at) = ev.context_menu() {
-                ev.stop_propagation();
-                s.open(ev, at, Some(at), false);
-            }
-        });
-        let s = Rc::clone(&state);
-        cx.on_key(held, move |ev| {
-            if s.open.get() {
-                return;
-            }
-            if let Some(at) = ev.context_menu() {
-                ev.stop_propagation();
-                s.open(ev, at, None, true);
-            }
-        });
-        if let Some(handle) = self.handle.filter(|_| cx.is_reactive()) {
-            cx.bind_control(handle.0, held.id(), state);
+        RadialParts(state)
+    }
+
+    /// The ring's node.
+    pub fn ring(&self) -> NodeId {
+        self.0.ring
+    }
+
+    /// Whether the ring shows.
+    pub fn is_open(&self) -> bool {
+        self.0.open.get()
+    }
+
+    /// The item lit now, if any.
+    pub fn lit(&self) -> Option<usize> {
+        self.0.lit.get()
+    }
+
+    /// Opens the ring centred on window point `at`, its first item lit for
+    /// the keyboard.
+    pub fn open_at(&self, ev: &mut EventCx<'_>, at: Vec2) {
+        self.0.open(ev, at, None, true);
+    }
+
+    /// Closes the ring.
+    pub fn close(&self, ev: &mut EventCx<'_>) {
+        self.0.close(ev);
+    }
+
+    /// The node's pointer event: one asking for a context menu (a secondary
+    /// press, a long press) opens the ring there, following the press.
+    pub fn pointer(&self, ev: &mut EventCx<'_>) {
+        let s = &self.0;
+        if ev.phase() == DispatchPhase::Capture || s.open.get() {
+            return;
+        }
+        if let Some(at) = ev.context_menu() {
+            ev.stop_propagation();
+            s.open(ev, at, Some(at), false);
+        }
+    }
+
+    /// The node's key event: one asking for a context menu (the menu key,
+    /// Shift+F10) opens the ring below the node's start, its first item lit.
+    pub fn key(&self, ev: &mut EventCx<'_>) {
+        let s = &self.0;
+        if s.open.get() {
+            return;
+        }
+        if let Some(at) = ev.context_menu() {
+            ev.stop_propagation();
+            s.open(ev, at, None, true);
         }
     }
 }
@@ -810,7 +864,7 @@ mod tests {
             })
             .collect();
         let near =
-            |p: viso_ui::Point, x: f32, y: f32| (p.x - x).abs() < 1e-3 && (p.y - y).abs() < 1e-3;
+            |p: crate::Point, x: f32, y: f32| (p.x - x).abs() < 1e-3 && (p.y - y).abs() < 1e-3;
         // The right wedge spans an eighth either side of three o'clock.
         let s = std::f32::consts::FRAC_1_SQRT_2;
         assert!(
