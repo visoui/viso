@@ -663,6 +663,16 @@ const SPLITTER: &[WidgetProperty] = &[
     prop("min_lead", "Dp"),
     prop("min_trail", "Dp"),
 ];
+
+/// Whether an `AdaptiveSplit` shows its detail, in front while its panes
+/// stack; the narrowest size class they stand side by side at; the list's
+/// width beside the detail; and how the stacked panes trade places.
+const ADAPTIVE_SPLIT: &[WidgetProperty] = &[
+    two_way("detail", "Bool"),
+    prop("side_by_side", "SizeClass"),
+    prop("list_width", "Dp"),
+    look("page_transition", "PageTransition"),
+];
 const OPEN: &[WidgetProperty] = &[two_way("open", "Bool")];
 
 /// Whether a `Toast` shows: it never closes itself, so its owner says.
@@ -1406,6 +1416,14 @@ pub const STANDARD: &[NativeWidget] = &[
         .events(&[SPLIT_EVENTS, STANDARD_EVENTS])
         .slots(CHILDREN)
         .interactive(),
+    layout(
+        "AdaptiveSplit",
+        ROW,
+        &[ADAPTIVE_SPLIT, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[TOGGLE_EVENTS, STANDARD_EVENTS])
+    .slots(CHILDREN)
+    .interactive(),
     layout(
         "Modal",
         WidgetNode::Stack,

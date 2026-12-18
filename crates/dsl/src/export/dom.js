@@ -1620,6 +1620,61 @@ const splitting = (bar) => {
   });
   bar.$show();
 };
+// An adaptive split: its list and its detail either side of its divider,
+// side by side where the size class at it is at least its `data-side` (0
+// compact, 1 medium, 2 expanded; expanded by default), the list
+// `data-list-width` wide. Narrower, one pane fills it: the detail while it
+// is shown, else the list; focus in the pane that folds moves to the one in
+// front, back where it was there last. Escape or Backspace inside it with
+// the detail in front returns to the list, a `viso-detail` of false.
+const adapting = (el) => {
+  if (el.$adapting) return;
+  el.$adapting = true;
+  el.$detail ??= el.hasAttribute("data-detail");
+  el.$focus = [null, null];
+  const panes = () => {
+    const divider = el.querySelector(":scope > .vx-pane-divider");
+    return [divider?.previousElementSibling, divider?.nextElementSibling];
+  };
+  const focusIn = (pane) => {
+    const at = [...pane.querySelectorAll("a[href], button, input, select, textarea, [tabindex]")]
+      .find((n) => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length);
+    if (at) at.focus({ preventScroll: true });
+  };
+  el.$arrange = () => {
+    const [list, detail] = panes();
+    if (!list || !detail) return;
+    const stacked = Number(sizeClass(el)) < Number(el.dataset.side ?? 2);
+    const front = el.$detail ? 1 : 0;
+    el.toggleAttribute("data-stacked", stacked);
+    list.style.setProperty("width", stacked ? "auto" : `${Number(el.dataset.listWidth ?? 320)}px`, "important");
+    const both = [list, detail];
+    const into = both[front], folding = stacked ? both[1 - front] : null;
+    for (const pane of both) if (pane !== folding) pane.removeAttribute("data-folded");
+    if (!folding) return;
+    if (folding.contains(document.activeElement)) {
+      el.$focus[1 - front] = document.activeElement;
+      const back = el.$focus[front];
+      el.$focus[front] = null;
+      if (back?.isConnected && into.contains(back)) back.focus({ preventScroll: true });
+      else focusIn(into);
+    }
+    folding.setAttribute("data-folded", "");
+  };
+  new ResizeObserver(() => el.$arrange()).observe(el);
+  addEventListener("resize", () => el.$arrange());
+  el.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" && e.key !== "Backspace") return;
+    if (e.key === "Backspace" && e.target.closest?.("input, textarea, [contenteditable]")) return;
+    if (!el.hasAttribute("data-stacked") || !el.$detail) return;
+    e.preventDefault();
+    e.stopPropagation();
+    el.$detail = false;
+    el.$arrange();
+    el.dispatchEvent(new CustomEvent("viso-detail", { detail: false }));
+  });
+  el.$arrange();
+};
 // A Markdown or HTML document: its source rendered as the element's one
 // child, built through the DOM so no markup of the source runs. Markdown
 // reads headings, paragraphs, emphasis, strong, strikethrough, inline code,
@@ -2607,6 +2662,14 @@ const P = {
     el.$step = v === null ? null : Number(v);
     touring(el);
     el.$show();
+  },
+  // Whether an adaptive split shows its detail, the size class its panes
+  // stand side by side from, or the list's width.
+  adaptive(el, v, name) {
+    if (name === "detail") el.$detail = truth(v);
+    else if (name === "side_by_side") attr(el, "data-side", v === null ? null : String(v));
+    else if (name === "list_width") attr(el, "data-list-width", v === null ? null : String(v));
+    el.$arrange?.();
   },
   // A document's source, whether its text is selectable, its body's size
   // or its ink.
@@ -4149,6 +4212,7 @@ const listen = (el, route, capture, control, fire) => {
     else if (control === CONTROL.Splitter) {
       el.addEventListener("viso-split", (e) => fire(rec([e.detail])), capture);
     }
+    else if (control === CONTROL.AdaptiveSplit) el.addEventListener("viso-detail", (e) => fire(rec([bool(e.detail)])), capture);
     // A Rust widget's change carries its whole new value: a document's
     // source.
     else if (control === CONTROL.Rust) el.addEventListener("viso-source", (e) => fire(e.detail), capture);

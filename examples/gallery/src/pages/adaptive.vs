@@ -3,13 +3,68 @@
 // there is room for both.
 
 import gallery::Route
-import kit::{Page, Sample, Readout, Note, Block}
+import kit::{Page, Sample, Readout, Note, Block, Outlined}
 
 fn class_name(c: SizeClass) -> String {
     match c {
         SizeClass::Compact => "Compact"
         SizeClass::Medium => "Medium"
         SizeClass::Expanded => "Expanded"
+    }
+}
+
+// A letter in the split's inbox.
+@derive(Eq)
+record Letter {
+    from: String
+    subject: String
+    body: String
+}
+
+fn letters() -> List<Letter> {
+    [
+        {
+        from: "Ines",
+        subject: "Lunch on Friday?",
+        body: "There is a new place by the river; shall we try it at one?"
+    },
+        {
+        from: "Tomas",
+        subject: "Build is green",
+        body: "All 412 tests pass on every target. Shipping tonight."
+    },
+        {
+        from: "Mei",
+        subject: "Slides for Monday",
+        body: "I moved the roadmap to the front and cut the history section."
+    },
+        {
+        from: "Ravi",
+        subject: "Trip photos",
+        body: "The ridge at dawn came out better than I hoped. Album attached."
+    },
+    ]
+}
+
+// The letter open, with a way back to the inbox where it stands over it:
+// where the split's scope is compact.
+component Opened {
+    input letter: Letter
+    event back()
+
+    view {
+        Column {
+            width: fill
+            gap: 8dp
+            Button("Back to inbox") {
+                styles: [Outlined]
+                visible: env.size_class == SizeClass::Compact
+                on click { emit back() }
+            }
+            Text(letter.subject) { font_size: 16sp; font_weight: bold }
+            Text("From {letter.from}") { font_size: 12sp; color: theme.colors.muted }
+            Text(letter.body) { width: fill; soft_wrap: true }
+        }
     }
 }
 
@@ -59,6 +114,13 @@ component Shelf {
 
 export component AdaptivePage {
     state room: F32 = 520.0
+    state mail_room: F32 = 900.0
+    state reading = false
+    state open: Letter = {
+        from: "Ines",
+        subject: "Lunch on Friday?",
+        body: "There is a new place by the river; shall we try it at one?"
+    }
 
     view {
         Page {
@@ -76,23 +138,100 @@ export component AdaptivePage {
                     gap: 12dp
                     align: center
                     Text("Width")
-                    Slider { width: fill; max_width: 320dp; min: 240.0; max: 900.0; semantics.label: "Box width"; bind value <=> room }
+                    Slider {
+                        width: fill
+                        max_width: 320dp
+                        min: 240.0
+                        max: 900.0
+                        semantics.label: "Box width"
+                        bind value <=> room
+                    }
                     Readout { label: "box"; value: "{room as I64}dp" }
                 }
-                AdaptiveScope {
+                // The scope classifies the width the box gives it.
+                Column {
                     width: room * 1dp
                     max_width: 100%
                     padding: 10dp
                     corner_radius: 10dp
                     background: theme.colors.background
                     border: { width: 1dp, color: theme.colors.outline }
-                    Shelf {}
+                    AdaptiveScope {
+                        width: fill
+                        Shelf {}
+                    }
                 }
             }
             Sample {
                 title: "Adaptive split"
-                caption: "A list beside its detail when the box is wide; the list alone, the detail pushed over it, when it is narrow. A Rust widget, shown through the samples package."
-                AdaptiveSplitSample { width: fill; height: 320dp }
+                caption: "AdaptiveSplit {{ bind detail <=> reading }} puts its list beside its detail from the size class side_by_side names; narrower, the list alone, the detail coming in over it when shown, and Escape or back returning to the list. Both panes build once, so the letter open survives a resize. Drag the slider to narrow the box."
+                Row {
+                    width: fill
+                    gap: 12dp
+                    align: center
+                    Text("Width")
+                    Slider {
+                        width: fill
+                        max_width: 320dp
+                        min: 320.0
+                        max: 900.0
+                        semantics.label: "Mailbox width"
+                        bind value <=> mail_room
+                    }
+                    Readout { label: "detail shown"; value: "{reading}" }
+                }
+                Column {
+                    width: mail_room * 1dp
+                    max_width: 100%
+                    height: 320dp
+                    corner_radius: 10dp
+                    border: { width: 1dp, color: theme.colors.outline }
+                    clip: true
+                    AdaptiveScope {
+                        width: fill
+                        height: fill
+                        AdaptiveSplit {
+                            side_by_side: SizeClass::Medium
+                            list_width: 220dp
+                            bind detail <=> reading
+                            Column {
+                                background: theme.colors.surface
+                                padding: 6dp
+                                gap: 2dp
+                                semantics.label: "Inbox"
+                                for letter in letters() key letter.subject {
+                                    Column {
+                                        width: fill
+                                        gap: 2dp
+                                        padding: 8dp
+                                        corner_radius: 8dp
+                                        background: if letter == open {
+                                            theme.colors.background
+                                        } else { theme.colors.surface }
+                                        semantics.role: button
+                                        semantics.label: letter.subject
+                                        on click {
+                                            open = letter
+                                            reading = true
+                                        }
+                                        Text(letter.from) { font_size: 13sp; font_weight: semibold }
+                                        Text(letter.subject) {
+                                            font_size: 12sp
+                                            color: theme.colors.muted
+                                        }
+                                    }
+                                }
+                            }
+                            Column {
+                                background: theme.colors.background
+                                padding: 16dp
+                                gap: 8dp
+                                semantics.label: "Letter"
+                                Opened { letter: open; on back { reading = false } }
+                            }
+                        }
+                    }
+                }
             }
             Sample {
                 title: "Adaptive navigation"

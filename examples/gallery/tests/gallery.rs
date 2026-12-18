@@ -907,6 +907,38 @@ fn the_splitters_bars_move_and_say_where_they_stand() {
     );
 }
 
+/// The adaptive split stands its inbox beside the letter open; narrowed, the
+/// letter comes in over the inbox, and its back button returns to it.
+#[test]
+fn the_adaptive_split_stacks_the_letter_over_the_inbox_when_narrow() {
+    let laid = |app: &DrivenApp<Gallery>, label: &str| {
+        let store = app.store();
+        find(store, app.root().expect("mounted"), None, label).is_some_and(|n| store.shows(n))
+    };
+    let mut script = opened("adaptive", 1180, 2400);
+    let app = drive(&script);
+    assert!(laid(&app, "Inbox") && laid(&app, "Letter"), "side by side");
+    then_click(&mut script, "Build is green");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "detail shown"), "true");
+    assert!(shows(
+        &app,
+        "All 412 tests pass on every target. Shipping tonight."
+    ));
+    then_click(&mut script, "Mailbox width");
+    script.extend(key(KeyCode::Home));
+    let app = drive(&script);
+    shoot(&app, "adaptive-split");
+    assert!(
+        !laid(&app, "Inbox") && laid(&app, "Letter"),
+        "narrow: the letter in front"
+    );
+    then_click(&mut script, "Back to inbox");
+    let app = drive(&script);
+    assert!(laid(&app, "Inbox") && !laid(&app, "Letter"), "back");
+    assert_eq!(readout(&app, "detail shown"), "false");
+}
+
 /// The documents page renders its Markdown and HTML as headings and text,
 /// and a task box ticked in the document rewrites the source it shows.
 #[test]

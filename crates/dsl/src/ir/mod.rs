@@ -192,6 +192,68 @@ fn split_bar(reads: Vec<(String, TextRange, u32)>, origin: TextRange, instance: 
     }))
 }
 
+/// What an adaptive split's divider reads of its split.
+const PANE_DIVIDER_READS: [&str; 4] = ["detail", "side_by_side", "list_width", "page_transition"];
+
+/// The divider between an adaptive split's panes, reading `reads` of its
+/// split, and the stack the panes move into when they stack.
+fn pane_divider(
+    reads: Vec<(String, TextRange, u32)>,
+    origin: TextRange,
+    instance: u32,
+) -> [UiItem; 2] {
+    let node = |type_name: &str, kind, control, style, reads, role| {
+        UiItem::Node(Box::new(UiNode {
+            type_name: type_name.to_string(),
+            local_name: None,
+            node_ref: None,
+            kind,
+            control,
+            style,
+            pending: Vec::new(),
+            handlers: Vec::new(),
+            control_reads: reads,
+            control_echo: None,
+            styled: None,
+            styles: Vec::new(),
+            role,
+            live: None,
+            merged: false,
+            children: Vec::new(),
+            origin,
+            instance,
+            migratable: MigratableState::FOCUS,
+        }))
+    };
+    let fill = LengthIr::Fill { weight: 1.0 };
+    [
+        node(
+            "PaneDivider",
+            NodeKind::Leaf,
+            ControlKind::PaneDivider,
+            StyleIr {
+                width: Some(LengthIr::Fixed(1.0)),
+                height: Some(fill),
+                ..StyleIr::default()
+            },
+            reads,
+            None,
+        ),
+        node(
+            "PaneStack",
+            NodeKind::Stack,
+            ControlKind::Plain,
+            StyleIr {
+                width: Some(fill),
+                height: Some(fill),
+                ..StyleIr::default()
+            },
+            Vec::new(),
+            None,
+        ),
+    ]
+}
+
 /// The panel a menu's `entries` gather into: a column the runtime makes an
 /// anchored layer, a `menu`.
 fn menu_panel(entries: Vec<UiItem>, origin: TextRange, instance: u32) -> UiItem {
@@ -1016,7 +1078,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
             "MenuBar" | "TagField" | "Banner" | "Toolbar" | "Accordion" | "Markdown" | "Html" => {
                 (Some(fill), Some(LengthIr::Fit))
             }
-            "EmptyState" | "Splitter" => (Some(fill), Some(fill)),
+            "EmptyState" | "Splitter" | "AdaptiveSplit" => (Some(fill), Some(fill)),
             "Icon" => (
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
@@ -1059,9 +1121,12 @@ impl<'a, 'l> Lowering<'a, 'l> {
             }
             style.align.get_or_insert(Align::Stretch);
         }
-        // An accordion's sections take its width, a splitter's panes its
-        // cross extent.
-        if type_name == "Accordion" || type_name == "Splitter" {
+        // An accordion's sections take its width, a splitter's or an adaptive
+        // split's panes its cross extent.
+        if matches!(
+            type_name.as_str(),
+            "Accordion" | "Splitter" | "AdaptiveSplit"
+        ) {
             style.align.get_or_insert(Align::Stretch);
         }
         // A badge's count draws small; an avatar's initials grow with its
@@ -1113,6 +1178,14 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 .cloned()
                 .collect();
             self.split_panes(&mut children, reads, origin, instance);
+        }
+        if control == ControlKind::AdaptiveSplit {
+            let reads = control_reads
+                .iter()
+                .filter(|(name, ..)| PANE_DIVIDER_READS.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            self.adaptive_panes(&mut children, reads, origin, instance);
         }
         style.settle_rules(&laid_slots(&laid));
         out.push(UiItem::Node(Box::new(UiNode {
@@ -1195,10 +1268,6 @@ impl<'a, 'l> Lowering<'a, 'l> {
         }
     }
 
-    /// Makes each `Disclosure` among an accordion's `children`, through
-    /// `if`, `for` and `match`, one of its sections: it reads the
-    /// accordion's `open`, and its own `expanded` and `changed` are the
-    /// accordion's. Anything else there is reported.
     /// Puts the bar reading `reads` between a splitter's two panes,
     /// `children`, or reports that they are not two.
     fn split_panes(
@@ -1218,6 +1287,32 @@ impl<'a, 'l> Lowering<'a, 'l> {
         children.insert(1, split_bar(reads, origin, instance));
     }
 
+    /// Puts the divider reading `reads` between an adaptive split's two
+    /// panes, `children`, and the stack they fold into after them, or
+    /// reports that they are not two.
+    fn adaptive_panes(
+        &mut self,
+        children: &mut Vec<UiItem>,
+        reads: Vec<(String, TextRange, u32)>,
+        origin: TextRange,
+        instance: u32,
+    ) {
+        if children.len() != 2 || !children.iter().all(|c| matches!(c, UiItem::Node(_))) {
+            self.unmount((
+                origin,
+                "an adaptive split holds two panes, the list and its detail, written as they are, not by an `if`, `for` or `match`".to_string(),
+            ));
+            return;
+        }
+        let [divider, stack] = pane_divider(reads, origin, instance);
+        children.insert(1, divider);
+        children.push(stack);
+    }
+
+    /// Makes each `Disclosure` among an accordion's `children`, through
+    /// `if`, `for` and `match`, one of its sections: it reads the
+    /// accordion's `open`, and its own `expanded` and `changed` are the
+    /// accordion's. Anything else there is reported.
     fn gather_sections(
         &mut self,
         children: &mut [UiItem],

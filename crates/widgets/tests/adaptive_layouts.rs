@@ -259,7 +259,11 @@ fn a_split_stacks_below_expanded_and_keeps_the_focus_reachable() {
     assert_eq!(w.bounds(list).w, 320.0);
     assert_eq!(w.store.focused(), Some(n.row(1)));
     let row = w.store.parent(list).expect("side by side");
-    assert_eq!(w.children(row).len(), 3, "list, divider, detail");
+    assert_eq!(
+        w.children(row).len(),
+        4,
+        "list, divider, detail, and the stack they fold into"
+    );
     assert!(n.handle.get().is_some());
 }
 

@@ -1,20 +1,16 @@
-//! Panes: a dock, a data grid, a file tree, a list beside its
-//! detail and adaptive navigation.
+//! Panes: a dock, a data grid, a file tree and adaptive navigation.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use viso::native::{Value, WidgetEvent, WidgetProperty};
-use viso::ui::adaptive::SizeClass;
-use viso::ui::{
-    Axis, BuildCx, ColorToken, NodeId, Role, Semantics, SortOrder, StateValue, StructureCx,
-};
+use viso::ui::{Axis, BuildCx, ColorToken, NodeId, Role, Semantics, SortOrder, StructureCx};
 use viso::widgets::{
-    DockNode, DockTree, NodeKey, PanelKey, TreeNode, adaptive_navigation, adaptive_split,
-    data_grid, dock, file_tree, grid_column,
+    DockNode, DockTree, NodeKey, PanelKey, TreeNode, adaptive_navigation, data_grid, dock,
+    file_tree, grid_column,
 };
 
-use crate::kit::{Events, Sample, boxed, centered, filled, int, pressable, rebuild, strong, text};
+use crate::kit::{Events, Sample, boxed, centered, int, rebuild, strong, text};
 
 /// A pane of `fill` holding its name over a line about it.
 fn pane(cx: &mut BuildCx<'_>, name: &str, about: &str, fill: ColorToken) {
@@ -252,124 +248,6 @@ impl Sample for FileTreeSample {
                 rebuild(cx, node, |b| self.make(b));
             }
         }
-    }
-}
-
-const MAIL: [(&str, &str, &str); 6] = [
-    (
-        "Ines",
-        "Lunch on Friday?",
-        "There is a new place by the river; shall we try it at one?",
-    ),
-    (
-        "Tomas",
-        "Build is green",
-        "All 412 tests pass on every target. Shipping tonight.",
-    ),
-    (
-        "Mei",
-        "Photos from the trip",
-        "Twenty-three photos, and one of them is even in focus.",
-    ),
-    (
-        "Ravi",
-        "Invoice 2026-114",
-        "Attached is the invoice for October. Due in thirty days.",
-    ),
-    (
-        "Sofia",
-        "Re: the gallery",
-        "Love the dark theme. The sliders feel just right.",
-    ),
-    (
-        "Kwame",
-        "Standup moved",
-        "Tomorrow's standup is at ten, in the small room.",
-    ),
-];
-
-/// A mailbox: its messages beside the one opened, or over it when narrow.
-#[derive(Default)]
-pub struct AdaptiveSplitSample;
-
-impl Sample for AdaptiveSplitSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, _node: NodeId, _events: Events) {
-        let picked = cx.state(StateValue::Int(0));
-        let split: viso::widgets::SplitHandle = cx.handle();
-        adaptive_split()
-            .side_by_side(SizeClass::Medium)
-            .list(move |cx| {
-                cx.flex(
-                    filled(
-                        Axis::Column,
-                        2.0,
-                        6.0,
-                        boxed(ColorToken::Surface, 0.0, None),
-                    ),
-                    |cx| {
-                        for (at, (from, subject, _)) in MAIL.iter().enumerate() {
-                            let row = cx.flex(
-                                crate::kit::fitted(
-                                    Axis::Column,
-                                    2.0,
-                                    8.0,
-                                    viso::ui::BoxStyle::NONE,
-                                ),
-                                |cx| {
-                                    strong(cx, from, 13.0);
-                                    text(cx, subject, 12.0, ColorToken::Muted);
-                                },
-                            );
-                            cx.semantics(row, Semantics::role(Role::Button).with_label(*subject));
-                            pressable(cx, row, move |ev| {
-                                ev.set(picked, StateValue::Int(at as i32));
-                                split.show_detail(ev);
-                            });
-                        }
-                    },
-                );
-            })
-            .detail(move |cx| {
-                let mut letters = Vec::new();
-                cx.flex(
-                    filled(
-                        Axis::Column,
-                        0.0,
-                        0.0,
-                        boxed(ColorToken::Background, 0.0, None),
-                    ),
-                    |cx| {
-                        for (from, subject, body) in MAIL {
-                            let letter = cx.flex(
-                                filled(Axis::Column, 8.0, 16.0, viso::ui::BoxStyle::NONE),
-                                |cx| {
-                                    strong(cx, subject, 16.0);
-                                    text(cx, &format!("From {from}"), 12.0, ColorToken::Muted);
-                                    text(cx, body, 13.0, ColorToken::Foreground);
-                                },
-                            );
-                            letters.push(letter.id());
-                        }
-                    },
-                );
-                let owner = letters[0];
-                cx.structure(move |s| {
-                    let show = move |s: &mut StructureCx<'_>| {
-                        let at = match s.states.get(picked) {
-                            Some(StateValue::Int(n)) => n as usize,
-                            _ => 0,
-                        };
-                        for (k, letter) in letters.iter().enumerate() {
-                            s.store.set_hidden(*letter, k != at);
-                        }
-                    };
-                    show(s);
-                    s.store
-                        .add_structure_hook(owner, [picked], move |s, _| show(s));
-                });
-            })
-            .handle(split)
-            .build(cx);
     }
 }
 

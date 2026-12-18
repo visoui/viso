@@ -633,6 +633,12 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-tool-more > svg { width: 16px; height: 16px; }
 .vx-popover.vx-tool-panel { flex-direction: column; padding: 4px; background: var(--colors-surface, #fff); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
 .vx-popover.vx-tool-panel:popover-open { display: flex; }
+.vx-adaptive-split > .vx-pane-divider + * { flex: 1 1 0 !important; min-width: 0; }
+.vx-adaptive-split > .vx-pane-divider + * + * { display: none !important; }
+.vx-adaptive-split > :first-child { flex: none !important; min-width: 0; }
+.vx-leaf.vx-pane-divider { flex: none; width: 1px; height: auto; align-self: stretch; background: var(--colors-outline, #ccc); }
+.vx-adaptive-split[data-stacked] > .vx-pane-divider, .vx-adaptive-split > [data-folded] { display: none !important; }
+.vx-adaptive-split[data-stacked] > :first-child { flex: 1 1 0 !important; }
 .vx-doc { line-height: 1.5; user-select: none; overflow-wrap: anywhere; }
 .vx-document[data-selectable] > .vx-doc { user-select: text; }
 .vx-doc > :first-child { margin-top: 0; }

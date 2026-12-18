@@ -6,15 +6,12 @@ mod panes;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
-use panes::{
-    AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
-};
+use panes::{AdaptiveNavigationSample, DataGridSample, DockSample, FileTreeSample};
 
 kit::rust_widgets!(
     DockSample,
     DataGridSample,
     FileTreeSample,
-    AdaptiveSplitSample,
     AdaptiveNavigationSample,
 );
 
@@ -36,10 +33,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
         new: || Box::<FileTreeSample>::default(),
     },
     WidgetImpl {
-        name: "AdaptiveSplitSample",
-        new: || Box::<AdaptiveSplitSample>::default(),
-    },
-    WidgetImpl {
         name: "AdaptiveNavigationSample",
         new: || Box::<AdaptiveNavigationSample>::default(),
     },
@@ -59,7 +52,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
             .properties(&[&panes::GRID_PROPS])
             .events(&[&panes::GRID_EVENTS]),
         NativeWidget::rust("FileTreeSample").properties(&[&panes::TREE_PROPS]),
-        NativeWidget::rust("AdaptiveSplitSample"),
         NativeWidget::rust("AdaptiveNavigationSample"),
     ],
 };
@@ -100,11 +92,6 @@ mod tests {
                 "file tree",
                 Box::<super::FileTreeSample>::default(),
                 vec![Value::str("viso")],
-            ),
-            (
-                "adaptive split",
-                Box::<super::AdaptiveSplitSample>::default(),
-                vec![],
             ),
             (
                 "adaptive navigation",

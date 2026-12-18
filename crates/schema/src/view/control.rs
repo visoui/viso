@@ -331,11 +331,20 @@ pub enum ControlKind {
     /// there: it reads its splitter's `at`, `axis`, `label` and minimums and
     /// sizes the panes; parts the framework wires on it.
     SplitBar = 82,
+    /// `AdaptiveSplit`: a list beside its detail, the two stacked one in
+    /// front of the other below the size class its `side_by_side` names.
+    /// Reports the detail shown or a back gesture returning to the list.
+    AdaptiveSplit = 83,
+    /// The divider between an `AdaptiveSplit`'s two panes, which the
+    /// compiler puts there with the stack the panes move into: it reads its
+    /// split's `detail`, `side_by_side`, `list_width` and `page_transition`
+    /// and arranges the panes; parts the framework wires on it.
+    PaneDivider = 84,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 83] = [
+    pub const ALL: [ControlKind; 85] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -419,6 +428,8 @@ impl ControlKind {
         ControlKind::TourStep,
         ControlKind::Splitter,
         ControlKind::SplitBar,
+        ControlKind::AdaptiveSplit,
+        ControlKind::PaneDivider,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -491,6 +502,7 @@ impl ControlKind {
             "Tour" => ControlKind::Tour,
             "TourStep" => ControlKind::TourStep,
             "Splitter" => ControlKind::Splitter,
+            "AdaptiveSplit" => ControlKind::AdaptiveSplit,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -567,6 +579,8 @@ impl ControlKind {
                 | ControlKind::TourStep
                 | ControlKind::Splitter
                 | ControlKind::SplitBar
+                | ControlKind::AdaptiveSplit
+                | ControlKind::PaneDivider
                 | ControlKind::Banner
                 | ControlKind::EmptyState
                 | ControlKind::SearchField
@@ -628,6 +642,7 @@ impl ControlKind {
                 | ControlKind::Toolbar
                 | ControlKind::Tour
                 | ControlKind::Splitter
+                | ControlKind::AdaptiveSplit
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
@@ -677,6 +692,8 @@ impl ControlKind {
                     | ControlKind::TourStep
                     | ControlKind::Splitter
                     | ControlKind::SplitBar
+                    | ControlKind::AdaptiveSplit
+                    | ControlKind::PaneDivider
                     | ControlKind::Skeleton
                     | ControlKind::Placeholder
                     | ControlKind::Banner
@@ -732,6 +749,7 @@ impl ControlKind {
                     | ControlKind::Accordion
                     | ControlKind::Tour
                     | ControlKind::Splitter
+                    | ControlKind::AdaptiveSplit
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -920,6 +938,7 @@ impl ControlKind {
             | (ControlKind::Accordion | ControlKind::Section, "open")
             | (ControlKind::Tour | ControlKind::TourStep, "step")
             | (ControlKind::Splitter | ControlKind::SplitBar, "at")
+            | (ControlKind::AdaptiveSplit | ControlKind::PaneDivider, "detail")
             | (
                 ControlKind::Dialog | ControlKind::Sheet | ControlKind::Toast | ControlKind::Popup,
                 "open",
@@ -1128,6 +1147,15 @@ impl ControlKind {
             (ControlKind::Splitter | ControlKind::SplitBar, "min_lead") => ControlInput::Min,
             (ControlKind::Splitter | ControlKind::SplitBar, "min_trail") => ControlInput::Max,
             (ControlKind::Splitter | ControlKind::SplitBar, "label") => ControlInput::Caption,
+            (ControlKind::AdaptiveSplit | ControlKind::PaneDivider, "side_by_side") => {
+                ControlInput::Fit
+            }
+            (ControlKind::AdaptiveSplit | ControlKind::PaneDivider, "list_width") => {
+                ControlInput::Min
+            }
+            (ControlKind::AdaptiveSplit | ControlKind::PaneDivider, "page_transition") => {
+                ControlInput::PageTransition
+            }
             (ControlKind::RangeSlider, "thumb_labels")
             | (ControlKind::Breadcrumb, "steps")
             | (ControlKind::Timeline, "events")
@@ -1291,6 +1319,8 @@ impl ControlKind {
             ControlKind::TourStep => "TourStep",
             ControlKind::Splitter => "Splitter",
             ControlKind::SplitBar => "SplitBar",
+            ControlKind::AdaptiveSplit => "AdaptiveSplit",
+            ControlKind::PaneDivider => "PaneDivider",
         }
     }
 

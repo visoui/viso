@@ -230,6 +230,54 @@ fn a_splitters_bar_stands_between_its_two_panes() {
 }
 
 #[test]
+fn an_adaptive_splits_divider_stands_between_its_panes_and_its_stack_after() {
+    let lowered = lower_view(
+        "AdaptiveSplit {\n detail: true\n side_by_side: SizeClass::Medium\n list_width: 280dp\n Column { }\n Column { }\n }",
+    );
+    assert!(lowered.unmounted.is_empty(), "{:?}", lowered.unmounted);
+    let UiItem::Node(split) = &lowered.tree.items[0] else {
+        panic!("expected a node");
+    };
+    let kinds: Vec<(ControlKind, NodeKind)> = split
+        .children
+        .iter()
+        .map(|item| match item {
+            UiItem::Node(n) => (n.control, n.kind),
+            other => panic!("expected a node, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds.len(), 4, "{kinds:?}");
+    assert_eq!(kinds[1], (ControlKind::PaneDivider, NodeKind::Leaf));
+    assert_eq!(kinds[3], (ControlKind::Plain, NodeKind::Stack));
+    let UiItem::Node(divider) = &split.children[1] else {
+        unreachable!()
+    };
+    let reads: Vec<&str> = divider
+        .control_reads
+        .iter()
+        .map(|(n, ..)| n.as_str())
+        .collect();
+    for read in ["detail", "side_by_side", "list_width"] {
+        assert!(reads.contains(&read), "{read}: {reads:?}");
+    }
+    for source in [
+        "AdaptiveSplit { Column { } }",
+        "AdaptiveSplit { Column { } Column { } Column { } }",
+        "AdaptiveSplit { Column { } if true { Column { } } }",
+    ] {
+        let lowered = lower_view(source);
+        assert!(
+            lowered
+                .unmounted
+                .iter()
+                .any(|u| u.reason.contains("two panes")),
+            "{source}: {:?}",
+            lowered.unmounted
+        );
+    }
+}
+
+#[test]
 fn a_fill_lowers_to_the_widgets_children() {
     let column = only_node(
         "Column { children { Text { } } Fragment { children { Button { } } } \

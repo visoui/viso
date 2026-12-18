@@ -3936,6 +3936,8 @@ enum Parts {
     Tour(Rc<TourParts>),
     /// A splitter's bar, wired on the bar node itself.
     Split(viso_ui::splitter::SplitBar),
+    /// An adaptive split's panes, wired on its divider.
+    Panes(viso_ui::adaptive_split::PaneSplit),
 }
 
 /// What a tour step keeps: its bubble, and where it stands.
@@ -3970,7 +3972,7 @@ impl Parts {
             Parts::Popup(parts) => parts.arrow.get(),
             Parts::Video(parts) => Some(parts.root()),
             Parts::Router(root) | Parts::Menu(root) | Parts::Built(root) => Some(*root),
-            Parts::Rust(_) | Parts::Split(_) => None,
+            Parts::Rust(_) | Parts::Split(_) | Parts::Panes(_) => None,
         }
     }
 
@@ -4348,6 +4350,75 @@ pub(crate) fn split_bar_parts(d: &mut Delivery<'_, '_>) {
         on_split,
     );
     *d.parts = Some(Parts::Split(built));
+}
+
+/// An adaptive split's divider: it arranges the panes either side of it,
+/// side by side or one in front of the other in the stack after them, and
+/// its split reports a back gesture returning to the list.
+pub(crate) fn pane_divider_parts(d: &mut Delivery<'_, '_>) {
+    use viso_ui::adaptive::SizeClass;
+    use viso_ui::adaptive_split::{PaneNodes, PaneSplit, PaneStyle, SplitPane};
+    let [value, side, width, transition] = shown!(d.showing, Value, Fit, Min, PageTransition);
+    let pane = if value.as_int().is_some_and(|v| v != 0) {
+        SplitPane::Detail
+    } else {
+        SplitPane::List
+    };
+    let defaults = PaneStyle::default();
+    let style = PaneStyle {
+        list_width: width
+            .as_float()
+            .map_or(defaults.list_width, |w| w.max(0.0) as f32),
+        side_by_side: match side.as_int() {
+            Some(0) => SizeClass::Compact,
+            Some(1) => SizeClass::Medium,
+            _ => SizeClass::Expanded,
+        },
+        transition: page_transition(transition),
+    };
+    let divider = d.node;
+    if let Some(Parts::Panes(built)) = d.parts.as_ref().filter(|p| p.live(divider, d.cx.store)) {
+        let built = built.clone();
+        built.set(d.cx.states, pane);
+        built.set_style(d.cx.store, d.cx.states, style);
+        return;
+    }
+    let arena = d.cx.store.arena();
+    let (Some(root), Some(list), Some(detail)) = (
+        arena.parent(divider),
+        arena.prev_sibling(divider),
+        arena.next_sibling(divider),
+    ) else {
+        return;
+    };
+    let Some(stack) = arena.next_sibling(detail) else {
+        return;
+    };
+    let this = d.host.this.clone();
+    let on_change = Rc::new(move |ev: &mut viso_ui::EventCx<'_>, pane| {
+        let Some(host) = this.upgrade() else { return };
+        let Ok(mut host) = host.try_borrow_mut() else {
+            return;
+        };
+        let shown = Value::bool(pane == SplitPane::Detail);
+        host.fire(root, EventRoute::Changed, field(shown), ev);
+    });
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, root);
+    let built = PaneSplit::attach(
+        &mut build,
+        PaneNodes {
+            root,
+            list,
+            divider,
+            detail,
+            stack,
+        },
+        style,
+        ColorToken::Outline.rgba(),
+        pane,
+        on_change,
+    );
+    *d.parts = Some(Parts::Panes(built));
 }
 
 /// Where a tour bubble's button goes.

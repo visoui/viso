@@ -815,9 +815,6 @@ pub enum SelectOp
 pub enum SelectOp :: Range
 pub enum SelectOp :: Replace
 pub enum SelectOp :: Toggle
-pub enum SplitPane
-pub enum SplitPane :: Detail
-pub enum SplitPane :: List
 pub enum ToastEdge
 pub enum ToastEdge :: Bottom
 pub enum ToastEdge :: Leading
@@ -1447,6 +1444,7 @@ pub use tree::
 pub use tree_select::
 pub use video::
 pub use viso_ui::
+pub use viso_ui::adaptive_split::SplitPane
 pub use viso_ui::banner::
 pub use viso_ui::breadcrumb::
 pub use viso_ui::calendar::

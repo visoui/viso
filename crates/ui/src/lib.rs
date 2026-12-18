@@ -11,6 +11,7 @@
 
 pub mod access;
 pub mod adaptive;
+pub mod adaptive_split;
 pub mod anchored;
 pub mod animation;
 pub mod aot;

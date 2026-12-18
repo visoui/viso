@@ -109,6 +109,8 @@ impl Drive for Control {
             | ControlKind::TourStep
             | ControlKind::Splitter
             | ControlKind::SplitBar
+            | ControlKind::AdaptiveSplit
+            | ControlKind::PaneDivider
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

@@ -1197,6 +1197,11 @@ impl Palette :: pub fn get(&self, token: ColorToken) -> Rgba
 impl Palette :: pub fn least_contrast( &self, pairs: &[(ColorToken, ColorToken)], ) -> Option<(f32, (ColorToken, ColorToken))>
 impl Palette :: pub fn light() -> Palette
 impl Palette :: pub fn resolve(&self, color: Rgba) -> Rgba
+impl PaneSplit :: pub fn attach( cx: &mut BuildCx<'_>, nodes: PaneNodes, style: PaneStyle, divider: Rgba, front: SplitPane, on_change: OnPane, ) -> PaneSplit
+impl PaneSplit :: pub fn set(&self, states: &mut StateStore, pane: SplitPane)
+impl PaneSplit :: pub fn set_style(&self, store: &mut NodeStore, states: &mut StateStore, style: PaneStyle)
+impl PaneSplit :: pub fn show(&self, ev: &mut EventCx<'_>, pane: SplitPane)
+impl PaneSplit :: pub fn stacked(&self) -> Option<bool>
 impl Placeholder :: pub fn content(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl Placeholder :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Placeholder :: pub fn skeleton(mut self, build: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
@@ -2526,6 +2531,9 @@ pub enum SplitAt
 pub enum SplitAt :: End(f32)
 pub enum SplitAt :: Fraction(f32)
 pub enum SplitAt :: Start(f32)
+pub enum SplitPane
+pub enum SplitPane :: Detail
+pub enum SplitPane :: List
 pub enum StaggerFrom
 pub enum StaggerFrom :: Center
 pub enum StaggerFrom :: First
@@ -2814,6 +2822,7 @@ pub fn weighted(text: &str, size: f32, ink: Rgba, weight: FontWeight) -> TextReq
 pub fn wheel_picker<S: Into<String>>(options: impl IntoIterator<Item = S>) -> WheelPicker
 pub mod access
 pub mod adaptive
+pub mod adaptive_split
 pub mod anchored
 pub mod animation
 pub mod aot
@@ -3663,6 +3672,17 @@ pub struct PaintRange :: pub start: usize
 pub struct PaintRanges
 pub struct PaintRanges :: pub ranges: Vec<PaintRange>
 pub struct Palette
+pub struct PaneNodes
+pub struct PaneNodes :: pub detail: NodeId
+pub struct PaneNodes :: pub divider: NodeId
+pub struct PaneNodes :: pub list: NodeId
+pub struct PaneNodes :: pub root: NodeId
+pub struct PaneNodes :: pub stack: NodeId
+pub struct PaneSplit(Rc<Seam>)
+pub struct PaneStyle
+pub struct PaneStyle :: pub list_width: f32
+pub struct PaneStyle :: pub side_by_side: SizeClass
+pub struct PaneStyle :: pub transition: PageTransition
 pub struct ParkedFocus
 pub struct PickerSpec
 pub struct PickerSpec :: pub alpha: bool
@@ -4497,6 +4517,7 @@ pub type KeyOf = Box<dyn Fn(usize) -> ItemKey>
 pub type Keys = Rc<RefCell<dyn FnMut(&mut EventCx<'_>) -> bool>>
 pub type LineNames = Vec<(Box<str>, u16)>
 pub type NoticeHandler = Box<dyn FnMut(&Notice, &mut StateStore)>
+pub type OnPane = Rc<dyn Fn(&mut EventCx<'_>, SplitPane)>
 pub type OnSplit = Rc<dyn Fn(&mut EventCx<'_>, SplitAt)>
 pub type Pick = Box<dyn FnMut(&mut EventCx<'_>, usize)>
 pub type Pick = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, bool)>>

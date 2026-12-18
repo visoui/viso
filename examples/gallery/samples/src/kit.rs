@@ -1,11 +1,10 @@
-//! What the samples share: text, boxes, a pressable box, reading the values a
-//! view delivers, and building a sample's content again in place.
+//! What the samples share: text, boxes, reading the values a view
+//! delivers, and building a sample's content again in place.
 
 use viso::native::{StateCells, Value, WidgetEvents};
 use viso::ui::{
-    Align, Axis, BoxStyle, BuildCx, ColorToken, Component, DispatchPhase, EventCx, FlexStyle,
-    FontWeight, Handle, Inset, Justify, Key, Length, NodeId, PointerButtons, PointerPhase, Rgba,
-    Sizing, StructureCx,
+    Align, Axis, BoxStyle, BuildCx, ColorToken, Component, EventCx, FlexStyle, FontWeight, Inset,
+    Justify, NodeId, Rgba, Sizing, StructureCx,
 };
 use viso::widgets::label;
 
@@ -56,18 +55,6 @@ pub fn filled(axis: Axis, gap: f32, padding: f32, style: BoxStyle) -> FlexStyle 
     }
 }
 
-/// A flex of `axis` as big as its content.
-pub fn fitted(axis: Axis, gap: f32, padding: f32, style: BoxStyle) -> FlexStyle {
-    FlexStyle {
-        size: Sizing {
-            width: Length::Fit,
-            height: Length::Fit,
-        },
-        align: Align::Center,
-        ..filled(axis, gap, padding, style)
-    }
-}
-
 /// A flex filling its parent with its children centered in it.
 pub fn centered(style: BoxStyle) -> FlexStyle {
     FlexStyle {
@@ -75,34 +62,6 @@ pub fn centered(style: BoxStyle) -> FlexStyle {
         justify: Justify::Center,
         ..filled(Axis::Column, 6.0, 12.0, style)
     }
-}
-
-/// Runs `act` when `handle` is clicked or, focused, takes Enter or Space.
-pub fn pressable(
-    cx: &mut BuildCx<'_>,
-    handle: Handle,
-    act: impl Fn(&mut EventCx<'_>) + Clone + 'static,
-) {
-    cx.focusable(handle, true);
-    let on_pointer = act.clone();
-    cx.on_pointer(handle, move |ev| {
-        if ev.phase() == DispatchPhase::Capture {
-            return;
-        }
-        let up = ev.pointer().is_some_and(|p| {
-            p.phase == PointerPhase::Up && p.buttons.contains(PointerButtons::PRIMARY)
-        });
-        if up {
-            on_pointer(ev);
-        }
-    });
-    cx.on_key(handle, move |ev| {
-        let Some(key) = ev.key() else { return };
-        if key.pressed && !key.repeat && matches!(key.key, Key::Enter | Key::Space) {
-            act(ev);
-            ev.stop_propagation();
-        }
-    });
 }
 
 /// Builds the content of `node` again with `build`: what it held goes first.

@@ -108,6 +108,8 @@ kinds! {
     TourStep: Some(values::tour_step_parts), None;
     Splitter: None, None;
     SplitBar: Some(values::split_bar_parts), None;
+    AdaptiveSplit: None, None;
+    PaneDivider: Some(values::pane_divider_parts), None;
     Shortcut: None, Some(values::shortcut);
     Scope: None, Some(values::focus_scope);
     Meter: None, Some(values::meter);

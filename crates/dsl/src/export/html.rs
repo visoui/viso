@@ -141,6 +141,9 @@ pub(super) enum Wire {
     /// between the panes either side, which it sizes, and its splitter
     /// reports where it stands.
     Splitter,
+    /// Makes the element an adaptive split: its panes stand side by side or
+    /// one in front of the other by the size class at it.
+    Adaptive,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -273,6 +276,9 @@ pub(super) enum Prop {
     TourText(&'static str),
     /// A splitter bar's `at`, `axis`, `label`, `min_lead` or `min_trail`.
     Split(&'static str),
+    /// One of an adaptive split's: whether it shows its detail, where its
+    /// panes stand side by side, or the list's width.
+    Adaptive(&'static str),
     /// A document's `source`, `selectable`, `font_size` or `color`.
     Document(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
@@ -625,10 +631,11 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         self.tree = Some(tree);
         let items = &tree.items[..];
         self.anchors = !self.static_only
-            && self
-                .eval
-                .as_deref()
-                .is_some_and(|eval| eval.layout.env.iter().any(|e| e.field.anchored()));
+            && (adapts(items)
+                || self
+                    .eval
+                    .as_deref()
+                    .is_some_and(|eval| eval.layout.env.iter().any(|e| e.field.anchored())));
         let mut root = Content::default();
         for item in items {
             match item {
@@ -1482,8 +1489,12 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                         decls.push((min_of(main_name), "0".into()));
                     }
                 }
-                if let Extent::Set(value) = cross {
-                    decls.push((cross_name, value));
+                match cross {
+                    Extent::Set(value) => decls.push((cross_name, value)),
+                    // A fill takes the whole line across, whatever its
+                    // parent's `align` says of fits.
+                    Extent::Fill(_) => decls.push(("align-self", "stretch".into())),
+                    Extent::Fit => {}
                 }
             }
             // A fill takes a whole line; a fit shrinks to its line.
@@ -3139,6 +3150,50 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         }
     }
 
+    /// Writes an adaptive split: whether it shows its detail, the size
+    /// class its panes stand side by side from and the list's width, which
+    /// the page script arranges its panes by, reporting a back gesture.
+    fn adaptive_split(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-adaptive-split".to_owned());
+        wires.push(Wire::Adaptive);
+        let detail = self.bind(
+            wires,
+            control.value,
+            Prop::Adaptive("detail"),
+            "whether the detail shows",
+            at,
+        );
+        if detail.is_some_and(|f| f.truth()) {
+            el.attr("data-detail", "");
+        }
+        let side = self.bind(
+            wires,
+            control.fit,
+            Prop::Adaptive("side_by_side"),
+            "where the panes stand side by side",
+            at,
+        );
+        if let Some(class) = side.and_then(|f| f.int()) {
+            el.attr("data-side", &class.to_string());
+        }
+        let width = self.bind(
+            wires,
+            control.min,
+            Prop::Adaptive("list_width"),
+            "the list's width",
+            at,
+        );
+        if let Some(width) = width.and_then(|f| f.float()) {
+            el.attr("data-list-width", &width.to_string());
+        }
+    }
+
     fn split_bar(
         &mut self,
         control: &Control,
@@ -4441,6 +4496,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             // Its bar moves between its panes and reports for it.
             ControlKind::Splitter => el.classes.push("vx-splitter".to_owned()),
             ControlKind::SplitBar => self.split_bar(control, el, wires, at),
+            ControlKind::AdaptiveSplit => self.adaptive_split(control, el, wires, at),
+            // The page script arranges the split's panes either side of it.
+            ControlKind::PaneDivider => el.classes.push("vx-pane-divider".to_owned()),
             ControlKind::Disclosure => {
                 if let Some(fixed) = self.bind(
                     wires,
@@ -6777,6 +6835,17 @@ fn document_format(node: &UiNode) -> Option<&'static str> {
 }
 
 /// A `MixedLength` as a CSS length.
+/// Whether any of `items` arranges itself by the size class at it, as an
+/// adaptive split does: the page then marks where adaptive scopes stand.
+fn adapts(items: &[UiItem]) -> bool {
+    items.iter().any(|item| match item {
+        UiItem::Node(node) => node.control == ControlKind::AdaptiveSplit || adapts(&node.children),
+        UiItem::If(region) => region.arms.iter().any(|arm| adapts(&arm.items)),
+        UiItem::For(region) => adapts(&region.body),
+        UiItem::Match(region) => region.arms.iter().any(|arm| adapts(&arm.items)),
+    })
+}
+
 fn css_length(value: Option<&Value>) -> String {
     let Some(Value::Agg(agg)) = value else {
         return "0px".to_owned();

@@ -4309,6 +4309,90 @@ fn a_splitter_exports_as_panes_either_side_of_a_bar_that_moves_and_reports() {
     );
 }
 
+const MAIL: &str = r#"
+export component Mail {
+    state reading = false
+    state backs = 0
+    view {
+        Column {
+            AdaptiveSplit {
+                side_by_side: SizeClass::Medium
+                list_width: 240dp
+                height: 120dp
+                Column { Text("Wide list") }
+                Column { Text("Wide detail") }
+            }
+            AdaptiveScope {
+                basis: 400dp
+                width: 400dp
+                height: 120dp
+                AdaptiveSplit {
+                    bind detail <=> reading
+                    on changed(e) { if !e.value { backs += 1 } }
+                    Column { Button("Open") { on click { reading = true } } }
+                    Column { Button("Reply") {} }
+                }
+            }
+            Text("{backs} {reading}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn an_adaptive_split_exports_as_panes_beside_or_in_front_of_each_other() {
+    let page = export(MAIL, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-adaptive-split",
+        "vx-pane-divider",
+        "data-side=\"1\"",
+        "data-list-width=\"240\"",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["adapting(", "P.adaptive("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const [wide, narrow] = document.querySelectorAll(\".vx-adaptive-split\");\n\
+         const panes = (el) => {{ const d = el.querySelector(\":scope > .vx-pane-divider\"); return [d.previousElementSibling, d, d.nextElementSibling]; }};\n\
+         const shown = (el) => el.getClientRects().length > 0;\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const button = (text) => [...document.querySelectorAll(\".vx-button\")].find((b) => b.textContent === text);\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{\n\
+           const [list, divider, detail] = panes(wide);\n\
+           log.push(Math.round(list.getBoundingClientRect().width), Math.round(divider.getBoundingClientRect().width), shown(detail), wide.hasAttribute(\"data-stacked\"));\n\
+           const [l, , d] = panes(narrow);\n\
+           log.push(narrow.hasAttribute(\"data-stacked\"), shown(l), shown(d), Math.round(l.getBoundingClientRect().width));\n\
+           button(\"Open\").click();\n\
+         }});\n\
+         at(200, () => {{ const [l, , d] = panes(narrow); log.push(shown(l), shown(d), said()); button(\"Reply\").dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"Escape\", bubbles: true }})); }});\n\
+         at(300, () => {{ const [l, , d] = panes(narrow); log.push(shown(l), shown(d), said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(
+        &page,
+        &driven,
+        "export-adaptive-split",
+        &["--window-size=1000,700"],
+        chrome,
+    );
+    assert!(
+        dom.contains(
+            "data-log=\"240/1/true/false/true/true/false/400/false/true/0 true/true/false/1 false\""
+        ),
+        "{dom}"
+    );
+}
+
 const DOCUMENTS: &str = r###"
 export component Documents {
     state notes = "# Plan\n\nSome *soft* and **firm** words, `code` and [a link](https://example.com).\n\n- [ ] Write\n- [x] Read\n  1. nested\n\n> quoted\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n```rust\nfn main() {{}}\n```\n"
