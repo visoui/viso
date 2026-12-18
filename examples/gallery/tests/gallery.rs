@@ -568,6 +568,50 @@ fn the_menus_open_and_report_what_was_picked() {
     assert!(last_picked(&drive(&script)).ends_with("Save"));
 }
 
+/// The radial menu opens its ring round a secondary press; a click on a
+/// wedge picks its item, and the disabled one is passed over.
+#[test]
+fn the_radial_menu_opens_round_the_press_and_picks_a_wedge() {
+    let mut script = opened("menus", 1180, 1600);
+    assert!(!shows(&drive(&script), "Archive"), "closed at first");
+    let at = center_of(&drive(&script), "Radial menu area");
+    let open = |script: &mut Vec<RawEvent>| {
+        script.push(mouse(at, PointerButtons::NONE, PointerPhase::Moved));
+        script.push(mouse(at, PointerButtons::SECONDARY, PointerPhase::Down));
+        script.push(redraw());
+        script.push(mouse(at, PointerButtons::NONE, PointerPhase::Up));
+        script.extend(settle());
+    };
+    open(&mut script);
+    let app = drive(&script);
+    shoot(&app, "radial-menu");
+    assert!(
+        shows(&app, "Reply") && shows(&app, "Delete"),
+        "the ring is open"
+    );
+    let (rx, ry) = center_of(&app, "Message actions");
+    assert!(
+        (rx - at.0).abs() < 1.0 && (ry - at.1).abs() < 1.0,
+        "round the press: {rx},{ry} vs {at:?}"
+    );
+    // The fourth of five wedges, clockwise from the top: down and to the left.
+    let flag = (at.0 - 60.0 * 0.588, at.1 + 60.0 * 0.809);
+    script.extend(click(flag));
+    let app = drive(&script);
+    assert!(last_picked(&app).ends_with("Flag"), "{}", last_picked(&app));
+    assert!(!shows(&app, "Archive"), "closed by the pick");
+    // The fifth, Delete, up and to the left, is disabled; the third is Archive.
+    open(&mut script);
+    script.extend(click((at.0 - 60.0 * 0.951, at.1 - 60.0 * 0.309)));
+    script.extend(click((at.0 + 60.0 * 0.588, at.1 + 60.0 * 0.809)));
+    let app = drive(&script);
+    assert!(
+        last_picked(&app).ends_with("Archive"),
+        "{}",
+        last_picked(&app)
+    );
+}
+
 /// The command palette opens over the page from its button or Ctrl+K
 /// (⌘K), narrows its commands as the query is typed and runs the one Enter
 /// picks; a command's own shortcut runs it with the palette closed.

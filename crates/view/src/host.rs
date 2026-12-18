@@ -353,6 +353,8 @@ pub struct ViewHost {
     typed: Vec<(NodeId, Value)>,
     /// The tooltip parts each `Tooltip` node hands its samples to.
     tips: Vec<(NodeId, viso_ui::tooltip::TooltipParts)>,
+    /// The ring each `RadialMenu` node hands its samples to.
+    radials: Vec<(NodeId, viso_ui::radial_menu::RadialParts)>,
     /// The menus of the view's `Menu`, `ContextMenu` and `MenuBar` nodes.
     pub(crate) menus: crate::values::menus::Menus,
     /// The slots holding `env` fields.
@@ -690,6 +692,7 @@ impl ViewHost {
             shown: Vec::new(),
             typed: Vec::new(),
             tips: Vec::new(),
+            radials: Vec::new(),
             menus: Default::default(),
             env: Vec::new(),
             anchors: Vec::new(),
@@ -1518,6 +1521,7 @@ impl ViewHost {
         self.shown.clear();
         self.typed.clear();
         self.tips.clear();
+        self.radials.clear();
         self.menus.clear();
         self.release_nodes(store);
     }
@@ -1638,7 +1642,23 @@ impl ViewHost {
         self.sinks.retain(|sink| live(sink.node));
         self.opens.retain(|sink| live(sink.node));
         self.tips.retain(|&(node, _)| live(node));
+        self.radials
+            .retain(|(node, parts)| live(*node) && live(parts.ring()));
         self.menus.prune(&live);
+    }
+
+    /// Hands `RadialMenu` node `node`'s samples to `parts` from now on.
+    pub(crate) fn set_radial(&mut self, node: NodeId, parts: viso_ui::radial_menu::RadialParts) {
+        self.radials.retain(|(n, _)| *n != node);
+        self.radials.push((node, parts));
+    }
+
+    /// The ring `RadialMenu` node `node` hands its samples to.
+    pub(crate) fn radial(&self, node: NodeId) -> Option<viso_ui::radial_menu::RadialParts> {
+        self.radials
+            .iter()
+            .find(|(n, _)| *n == node)
+            .map(|(_, parts)| parts.clone())
     }
 
     /// Hands `Tooltip` node `node`'s samples to `parts` from now on.
@@ -2292,6 +2312,7 @@ impl ViewHost {
         next.shown = std::mem::take(&mut self.shown);
         next.typed = std::mem::take(&mut self.typed);
         next.tips = std::mem::take(&mut self.tips);
+        next.radials = std::mem::take(&mut self.radials);
         next.menus = std::mem::take(&mut self.menus);
         next.anchors = std::mem::take(&mut self.anchors);
         next.replaced_reads = std::mem::take(&mut self.replaced_reads);

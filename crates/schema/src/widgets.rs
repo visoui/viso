@@ -742,6 +742,13 @@ const TOOLTIP: &[WidgetProperty] = &[
 /// Where a `Menu`'s panel sits against what it hangs off.
 const MENU: &[WidgetProperty] = &[prop("placement", "Placement")];
 
+/// A `RadialMenu`'s commands round its ring, clockwise from the top, and
+/// the `label` that names the ring.
+const RADIAL_MENU: &[WidgetProperty] = &[
+    prop("items", "List<RadialChoice>"),
+    prop("label", "String").localizable(),
+];
+
 /// What a `MenuItem` says and does: its `text`, an `&` marking its access
 /// key; the `shortcut` it shows; whether a check or radio item is
 /// `checked`; and whether it is a `radio` item, one of its section's.
@@ -1648,6 +1655,15 @@ pub const STANDARD: &[NativeWidget] = &[
     layout("ContextMenu", WidgetNode::Stack, &[LAYOUT, TRANSFORM])
         .events(&[STANDARD_EVENTS])
         .slots(CHILDREN),
+    // A `RadialMenu`'s children are what a secondary or a long press opens
+    // its ring on; the command picked is reported by its place.
+    layout(
+        "RadialMenu",
+        WidgetNode::Stack,
+        &[RADIAL_MENU, LAYOUT, TRANSFORM],
+    )
+    .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
+    .slots(CHILDREN),
     layout("MenuItem", WidgetNode::Stack, &[MENU_ITEM])
         .events(&[MENU_ITEM_EVENTS])
         .slots(CHILDREN),

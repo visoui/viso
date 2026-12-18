@@ -3053,6 +3053,28 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
+    /// Writes a radial menu: what it holds stays, and the page script adds
+    /// the ring of its items that a context menu's press opens round it.
+    fn radial_menu(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-radial".to_owned());
+        let mut fixed = Vec::new();
+        for (entry, name) in [(control.options, "items"), (control.caption, "label")] {
+            if let Some(Fixed::Value(value)) =
+                self.bind(wires, entry, Prop::Kit("radial", name), name, at)
+                && let Ok(js) = super::script::literal(&value)
+            {
+                fixed.push((name, js));
+            }
+        }
+        wires.push(Wire::Kit("radial", fixed));
+    }
+
     /// Writes a toolbar as a row of its tools, each a button carrying its
     /// priority, and the more button at its end opening a popover list of
     /// the same tools, which the script shows for the ones that fold.
@@ -4934,6 +4956,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::Breadcrumb => self.breadcrumb(control, el, wires, at),
             ControlKind::SplitButton => self.split_button(control, el, wires, at),
             ControlKind::SpeedDial => self.speed_dial(control, el, wires, at),
+            ControlKind::RadialMenu => self.radial_menu(control, el, wires, at),
             ControlKind::Toolbar => self.toolbar(control, el, wires, at),
             ControlKind::Skeleton => self.skeleton(node, control, el, wires, at),
             ControlKind::Placeholder => self.placeholder(control, el, wires, at),

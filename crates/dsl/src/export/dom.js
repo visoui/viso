@@ -2612,6 +2612,187 @@ KITS.voice = {
     else if (name === "label") el.setAttribute("aria-label", text(v) || "Voice");
   },
 };
+// A radial menu: what it holds, and a ring of its items that a context
+// menu's press on it (a secondary click, Control-click on Apple systems, a
+// long press on touch) or the menu key opens round the press, clockwise
+// from the top in equal wedges round a hole. The pointer lights the wedge
+// it points into from the centre, over the ring; a click on a wedge picks
+// its item; a click in the hole, a press outside or Escape closes it. A
+// press that is still held when it opens sweeps: letting go out of the
+// hole picks the wedge it points toward, past the ring too, and back in
+// the hole closes it.
+// Arrows and Tab move the highlight round the enabled items, Home and End
+// to the ends, a letter jumps to the next item starting with it, Enter and
+// Space pick it; closing gives the focus back. Each pick is a `viso-radial`
+// of the item's place.
+const RADIAL = { radius: 96, hole: 30, gap: 3, label: 72 };
+const TURN = 2 * Math.PI;
+// The wedge of `n` round a ring, clockwise from the top, that `(dx, dy)`
+// (y down) points into.
+const wedgeAt = (dx, dy, n) => Math.floor(((Math.atan2(dx, -dy) / TURN + 1) % 1) * n + 0.5) % Math.max(n, 1);
+KITS.radial = {
+  make(el) {
+    el.$items = [];
+    const R = RADIAL.radius, rr = R - 0.5, h = RADIAL.hole;
+    const ring = node("div");
+    ring.className = "vx-radial-ring vx-popover";
+    ring.popover = "manual";
+    ring.setAttribute("role", "menu");
+    ring.tabIndex = -1;
+    el.append(ring);
+    const polar = (r, turn) => [R + r * Math.sin(turn * TURN), R - r * Math.cos(turn * TURN)];
+    const wedge = (i, n) => {
+      if (n === 1) return `M ${R} ${R - rr} A ${rr} ${rr} 0 1 1 ${R - 0.01} ${R - rr} Z M ${R} ${R - h} A ${h} ${h} 0 1 0 ${R - 0.01} ${R - h} Z`;
+      const span = 1 / n, trim = (r) => Math.min(RADIAL.gap / 2 / r / TURN, span / 4);
+      const mid = i * span, big = span > 0.5 ? 1 : 0;
+      const [x0, y0] = polar(rr, mid - span / 2 + trim(rr)), [x1, y1] = polar(rr, mid + span / 2 - trim(rr));
+      const [x2, y2] = polar(h, mid + span / 2 - trim(h)), [x3, y3] = polar(h, mid - span / 2 + trim(h));
+      return `M ${x0} ${y0} A ${rr} ${rr} 0 ${big} 1 ${x1} ${y1} L ${x2} ${y2} A ${h} ${h} 0 ${big} 0 ${x3} ${y3} Z`;
+    };
+    let lit = null, back = null, sweep = null;
+    const shown = () => ring.matches(":popover-open");
+    const items = () => [...ring.querySelectorAll(".vx-radial-item")];
+    const enabled = (i) => truth(el.$items[i]?.f[1] ?? 1n);
+    el.$render = () => {
+      const n = Math.max(el.$items.length, 1);
+      const svg = document.createElementNS(SVG, "svg");
+      svg.setAttribute("viewBox", `0 0 ${2 * R} ${2 * R}`);
+      svg.setAttribute("aria-hidden", "true");
+      const path = (d, cls) => {
+        const p = document.createElementNS(SVG, "path");
+        p.setAttribute("d", d);
+        p.setAttribute("class", cls);
+        p.setAttribute("fill-rule", "evenodd");
+        return p;
+      };
+      svg.append(path(Array.from({ length: n }, (_, i) => wedge(i, n)).join(" "), "vx-radial-base"));
+      const hub = document.createElementNS(SVG, "circle");
+      Object.entries({ cx: R, cy: R, r: h - RADIAL.gap, class: "vx-radial-hub" }).forEach(([k, v]) => hub.setAttribute(k, String(v)));
+      svg.append(hub, ...el.$items.map((_, i) => path(wedge(i, n), "vx-radial-lit")));
+      ring.replaceChildren(svg, ...el.$items.map((item, i) => {
+        const [x, y] = polar((R + h) / 2, i / n);
+        const it = node("div");
+        it.className = "vx-radial-item";
+        it.setAttribute("role", "menuitem");
+        it.tabIndex = -1;
+        it.textContent = text(item.f[0]);
+        it.style.left = x + "px";
+        it.style.top = y + "px";
+        if (!enabled(i)) it.setAttribute("aria-disabled", "true");
+        return it;
+      }));
+      lit = null;
+      light(null);
+    };
+    const light = (i) => {
+      lit = i !== null && enabled(i) ? i : null;
+      ring.querySelectorAll(".vx-radial-lit").forEach((p, at) => p.toggleAttribute("data-lit", at === lit));
+      if (lit !== null) items()[lit]?.focus();
+      else if (shown()) ring.focus();
+    };
+    const step = (from, by) => {
+      const n = el.$items.length;
+      const start = from ?? (by > 0 ? -1 : n);
+      for (let k = 1; k <= n; k++) {
+        const i = (((start + by * k) % n) + n) % n;
+        if (enabled(i)) return i;
+      }
+      return null;
+    };
+    const open = (x, y, keyboard) => {
+      if (shown() || !el.$items.length) return;
+      back = document.activeElement;
+      ring.showPopover();
+      ring.style.left = Math.min(Math.max(x - R, 0), Math.max(innerWidth - 2 * R, 0)) + "px";
+      ring.style.top = Math.min(Math.max(y - R, 0), Math.max(innerHeight - 2 * R, 0)) + "px";
+      ring.focus();
+      light(keyboard ? step(null, 1) : null);
+    };
+    const close = () => {
+      if (!shown()) return;
+      light(null);
+      ring.hidePopover();
+      if (back?.isConnected) back.focus();
+    };
+    const pick = (i) => {
+      if (i === null || !enabled(i)) return;
+      close();
+      tell(el, "viso-radial", i);
+    };
+    const toward = (e) => {
+      const r = ring.getBoundingClientRect();
+      const dx = e.clientX - r.left - R, dy = e.clientY - r.top - R, far = Math.hypot(dx, dy);
+      return { at: far < h ? null : wedgeAt(dx, dy, el.$items.length), inside: far <= R, out: far >= h };
+    };
+    el.addEventListener("contextmenu", (e) => {
+      if (ring.contains(e.target)) return e.preventDefault();
+      e.preventDefault();
+      open(e.clientX, e.clientY, false);
+      sweep = shown() && e.buttons ? { moved: false } : null;
+    });
+    document.addEventListener("pointermove", (e) => {
+      if (!sweep || !shown()) return;
+      const { at, out } = toward(e);
+      if (out) sweep.moved = true;
+      light(at);
+    }, true);
+    document.addEventListener("pointerup", (e) => {
+      if (!sweep) return;
+      const { moved } = sweep;
+      sweep = null;
+      if (!moved || !shown()) return;
+      e.preventDefault();
+      const { at } = toward(e);
+      if (at === null) close();
+      else pick(at);
+    }, true);
+    el.addEventListener("keydown", (e) => {
+      if (ring.contains(e.target) || shown()) return;
+      if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) {
+        e.preventDefault();
+        const r = el.getBoundingClientRect();
+        open(r.left + R, r.top + R, true);
+      }
+    });
+    ring.addEventListener("pointermove", (e) => {
+      if (sweep) return;
+      const { at, inside } = toward(e);
+      light(inside ? at : null);
+    });
+    ring.addEventListener("click", (e) => {
+      const { at, inside } = toward(e);
+      if (!inside || at === null) close();
+      else pick(at);
+    });
+    ring.addEventListener("keydown", (e) => {
+      const to = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1, Tab: e.shiftKey ? -1 : 1 }[e.key];
+      if (to !== undefined) light(step(lit, to));
+      else if (e.key === "Home") light(step(null, 1));
+      else if (e.key === "End") light(step(null, -1));
+      else if (e.key === "Enter" || e.key === " ") pick(lit);
+      else if (e.key === "Escape") close();
+      else if ([...e.key].length === 1 && el.$items.length) {
+        const c = e.key.toLowerCase(), n = el.$items.length, from = lit === null ? 0 : lit + 1;
+        for (let k = 0; k < n; k++) {
+          const i = (from + k) % n;
+          if (enabled(i) && text(el.$items[i].f[0]).toLowerCase().startsWith(c)) { light(i); break; }
+        }
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (shown() && !sweep && !ring.contains(e.target)) close();
+    }, true);
+    el.$render();
+  },
+  set(el, v, name) {
+    if (name === "items") {
+      el.$items = v ?? [];
+      el.$render();
+    } else if (name === "label") attr(el.querySelector(".vx-radial-ring"), "aria-label", v === null || v === "" ? null : text(v));
+  },
+};
 // A file tree: its entries, flat, laid out as the rows its open folders
 // show, each indented by its depth and a folder's chevron opening or
 // closing it. A press selects a row (Shift a range and the primary modifier
@@ -5942,6 +6123,8 @@ const listen = (el, route, capture, control, fire) => {
   } else if (route === 11 && (control === CONTROL.Breadcrumb || control === CONTROL.SpeedDial || control === CONTROL.Toolbar)) {
     crumbing(el);
     el.addEventListener("viso-step", (e) => fire(rec([BigInt(e.detail)])), capture);
+  } else if (route === 11 && control === CONTROL.RadialMenu) {
+    el.addEventListener("viso-radial", (e) => fire(rec([BigInt(e.detail)])), capture);
   } else if (route === 11 && control === CONTROL.Rust) {
     el.addEventListener("viso-tree-select", (e) => fire(e.detail), capture);
     el.addEventListener("viso-grid-select", (e) => fire(e.detail), capture);

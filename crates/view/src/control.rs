@@ -122,6 +122,16 @@ impl Drive for Control {
             | ControlKind::MenuTitle
             | ControlKind::Separator
             | ControlKind::Rust => None,
+            // Its ring opens on what asks it for a context menu.
+            ControlKind::RadialMenu => {
+                if let Some(menu) = cx.node().and_then(|node| host.radial(node)) {
+                    match cx.pointer() {
+                        Some(_) => menu.pointer(cx),
+                        None => menu.key(cx),
+                    }
+                }
+                None
+            }
             ControlKind::Menu | ControlKind::ContextMenu => {
                 let context = self.kind == ControlKind::ContextMenu;
                 crate::values::menus::drive_root(host, cx, context);

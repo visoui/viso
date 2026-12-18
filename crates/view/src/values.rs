@@ -2354,6 +2354,49 @@ pub(crate) fn speed_dial_parts(d: &mut Delivery<'_, '_>) {
     *d.parts = Some(Parts::Built(root));
 }
 
+/// A radial menu's ring, built again as its items or name change, inside the
+/// node a secondary or a long press on which opens it; the item picked is
+/// reported by its place.
+pub(crate) fn radial_parts(d: &mut Delivery<'_, '_>) {
+    use viso_ui::radial_menu::{RadialMenuStyle, RadialParts, radial_item};
+    let [items, label] = shown!(d.showing, Options, Caption);
+    // A reload attaches the node again, which forgets its long press.
+    d.cx.store.set_long_pressable(d.node, true);
+    if kept(d, &[ControlInput::Options, ControlInput::Caption]) {
+        return;
+    }
+    clear(d);
+    let mut choices = Vec::new();
+    if let Value::List(items) = items {
+        for (at, item) in items.iter().enumerate() {
+            let Value::Agg(item) = item else { continue };
+            let text = item
+                .fields
+                .first()
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let fire = firing(d, EventRoute::SelectedChanged);
+            let mut choice = radial_item(text).on_pick(move |ev| fire(ev, Value::Int(at as i64)));
+            if !truth(item.fields.get(1).unwrap_or(&Value::Nil), true) {
+                choice = choice.disabled();
+            }
+            choices.push(choice);
+        }
+    }
+    let label = label.as_str().filter(|l| !l.is_empty());
+    let node = d.node;
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, node);
+    let parts = RadialParts::build(
+        &mut build,
+        node,
+        &choices,
+        &RadialMenuStyle::default(),
+        label,
+    );
+    d.host.set_radial(node, parts.clone());
+    *d.parts = Some(Parts::Built(parts.ring()));
+}
+
 /// A toolbar's tools, built again as its tools or names change, as wide as
 /// the node; the tool pressed, in the row or the more list, is reported by
 /// its index.

@@ -364,6 +364,12 @@ export record TimelineEntry {
     detail: String = ""
     state: TimelineState = TimelineState::pending
 }
+// A command round a `RadialMenu`'s ring: its label, and whether it can be
+// picked.
+export record RadialChoice {
+    label: String
+    enabled: Bool = true
+}
 // A toolbar's tool: its label, how long it stays as room runs short
 // (higher stays longer), and whether it runs.
 export record ToolbarTool {

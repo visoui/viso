@@ -1,11 +1,16 @@
-// Menus: off an anchor, at the pointer, along a menu bar, a popover of
-// richer content, a command palette and the editor of its shortcut. Each
+// Menus: off an anchor, at the pointer, round the pointer in a ring, along
+// a menu bar, a popover of richer content, a command palette and the editor
+// of its shortcut. Each
 // item reports its pick; the
 // popover is a `Popup` whose first child, a button, opens the card after
 // it; the palette is a layer over the window, outside the page's scroll.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note}
+
+fn ring_action(at: U32) -> String {
+    if at == 0 { "Reply" } else if at == 1 { "Forward" } else if at == 2 { "Archive" } else { "Flag" }
+}
 
 export component MenusPage {
     state picked = "nothing yet"
@@ -104,6 +109,43 @@ export component MenusPage {
                         MenuItem("Duplicate") { on triggered { picked = "Duplicate" } }
                         Separator {}
                         MenuItem("Move to Trash") { on triggered { picked = "Move to Trash" } }
+                    }
+                }
+                Sample {
+                    title: "Radial menu"
+                    caption: "A RadialMenu opens its items in a ring round the press — a secondary click, a long press or the Menu key. Flick toward a wedge and let go, or click one; the arrows walk the ring."
+                    RadialMenu {
+                        width: fill
+                        height: 220dp
+                        label: "Message actions"
+                        items: [
+                            RadialChoice { label: "Reply" },
+                            RadialChoice { label: "Forward" },
+                            RadialChoice { label: "Archive" },
+                            RadialChoice { label: "Flag" },
+                            RadialChoice { label: "Delete", enabled: false },
+                        ]
+                        on selected_changed(e) { picked = ring_action(e.value) }
+                        Column {
+                            width: fill
+                            height: fill
+                            gap: 4dp
+                            align: center
+                            justify: center
+                            corner_radius: 10dp
+                            background: theme.colors.background
+                            border: { width: 1dp, color: theme.colors.outline }
+                            semantics.role: group
+                            semantics.label: "Radial menu area"
+                            Text("Right-click or long-press here") {
+                                font_size: 14sp
+                                font_weight: semibold
+                            }
+                            Text("The ring opens round where you press") {
+                                font_size: 12sp
+                                color: theme.colors.muted
+                            }
+                        }
                     }
                 }
                 Sample {

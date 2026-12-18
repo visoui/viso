@@ -68,6 +68,7 @@ kinds! {
     Popup: None, Some(values::popup);
     Menu: None, Some(values::menus::menu_root);
     ContextMenu: None, Some(values::menus::context_root);
+    RadialMenu: Some(values::radial_parts), None;
     MenuPanel: None, Some(values::menus::menu_panel);
     MenuItem: Some(values::menus::menu_item), None;
     MenuTitle: Some(values::menus::menu_title), None;

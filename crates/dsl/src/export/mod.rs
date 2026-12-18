@@ -664,6 +664,15 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-file-tree:focus .vx-tree-row[data-cursor] { box-shadow: inset 0 0 0 1px var(--colors-primary, #36c); }
 .vx-tree-chevron { width: 16px; height: 16px; flex: none; }
 .vx-file-tree:dir(rtl) .vx-tree-chevron { transform: scaleX(-1); }
+.vx-radial-ring { box-sizing: border-box; width: 192px; height: 192px; border-radius: 50%; box-shadow: 0 8px 32px rgb(0 0 0 / 0.22); outline: none; }
+.vx-radial-ring:not(:popover-open) { display: none; }
+.vx-radial-ring > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vx-radial-base { fill: var(--colors-surface, #fff); stroke: var(--colors-outline, #c4c7cf); }
+.vx-radial-hub { fill: var(--colors-background, #fff); stroke: var(--colors-outline, #c4c7cf); }
+.vx-radial-lit { fill: color-mix(in srgb, var(--colors-primary, #36c) 22%, transparent); display: none; }
+.vx-radial-lit[data-lit] { display: inline; }
+.vx-radial-item { position: absolute; width: 72px; height: 20px; margin: -10px 0 0 -36px; display: flex; align-items: center; justify-content: center; font-size: 13px; color: var(--colors-on-surface, inherit); pointer-events: none; outline: none; white-space: nowrap; }
+.vx-radial-item[aria-disabled=true] { color: var(--colors-muted, #888); }
 .vx-hotkey { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 160px; height: 30px; padding: 0 10px; font-size: 14px; white-space: nowrap; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 6px; background: var(--colors-background, #fff); cursor: pointer; user-select: none; }
 .vx-hotkey[data-recording] { color: var(--colors-primary, #36c); border-color: var(--colors-primary, #36c); }
 .vx-tree-select { display: inline-flex; }

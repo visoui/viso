@@ -356,11 +356,15 @@ pub enum ControlKind {
     Dock = 87,
     /// `DockPanel`: a panel of the `Dock` round it, its title on its tab.
     DockPanel = 88,
+    /// `RadialMenu`: what it holds, a secondary or a long press on which
+    /// opens a ring of commands round the press; the ring is a part the
+    /// framework builds inside it. Reports the command picked.
+    RadialMenu = 89,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 89] = [
+    pub const ALL: [ControlKind; 90] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -450,6 +454,7 @@ impl ControlKind {
         ControlKind::NavStrip,
         ControlKind::Dock,
         ControlKind::DockPanel,
+        ControlKind::RadialMenu,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -526,6 +531,7 @@ impl ControlKind {
             "AdaptiveNavigation" => ControlKind::AdaptiveNavigation,
             "Dock" => ControlKind::Dock,
             "DockPanel" => ControlKind::DockPanel,
+            "RadialMenu" => ControlKind::RadialMenu,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -638,6 +644,7 @@ impl ControlKind {
                     | ControlKind::Tooltip
                     | ControlKind::Menu
                     | ControlKind::ContextMenu
+                    | ControlKind::RadialMenu
                     | ControlKind::MenuPanel
                     | ControlKind::MenuBar
                     | ControlKind::Accordion
@@ -672,6 +679,7 @@ impl ControlKind {
                 | ControlKind::AdaptiveSplit
                 | ControlKind::AdaptiveNavigation
                 | ControlKind::Dock
+                | ControlKind::RadialMenu
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
@@ -797,7 +805,8 @@ impl ControlKind {
                     | ControlKind::Breadcrumb
                     | ControlKind::SpeedDial
                     | ControlKind::Toolbar
-                    | ControlKind::AdaptiveNavigation,
+                    | ControlKind::AdaptiveNavigation
+                    | ControlKind::RadialMenu,
                 EventRoute::SelectedChanged
             ) | (
                 ControlKind::Pages | ControlKind::Pagination,
@@ -1205,7 +1214,8 @@ impl ControlKind {
             | (ControlKind::Breadcrumb, "steps")
             | (ControlKind::Timeline, "events")
             | (ControlKind::SpeedDial, "actions")
-            | (ControlKind::Toolbar, "tools") => ControlInput::Options,
+            | (ControlKind::Toolbar, "tools")
+            | (ControlKind::RadialMenu, "items") => ControlInput::Options,
             (ControlKind::Rating, "max")
             | (ControlKind::Pagination, "count")
             | (ControlKind::Breadcrumb, "max_shown") => ControlInput::Max,
@@ -1271,7 +1281,9 @@ impl ControlKind {
             (ControlKind::Tooltip, "delay") => ControlInput::Debounce,
             (ControlKind::Menu, "placement") => ControlInput::Axis,
             (ControlKind::MenuItem | ControlKind::MenuTitle | ControlKind::SplitButton, "text")
-            | (ControlKind::SpeedDial | ControlKind::Toolbar, "label") => ControlInput::Caption,
+            | (ControlKind::SpeedDial | ControlKind::Toolbar | ControlKind::RadialMenu, "label") => {
+                ControlInput::Caption
+            }
             (ControlKind::MenuItem, "shortcut") => ControlInput::Chord,
             (ControlKind::MenuItem, "radio") => ControlInput::Wrap,
             _ => return None,
@@ -1370,6 +1382,7 @@ impl ControlKind {
             ControlKind::NavStrip => "NavStrip",
             ControlKind::Dock => "Dock",
             ControlKind::DockPanel => "DockPanel",
+            ControlKind::RadialMenu => "RadialMenu",
         }
     }
 

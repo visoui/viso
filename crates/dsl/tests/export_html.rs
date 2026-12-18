@@ -4757,6 +4757,70 @@ fn the_standard_kit_widgets_export_as_page_built_controls() {
     );
 }
 
+const RADIAL: &str = r#"
+export component Ring {
+    state picked: I64 = -1
+    state items: List<RadialChoice> = [
+        RadialChoice { label: "Copy" },
+        RadialChoice { label: "Paste" },
+        RadialChoice { label: "Share" },
+        RadialChoice { label: "Delete", enabled: false },
+    ]
+    view {
+        Column {
+            RadialMenu {
+                width: 300dp
+                height: 300dp
+                items: items
+                label: "Edit"
+                on selected_changed(e) { picked = e.value as I64 }
+                Text("Hold here")
+            }
+            Text("picked {picked}")
+            Button("Fewer") { on click { items = [RadialChoice { label: "Only" }] } }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_radial_menu_exports_as_a_ring_a_context_menu_opens() {
+    let page = export(RADIAL, false).unwrap();
+    assert!(page.index.contains("vx-radial"), "{}", page.index);
+    let script = page.script.clone().unwrap();
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const one = (c) => document.querySelector(c);\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].map((t) => t.textContent).join(\";\");\n\
+         const button = (name) => [...document.querySelectorAll(\".vx-button\")].find((b) => b.textContent === name);\n\
+         const menu = one(\".vx-radial\"), ring = () => one(\".vx-radial-ring\");\n\
+         const shown = () => ring().matches(\":popover-open\");\n\
+         const items = () => [...ring().querySelectorAll(\".vx-radial-item\")].map((i) => i.textContent + (i.getAttribute(\"aria-disabled\") ? \"-\" : \"\")).join(\",\");\n\
+         const lit = () => [...ring().querySelectorAll(\".vx-radial-lit\")].findIndex((p) => p.hasAttribute(\"data-lit\"));\n\
+         const centre = () => {{ const r = ring().getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }};\n\
+         const point = (type, dx, dy) => {{ const [x, y] = centre(); ring().dispatchEvent(new MouseEvent(type, {{ clientX: x + dx, clientY: y + dy, bubbles: true }})); }};\n\
+         const press = (to, key, more) => to.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key, bubbles: true, cancelable: true, ...more }}));\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(said(), shown(), ring().getAttribute(\"aria-label\"), items()); menu.dispatchEvent(new MouseEvent(\"contextmenu\", {{ clientX: 150, clientY: 150, bubbles: true, cancelable: true }})); log.push(shown(), centre().join(\",\")); point(\"pointermove\", 60, 2); log.push(lit()); point(\"pointermove\", -60, 2); log.push(lit()); point(\"click\", 2, 60); }});\n\
+         at(200, () => {{ log.push(said(), shown()); menu.dispatchEvent(new MouseEvent(\"contextmenu\", {{ clientX: 150, clientY: 150, bubbles: true, cancelable: true }})); point(\"click\", 2, 2); log.push(shown()); press(one(\".vx-radial .vx-text\"), \"F10\", {{ shiftKey: true }}); log.push(shown(), lit(), document.activeElement.textContent); press(document.activeElement, \"ArrowLeft\"); log.push(lit()); press(document.activeElement, \"p\"); log.push(lit()); press(document.activeElement, \"Enter\"); }});\n\
+         at(300, () => {{ log.push(said(), shown()); press(menu, \"ContextMenu\"); log.push(shown()); press(document.activeElement, \"Escape\"); log.push(shown()); menu.dispatchEvent(new MouseEvent(\"contextmenu\", {{ clientX: 150, clientY: 150, buttons: 2, bubbles: true, cancelable: true }})); log.push(shown()); point(\"pointermove\", 5, 140); log.push(lit()); point(\"pointerup\", 5, 140); }});\n\
+         at(400, () => {{ log.push(said(), shown()); button(\"Fewer\").click(); }});\n\
+         at(500, () => {{ log.push(items()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-radial", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"Hold here;picked -1/false/Edit/Copy,Paste,Share,Delete-/true/150,150/1/-1/Hold here;picked 2/false/false/true/0/Copy/2/1/Hold here;picked 1/false/true/false/true/2/Hold here;picked 2/false/Only\""
+        ),
+        "{dom}"
+    );
+}
+
 const EDITOR: &str = r#"
 export component Editor {
     state layout: DockLayout = DockLayout::split {
