@@ -8,8 +8,10 @@
 //! - A `{ }` the author wrote on one line stays on one line when it fits in
 //!   [`MAX_WIDTH`] columns (`Text { color: c; width: fill }`), its items still
 //!   `;`-separated; any other block opens a line after `{`, indents its body
-//!   one level, and closes on its own line. An empty block is `{}`. An
-//!   import's item braces hug their items (`import a::{B, C}`).
+//!   one level, and closes on its own line: inside brackets one level past
+//!   the line its `{` is on, elsewhere past its item, however many lines the
+//!   item's head took. An empty block is `{}`. An import's item braces hug
+//!   their items (`import a::{B, C}`).
 //! - Outside a one-line block every item takes its own line and the `;` that
 //!   separated items is dropped, as is a `,` ending a `match` arm; a `;` or
 //!   arm `,` just before a one-line block's `}` is dropped too. A `,` at an
@@ -474,6 +476,9 @@ struct Frame {
     groups: usize,
     /// The index of its `}`, if it has one.
     close: Option<usize>,
+    /// The indentation its body goes one level past and its `}` is at: the
+    /// line its `{` is on inside brackets, else its item's.
+    indent: usize,
 }
 
 /// Accumulates formatted output, tracking indentation and owed breaks.
@@ -492,6 +497,8 @@ struct Printer<'t> {
     pending_newline: bool,
     /// The index of the last token written.
     last: Option<usize>,
+    /// The indentation of the line being written.
+    indent: usize,
 }
 
 impl<'t> Printer<'t> {
@@ -505,6 +512,7 @@ impl<'t> Printer<'t> {
             fresh: Vec::new(),
             pending_newline: false,
             last: None,
+            indent: 0,
         }
     }
 
@@ -550,9 +558,18 @@ impl<'t> Printer<'t> {
         self.last = Some(i);
         match t.kind {
             SyntaxKind::LBrace => {
+                // A block inside brackets indents from the line it opens
+                // on; any other from its item, however many lines that
+                // item's head took.
+                let indent = if self.open_groups() > 0 {
+                    self.indent
+                } else {
+                    self.frames.last().map_or(0, |frame| frame.indent + 1)
+                };
                 self.frames.push(Frame {
                     groups: self.groups,
                     close: self.closes[i],
+                    indent,
                 });
                 self.pending_newline = true;
             }
@@ -603,9 +620,9 @@ impl<'t> Printer<'t> {
             return;
         };
         if t.is(SyntaxKind::RBrace) && self.closes_frame(i) {
-            self.frames.pop();
+            let frame = self.frames.pop();
             if !prev.is(SyntaxKind::LBrace) {
-                self.line(t, prev, 0);
+                self.line_at(t, prev, frame.map_or(0, |f| f.indent));
                 return;
             }
             // `{` `}` with nothing between, expanded only by a line break.
@@ -707,17 +724,25 @@ impl<'t> Printer<'t> {
         self.groups.saturating_sub(base)
     }
 
-    /// Starts `t` on a fresh line indented `extra` levels past its block,
-    /// after a blank line where the author left one.
+    /// Starts `t` on a fresh line indented `extra` levels past its block's
+    /// body.
     fn line(&mut self, t: &Tok, prev: &Tok, extra: usize) {
+        let body = self.frames.last().map_or(0, |frame| frame.indent + 1);
+        self.line_at(t, prev, body + extra);
+    }
+
+    /// Starts `t` on a fresh line indented `indent` levels, after a blank
+    /// line where the author left one.
+    fn line_at(&mut self, t: &Tok, prev: &Tok, indent: usize) {
         self.pending_newline = false;
         self.out.push('\n');
         if t.breaks >= 2 && !prev.is(SyntaxKind::LBrace) && !t.is(SyntaxKind::RBrace) {
             self.out.push('\n');
         }
-        for _ in 0..self.frames.len() + extra {
+        for _ in 0..indent {
             self.out.push_str(INDENT);
         }
+        self.indent = indent;
     }
 
     /// Tokens `open..=close`, a block, on one line, if the author wrote them
@@ -961,5 +986,15 @@ mod tests {
         let formatted = format("component C {}");
         assert!(formatted.ends_with("}\n"));
         assert!(!formatted.ends_with("\n\n"));
+    }
+
+    #[test]
+    fn a_block_in_brackets_indents_from_its_line_and_one_after_a_long_head_from_its_item() {
+        let src = "fn f() {\n    [\n        {\n        a: 1,\n        b: 2\n    },\n    ]\n}\n\
+                   fn g() {\n    if a\n        && b {\n        c()\n    }\n}\n";
+        let want = "fn f() {\n    [\n        {\n            a: 1,\n            b: 2\n        },\n    ]\n}\n\
+                    fn g() {\n    if a\n        && b {\n        c()\n    }\n}\n";
+        assert_eq!(format(src), want);
+        assert_eq!(format(want), want);
     }
 }

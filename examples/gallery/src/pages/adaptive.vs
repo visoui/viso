@@ -24,25 +24,25 @@ record Letter {
 fn letters() -> List<Letter> {
     [
         {
-        from: "Ines",
-        subject: "Lunch on Friday?",
-        body: "There is a new place by the river; shall we try it at one?"
-    },
+            from: "Ines",
+            subject: "Lunch on Friday?",
+            body: "There is a new place by the river; shall we try it at one?"
+        },
         {
-        from: "Tomas",
-        subject: "Build is green",
-        body: "All 412 tests pass on every target. Shipping tonight."
-    },
+            from: "Tomas",
+            subject: "Build is green",
+            body: "All 412 tests pass on every target. Shipping tonight."
+        },
         {
-        from: "Mei",
-        subject: "Slides for Monday",
-        body: "I moved the roadmap to the front and cut the history section."
-    },
+            from: "Mei",
+            subject: "Slides for Monday",
+            body: "I moved the roadmap to the front and cut the history section."
+        },
         {
-        from: "Ravi",
-        subject: "Trip photos",
-        body: "The ridge at dawn came out better than I hoped. Album attached."
-    },
+            from: "Ravi",
+            subject: "Trip photos",
+            body: "The ridge at dawn came out better than I hoped. Album attached."
+        },
     ]
 }
 
@@ -268,13 +268,13 @@ export component AdaptivePage {
                             destinations: [
                                 NavigationDestination { label: "Home", icon: Some(IconName::dot) },
                                 NavigationDestination {
-                                label: "Search",
-                                icon: Some(IconName::search)
-                            },
+                                    label: "Search",
+                                    icon: Some(IconName::search)
+                                },
                                 NavigationDestination {
-                                label: "Plans",
-                                icon: Some(IconName::calendar)
-                            },
+                                    label: "Plans",
+                                    icon: Some(IconName::calendar)
+                                },
                                 NavigationDestination { label: "More", icon: Some(IconName::more) },
                             ]
                             bind selected <=> place
