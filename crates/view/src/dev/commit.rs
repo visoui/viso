@@ -644,8 +644,12 @@ fn apply_structural_ops(
                     build_nodes(&mut cx, subtree.iter().map(AotNode::record), &mut built);
                     cx.root()
                 };
-                if let Some(root) = new_root {
-                    rt.store.arena_insert_before(parent, root, before);
+                // An anchor its control moved out of the parent (a dock's
+                // panel, now in a tab group) leaves the new node last.
+                if let Some(root) = new_root
+                    && !rt.store.arena_insert_before(parent, root, before)
+                {
+                    rt.store.arena_insert_before(parent, root, None);
                 }
                 for (offset, id) in built.into_iter().enumerate() {
                     nodes[*start as usize + offset] = id;

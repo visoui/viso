@@ -701,6 +701,23 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-split-bar:hover { background: var(--colors-muted, #999); }
 .vx-split-bar.vx-dragging { background: var(--colors-primary, #36c); }
 .vx-split-bar:focus-visible { outline: 2px solid var(--colors-primary, #36c); outline-offset: -2px; }
+.vx-dock { position: relative; display: flex; overflow: hidden; }
+.vx-dock-body, .vx-dock-split { display: flex; flex: 1 1 0px; min-width: 0; min-height: 0; align-items: stretch; }
+.vx-dock-split[data-axis=column] { flex-direction: column; }
+.vx-dock-bar { flex: 0 0 4px; background: var(--colors-outline, #ccc); cursor: col-resize; touch-action: none; }
+.vx-dock-split[data-axis=column] > .vx-dock-bar { cursor: row-resize; }
+.vx-dock-bar:hover, .vx-dock-bar.vx-dragging { background: var(--colors-primary, #36c); }
+.vx-dock-bar:focus-visible { outline: 2px solid var(--colors-primary, #36c); outline-offset: -2px; }
+.vx-dock-group { display: flex; flex-direction: column; flex: 1 1 0px; min-width: 0; min-height: 0; }
+.vx-dock-strip { display: flex; flex: 0 0 auto; overflow: hidden; background: var(--colors-surface, #f5f5f5); }
+.vx-dock-tab { font: inherit; font-size: 12px; padding: 7px 12px 5px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--colors-muted, #777); cursor: default; white-space: nowrap; touch-action: none; }
+.vx-dock-tab[aria-selected=true] { color: var(--colors-foreground, #222); border-bottom-color: var(--colors-primary, #36c); }
+.vx-dock-tab.vx-dragging { opacity: 0.6; }
+.vx-dock-tab:focus-visible { outline: 2px solid var(--colors-primary, #36c); outline-offset: -2px; }
+.vx-dock-area { display: flex; flex: 1 1 0px; min-width: 0; min-height: 0; }
+.vx-dock-area > .vx-dock-panel { flex: 1 1 0px; min-width: 0; min-height: 0; width: auto !important; height: auto !important; }
+.vx-dock-area > .vx-dock-panel[data-folded] { display: none; }
+.vx-dock-hint { position: absolute; pointer-events: none; border-radius: 4px; background: color-mix(in srgb, var(--colors-primary, #36c) 22%, transparent); }
 .vx-popover.vx-tour-bubble { box-sizing: border-box; width: 280px; padding: 14px; gap: 8px; flex-direction: column; background: var(--colors-background, #fff); border: 1px solid color-mix(in srgb, var(--colors-primary, #36c) 60%, transparent); border-radius: 10px; }
 .vx-popover.vx-tour-bubble:popover-open { display: flex; }
 .vx-tour-title { font-size: 16px; font-weight: 600; }

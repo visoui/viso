@@ -230,6 +230,44 @@ fn a_splitters_bar_stands_between_its_two_panes() {
 }
 
 #[test]
+fn a_dock_holds_its_panels_written_as_they_are() {
+    let lowered = lower_view(
+        "Dock {\n label: \"Editor\"\n DockPanel(\"Files\") { }\n DockPanel(\"Main\") { }\n }",
+    );
+    assert!(lowered.unmounted.is_empty(), "{:?}", lowered.unmounted);
+    let UiItem::Node(dock) = &lowered.tree.items[0] else {
+        panic!("expected a node");
+    };
+    assert_eq!(dock.control, ControlKind::Dock);
+    let panels: Vec<ControlKind> = dock
+        .children
+        .iter()
+        .map(|item| match item {
+            UiItem::Node(n) => n.control,
+            other => panic!("expected a node, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(panels, [ControlKind::DockPanel, ControlKind::DockPanel]);
+    for (source, reason) in [
+        (
+            "Dock { DockPanel(\"A\") { } Column { } }",
+            "only its panels",
+        ),
+        (
+            "Dock { for x in [1] { DockPanel(\"A\") { } } }",
+            "written as they are",
+        ),
+    ] {
+        let lowered = lower_view(source);
+        assert!(
+            lowered.unmounted.iter().any(|u| u.reason.contains(reason)),
+            "{source}: {:?}",
+            lowered.unmounted
+        );
+    }
+}
+
+#[test]
 fn an_adaptive_splits_divider_stands_between_its_panes_and_its_stack_after() {
     let lowered = lower_view(
         "AdaptiveSplit {\n detail: true\n side_by_side: SizeClass::Medium\n list_width: 280dp\n Column { }\n Column { }\n }",

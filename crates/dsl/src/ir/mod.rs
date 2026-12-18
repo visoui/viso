@@ -1152,7 +1152,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 (Some(fill), Some(LengthIr::Fit))
             }
             "EmptyState" | "Splitter" | "AdaptiveSplit" | "AdaptiveNavigation" | "FileTree"
-            | "DataGrid" => (Some(fill), Some(fill)),
+            | "DataGrid" | "Dock" | "DockPanel" => (Some(fill), Some(fill)),
             "Icon" => (
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
@@ -1260,6 +1260,9 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 .cloned()
                 .collect();
             self.adaptive_panes(&mut children, reads, origin, instance);
+        }
+        if control == ControlKind::Dock {
+            self.dock_panels(&children, origin);
         }
         // Its pages turn in a stack, its destinations' strip after them.
         if control == ControlKind::AdaptiveNavigation {
@@ -1391,6 +1394,25 @@ impl<'a, 'l> Lowering<'a, 'l> {
         let [divider, stack] = pane_divider(reads, origin, instance);
         children.insert(1, divider);
         children.push(stack);
+    }
+
+    /// Reports what among a dock's `children` is not a panel, or not written
+    /// as it is.
+    fn dock_panels(&mut self, children: &[UiItem], origin: TextRange) {
+        for item in children {
+            match item {
+                UiItem::Node(node) if node.control == ControlKind::DockPanel => {}
+                UiItem::Node(node) => self.unmount((
+                    node.origin,
+                    "a dock holds only its panels, each a `DockPanel`".to_string(),
+                )),
+                UiItem::If(_) | UiItem::For(_) | UiItem::Match(_) => self.unmount((
+                    origin,
+                    "a dock's panels are written as they are, not by an `if`, `for` or `match`"
+                        .to_string(),
+                )),
+            }
+        }
     }
 
     /// Makes each `Disclosure` among an accordion's `children`, through

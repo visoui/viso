@@ -794,6 +794,12 @@ impl Jsx<'_> {
                         Prop::Grid(name) => {
                             refs.push(format!("st.effect(() => show.grid(el, {v}, \"{name}\"));"))
                         }
+                        Prop::Dock(name) => {
+                            refs.push(format!("st.effect(() => show.dock(el, {v}, \"{name}\"));"))
+                        }
+                        Prop::DockTitle => {
+                            refs.push(format!("st.effect(() => show.dockTitle(el, {v}));"))
+                        }
                         Prop::Skeleton(name) => refs.push(format!(
                             "st.effect(() => show.skeleton(el, {v}, \"{name}\"));"
                         )),
@@ -994,6 +1000,12 @@ impl Jsx<'_> {
                     refs.push("st.gridding(el);".to_owned());
                     for (name, js) in fixed {
                         refs.push(format!("show.grid(el, {js}, \"{name}\");"));
+                    }
+                }
+                Wire::Dock(fixed) => {
+                    refs.push("st.docking(el);".to_owned());
+                    for (name, js) in fixed {
+                        refs.push(format!("show.dock(el, {js}, \"{name}\");"));
                     }
                 }
                 Wire::Document => refs.push("st.documenting(el);".to_owned()),

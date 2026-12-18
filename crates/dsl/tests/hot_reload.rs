@@ -436,6 +436,69 @@ fn a_removed_sibling_keeps_the_rest_s_live_identity() {
     assert_eq!(done.report.scroll_lost, 0);
 }
 
+/// Runs what the commit's writes wake: the structure hooks a control's parts
+/// registered, as a frame's flush does.
+fn settle(live: &mut Live) {
+    let mut computeds = viso_ui::ComputedStore::new();
+    viso_ui::settle_states(
+        &mut live.store,
+        &mut live.states,
+        &mut live.bindings,
+        &mut computeds,
+        &mut live.projectors,
+        &mut live.effects,
+        &mut live.lists,
+        &mut Vec::new(),
+    )
+    .expect("settles");
+}
+
+/// The titles of the dock tabs under the live root, in tree order.
+fn tab_titles(live: &Live) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut walk = live.root.into_iter().collect::<Vec<_>>();
+    while let Some(node) = walk.pop() {
+        if let Some(s) = live.store.semantics(node)
+            && s.role == viso_ui::Role::Tab
+        {
+            out.push(s.label.clone().unwrap_or_default());
+        }
+        let kids: Vec<NodeId> = live.store.arena().children(node).collect();
+        walk.extend(kids.into_iter().rev());
+    }
+    out
+}
+
+#[test]
+fn a_dock_panel_a_reload_adds_joins_the_dock_and_one_it_drops_leaves() {
+    let (mut live, last_good) =
+        mount("Dock { DockPanel(\"A\") { Text(\"a\") {} } DockPanel(\"B\") { Text(\"b\") {} } }");
+    lay_out(&mut live);
+    assert_eq!(tab_titles(&live), ["A", "B"]);
+    let done = reload(
+        &mut live,
+        &last_good,
+        "Dock { DockPanel(\"A\") { Text(\"a\") {} } DockPanel(\"C\") { Text(\"c\") {} } DockPanel(\"B\") { Text(\"b\") {} } }",
+    );
+    settle(&mut live);
+    let mut titles = tab_titles(&live);
+    titles.sort();
+    assert_eq!(
+        titles,
+        ["A", "B", "C"],
+        "the new panel joins, before an anchor the dock moved"
+    );
+    reload(
+        &mut live,
+        &done.candidate,
+        "Dock { DockPanel(\"A\") { Text(\"a\") {} } DockPanel(\"C\") { Text(\"c\") {} } }",
+    );
+    settle(&mut live);
+    let mut titles = tab_titles(&live);
+    titles.sort();
+    assert_eq!(titles, ["A", "C"], "the dropped panel leaves");
+}
+
 #[test]
 fn a_new_state_is_no_scoped_reset() {
     let (mut live, last_good) = mount("Row { Text(\"{label}\") }");

@@ -681,6 +681,16 @@ const ADAPTIVE_NAVIGATION: &[WidgetProperty] = &[
     prop("destinations", "List<NavigationDestination>"),
     look("page_transition", "PageTransition"),
 ];
+
+/// How a `Dock`'s panels stand, which dragging a tab or a bar changes, and
+/// the `label` that names it.
+const DOCK: &[WidgetProperty] = &[
+    two_way("layout", "DockLayout"),
+    prop("label", "String").localizable(),
+];
+
+/// A `DockPanel`'s title: what its tab shows and what names it.
+const DOCK_PANEL: &[WidgetProperty] = &[prop("title", "String").localizable().primary()];
 const OPEN: &[WidgetProperty] = &[two_way("open", "Bool")];
 
 /// Whether a `Toast` shows: it never closes itself, so its owner says.
@@ -887,6 +897,7 @@ const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "
 const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
 const OPENED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChoiceChanged")];
 const SPLIT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "SplitChanged")];
+const DOCK_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "DockChanged")];
 
 /// A `Markdown` or `Html` document: its `source`, which a task box it
 /// toggles writes back, whether its text is `selectable`, and its body's
@@ -1479,6 +1490,13 @@ pub const STANDARD: &[NativeWidget] = &[
     .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
     .slots(CHILDREN)
     .interactive(),
+    layout("Dock", WidgetNode::Stack, &[DOCK, LAYOUT, TRANSFORM, FOCUS])
+        .events(&[DOCK_EVENTS, STANDARD_EVENTS])
+        .slots(CHILDREN)
+        .interactive(),
+    layout("DockPanel", COLUMN, &[DOCK_PANEL, FLEX, LAYOUT, TRANSFORM])
+        .events(&[STANDARD_EVENTS])
+        .slots(CHILDREN),
     layout(
         "Modal",
         WidgetNode::Stack,

@@ -86,7 +86,6 @@ members = [
     "examples/star-hop",
     "examples/vale",
     "examples/gallery",
-    "examples/gallery/samples",
     "examples/11-native-widget",
     "examples/11-native-widget/gauge",
     "examples/pointer",

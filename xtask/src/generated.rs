@@ -93,12 +93,6 @@ const GENERATORS: &[Generator] = &[
         filter: "schema",
     },
     Generator {
-        what: "gallery samples natives.json",
-        package: "viso-example-gallery-samples",
-        target: Target::Lib,
-        filter: "schema",
-    },
-    Generator {
         what: "spectra kit natives.json",
         package: "viso-example-spectra-kit",
         target: Target::Lib,

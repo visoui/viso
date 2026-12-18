@@ -275,6 +275,9 @@ class Store {
   gridding(el) {
     gridding(el);
   }
+  docking(el) {
+    docking(el);
+  }
   splitting(el) {
     splitting(el);
   }

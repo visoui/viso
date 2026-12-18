@@ -350,11 +350,17 @@ pub enum ControlKind {
     /// builds and arranges the destinations; parts the framework builds
     /// inside it.
     NavStrip = 86,
+    /// `Dock`: its panels in splits and tab groups, which dragging a tab or
+    /// a bar rearranges; parts the framework builds inside it. Reports the
+    /// arrangement after each change.
+    Dock = 87,
+    /// `DockPanel`: a panel of the `Dock` round it, its title on its tab.
+    DockPanel = 88,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 87] = [
+    pub const ALL: [ControlKind; 89] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -442,6 +448,8 @@ impl ControlKind {
         ControlKind::PaneDivider,
         ControlKind::AdaptiveNavigation,
         ControlKind::NavStrip,
+        ControlKind::Dock,
+        ControlKind::DockPanel,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -516,6 +524,8 @@ impl ControlKind {
             "Splitter" => ControlKind::Splitter,
             "AdaptiveSplit" => ControlKind::AdaptiveSplit,
             "AdaptiveNavigation" => ControlKind::AdaptiveNavigation,
+            "Dock" => ControlKind::Dock,
+            "DockPanel" => ControlKind::DockPanel,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -596,6 +606,8 @@ impl ControlKind {
                 | ControlKind::PaneDivider
                 | ControlKind::AdaptiveNavigation
                 | ControlKind::NavStrip
+                | ControlKind::Dock
+                | ControlKind::DockPanel
                 | ControlKind::Banner
                 | ControlKind::EmptyState
                 | ControlKind::SearchField
@@ -659,6 +671,7 @@ impl ControlKind {
                 | ControlKind::Splitter
                 | ControlKind::AdaptiveSplit
                 | ControlKind::AdaptiveNavigation
+                | ControlKind::Dock
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
@@ -712,6 +725,8 @@ impl ControlKind {
                     | ControlKind::PaneDivider
                     | ControlKind::AdaptiveNavigation
                     | ControlKind::NavStrip
+                    | ControlKind::Dock
+                    | ControlKind::DockPanel
                     | ControlKind::Skeleton
                     | ControlKind::Placeholder
                     | ControlKind::Banner
@@ -768,6 +783,7 @@ impl ControlKind {
                     | ControlKind::Tour
                     | ControlKind::Splitter
                     | ControlKind::AdaptiveSplit
+                    | ControlKind::Dock
                     | ControlKind::MenuItem,
                 EventRoute::Changed
             ) | (
@@ -959,6 +975,8 @@ impl ControlKind {
             | (ControlKind::Splitter | ControlKind::SplitBar, "at")
             | (ControlKind::AdaptiveSplit | ControlKind::PaneDivider, "detail")
             | (ControlKind::AdaptiveNavigation | ControlKind::NavStrip, "selected")
+            | (ControlKind::Dock, "layout")
+            | (ControlKind::DockPanel, "title")
             | (
                 ControlKind::Dialog | ControlKind::Sheet | ControlKind::Toast | ControlKind::Popup,
                 "open",
@@ -1166,7 +1184,8 @@ impl ControlKind {
             (ControlKind::Splitter | ControlKind::SplitBar, "axis") => ControlInput::Axis,
             (ControlKind::Splitter | ControlKind::SplitBar, "min_lead") => ControlInput::Min,
             (ControlKind::Splitter | ControlKind::SplitBar, "min_trail") => ControlInput::Max,
-            (ControlKind::Splitter | ControlKind::SplitBar, "label") => ControlInput::Caption,
+            (ControlKind::Splitter | ControlKind::SplitBar, "label")
+            | (ControlKind::Dock, "label") => ControlInput::Caption,
             (ControlKind::AdaptiveSplit | ControlKind::PaneDivider, "side_by_side") => {
                 ControlInput::Fit
             }
@@ -1349,6 +1368,8 @@ impl ControlKind {
             ControlKind::PaneDivider => "PaneDivider",
             ControlKind::AdaptiveNavigation => "AdaptiveNavigation",
             ControlKind::NavStrip => "NavStrip",
+            ControlKind::Dock => "Dock",
+            ControlKind::DockPanel => "DockPanel",
         }
     }
 

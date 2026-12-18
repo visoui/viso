@@ -4,15 +4,14 @@
 //! This module holds **no** `cx`/store types: it is plain data (`DockNode`,
 //! `DockTree`, `PanelKey`, `DropPart`) and total functions over it, so every
 //! structural edit is unit-testable without building a single node. The build
-//! walk in [`super::build`] reads this tree to author
-//! nodes; the reconcile step in [`super::reconcile`] applies committed edits and
-//! turns them into live geometry.
+//! in [`super::build`] makes the dock's nodes from this tree, and
+//! [`super::reconcile`] makes them again after each change of its shape.
 //!
 //! The model is an **owned `Box`-linked enum tree**, not a flat
 //! `HashMap<Id, Node>`: Viso already owns a generational node arena and forbids a
 //! second synthetic-id map on any traversed path. A
 //! dock tree is small (a few dozen nodes), changes only on discrete drag/command
-//! actions, and is walked whole at reconcile — so a `Box`-linked tree is
+//! actions, and is walked whole at each rebuild — so a `Box`-linked tree is
 //! cache-friendly, edits in `O(depth)`, and hashes nothing.
 //!
 //! There is deliberately no `Leaf` variant: a single un-tabbed panel is a
@@ -274,6 +273,108 @@ impl DockTree {
     }
 }
 
+impl DockNode {
+    /// The fraction of the split `path` leads to from here, each step `false`
+    /// into a split's leading child and `true` into its trailing one; `None`
+    /// when the path does not end at a split.
+    pub fn fraction_mut(&mut self, path: &[bool]) -> Option<&mut f32> {
+        let DockNode::Split { fraction, a, b, .. } = self else {
+            return None;
+        };
+        match path.split_first() {
+            None => Some(fraction),
+            Some((false, rest)) => a.fraction_mut(rest),
+            Some((true, rest)) => b.fraction_mut(rest),
+        }
+    }
+
+    /// The first tab group under this node, leading side first.
+    fn first_tabs(&mut self) -> &mut DockNode {
+        match self {
+            DockNode::Split { a, .. } => a.first_tabs(),
+            tabs => tabs,
+        }
+    }
+}
+
+impl DockTree {
+    /// Holds exactly the panels `keys`, each once: a panel it names that is
+    /// not among them leaves it, as does a second place naming a panel, and
+    /// one among them it does not name joins its first tab group as a tab, in
+    /// the order `keys` gives. A split one side of which is left empty closes
+    /// into the other. So a layout saved before a panel was added, or one
+    /// naming no panel at all, still shows every panel.
+    pub fn fit(&mut self, keys: &[PanelKey]) {
+        let mut seen = Vec::with_capacity(keys.len());
+        keep_once(&mut self.root, keys, &mut seen);
+        self.floating.retain(|f| {
+            let keep = keys.contains(&f.panel) && !seen.contains(&f.panel);
+            if keep {
+                seen.push(f.panel);
+            }
+            keep
+        });
+        prune(&mut self.root);
+        let missing: Vec<PanelKey> = keys
+            .iter()
+            .copied()
+            .filter(|key| !seen.contains(key))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        if let DockNode::Tabs { panels, strip, .. } = self.root.first_tabs() {
+            panels.extend(missing);
+            *strip |= panels.len() > 1;
+        }
+    }
+}
+
+/// Keeps in the groups under `node` only the panels among `keys`, each where
+/// it first appears, `seen` gathering those met. A group still shows the
+/// panel it showed, or its first.
+fn keep_once(node: &mut DockNode, keys: &[PanelKey], seen: &mut Vec<PanelKey>) {
+    match node {
+        DockNode::Split { a, b, .. } => {
+            keep_once(a, keys, seen);
+            keep_once(b, keys, seen);
+        }
+        DockNode::Tabs {
+            panels, selected, ..
+        } => {
+            let shown = panels.get(*selected).copied();
+            panels.retain(|&key| {
+                let keep = keys.contains(&key) && !seen.contains(&key);
+                if keep {
+                    seen.push(key);
+                }
+                keep
+            });
+            *selected = shown
+                .and_then(|key| panels.iter().position(|&k| k == key))
+                .unwrap_or(0);
+        }
+    }
+}
+
+/// Closes each split under `node` one side of which holds no panel into its
+/// other side. Whether `node` holds none.
+fn prune(node: &mut DockNode) -> bool {
+    let (a_empty, b_empty) = match node {
+        DockNode::Tabs { panels, .. } => return panels.is_empty(),
+        DockNode::Split { a, b, .. } => (prune(a), prune(b)),
+    };
+    if !a_empty && !b_empty {
+        return false;
+    }
+    if let DockNode::Split { a, b, .. } = node {
+        let side = if a_empty { b } else { a };
+        let kept = std::mem::replace(side.as_mut(), DockNode::tabs(Vec::new()));
+        *node = kept;
+    }
+    a_empty && b_empty
+}
+
 /// Remove `key` from the tab group that holds it, collapsing an emptied `Split`
 /// into its surviving sibling in place. Returns whether the key was found. Walks
 /// the tree once; the collapse is why this is not a simple `Vec::retain`.
@@ -350,7 +451,7 @@ fn join_tabs(node: &mut DockNode, target: PanelKey, key: PanelKey) -> bool {
 }
 
 /// Replace the region containing `target` with a new `Split` along `axis`, placing
-/// a lone-panel region for `key` on the leading (`key_leading`) or trailing side
+/// a one-tab region for `key` on the leading (`key_leading`) or trailing side
 /// and the former region on the other. Returns whether the target was found.
 ///
 /// The `target` may be the whole tree root, in which case the root itself is
@@ -395,7 +496,12 @@ fn wrap_target(
 fn wrap_here(slot: &mut DockNode, key: PanelKey, axis: Axis, key_leading: bool) {
     // Move the existing region out so it becomes one side of the new split.
     let former = std::mem::replace(slot, DockNode::tabs(Vec::new()));
-    let new_panel = DockNode::panel(key);
+    // The docked panel keeps a strip, so its tab can be dragged on again.
+    let new_panel = DockNode::Tabs {
+        panels: vec![key],
+        selected: 0,
+        strip: true,
+    };
     let (a, b) = if key_leading {
         (new_panel, former)
     } else {
@@ -411,6 +517,15 @@ mod tests {
     const A: PanelKey = PanelKey(0);
     const B: PanelKey = PanelKey(1);
     const C: PanelKey = PanelKey(2);
+
+    /// A panel docked beside another: one tab, its strip shown.
+    fn docked(key: PanelKey) -> DockNode {
+        DockNode::Tabs {
+            panels: vec![key],
+            selected: 0,
+            strip: true,
+        }
+    }
 
     #[test]
     fn lone_panel_hides_strip() {
@@ -445,7 +560,7 @@ mod tests {
             panic!("B's region wrapped into a split");
         };
         assert_eq!(*axis, Axis::Row);
-        assert_eq!(**inner_a, DockNode::panel(C));
+        assert_eq!(**inner_a, docked(C), "the dropped panel keeps its strip");
         assert_eq!(**inner_b, DockNode::panel(B));
     }
 
@@ -458,11 +573,7 @@ mod tests {
             panic!("the whole root is wrapped into a split");
         };
         assert_eq!(*axis, Axis::Column);
-        assert_eq!(
-            **a,
-            DockNode::panel(B),
-            "Top puts the dropped panel leading"
-        );
+        assert_eq!(**a, docked(B), "Top puts the dropped panel leading");
         assert_eq!(**b, DockNode::panel(A));
     }
 
@@ -572,5 +683,48 @@ mod tests {
         // brand-new panel relative to a present target is the primary case.
         assert!(tree.dock(B, A, DropPart::Left));
         assert!(tree.contains(B), "the fresh panel joined the tree");
+    }
+
+    #[test]
+    fn fit_drops_strangers_and_repeats_and_closes_emptied_splits() {
+        let mut tree = DockTree::new(DockNode::split(
+            Axis::Row,
+            0.3,
+            DockNode::tabs(vec![A, PanelKey(9)]),
+            DockNode::split(
+                Axis::Column,
+                0.5,
+                DockNode::tabs(vec![A]),
+                DockNode::tabs(vec![B]),
+            ),
+        ));
+        tree.fit(&[A, B, C]);
+        let DockNode::Split { a, b, fraction, .. } = &tree.root else {
+            panic!("the outer split stays");
+        };
+        assert_eq!(*fraction, 0.3);
+        let DockNode::Tabs { panels, .. } = a.as_ref() else {
+            panic!("the leading group stays");
+        };
+        assert_eq!(
+            panels,
+            &vec![A, C],
+            "the stranger leaves, the missing joins"
+        );
+        let DockNode::Tabs { panels, .. } = b.as_ref() else {
+            panic!("the split whose side emptied closes");
+        };
+        assert_eq!(panels, &vec![B]);
+    }
+
+    #[test]
+    fn fit_fills_an_empty_layout_with_every_panel() {
+        let mut tree = DockTree::new(DockNode::tabs(Vec::new()));
+        tree.fit(&[A, B]);
+        let DockNode::Tabs { panels, strip, .. } = &tree.root else {
+            panic!("one group");
+        };
+        assert_eq!(panels, &vec![A, B]);
+        assert!(*strip);
     }
 }

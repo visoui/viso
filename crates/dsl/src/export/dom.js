@@ -1956,6 +1956,299 @@ const navigating = (el) => {
   addEventListener("resize", () => el.$arrange());
   el.$arrange();
 };
+// A dock: its panels, its `.vx-dock-panel` children, in the splits and tab
+// groups its layout says, a `DockLayout`: a group `{ t: 0, f: [panels,
+// selected] }` of panels by their places among the dock's, or a split
+// `{ t: 1, f: [axis, at, first, second] }`. A press on a tab shows its
+// panel, as do Enter and Space on it, Left and Right the one beside it; a
+// bar between a split's sides drags, or steps with the arrows, Home and
+// End; a tab dragged onto a group joins it, onto a group's edge splits the
+// group with the panel on that side, a hint showing where. Each change is
+// a `viso-dock` of the element, the layout after it.
+const DOCK_MIN = 48, DOCK_SLOP = 4, DOCK_EDGE = 0.25;
+const docking = (el) => {
+  if (el.$docking) return;
+  el.$docking = true;
+  el.$panels = [];
+  el.$layout ??= { t: 0, f: [[], 0n] };
+  const body = node("div"), shelf = node("div"), hint = node("div");
+  body.className = "vx-dock-body";
+  shelf.className = "vx-dock-shelf";
+  shelf.hidden = true;
+  hint.className = "vx-dock-hint";
+  hint.hidden = true;
+  const group = (panels, selected = 0) => ({ t: 0, f: [panels.map((k) => BigInt(k)), BigInt(selected)] });
+  const title = (k) => el.$panels[k]?.dataset.title || `Panel ${k}`;
+  // The layout holding each panel once: a stranger or a repeat leaves, a
+  // split one side of which empties closes, a panel it misses joins its
+  // first group.
+  const fit = (layout) => {
+    const seen = new Set(), count = el.$panels.length;
+    const keep = (l) => {
+      if (!l || !Array.isArray(l.f)) return null;
+      if (Number(l.t) === 1) {
+        const a = keep(l.f[2]), b = keep(l.f[3]);
+        if (!a || !b) return a ?? b;
+        const at = Number(l.f[1]);
+        return { t: 1, f: [Number(l.f[0]) === 1 ? 1n : 0n, Number.isFinite(at) ? Math.min(Math.max(at, 0), 1) : 0.5, a, b] };
+      }
+      const all = (l.f[0] ?? []).map(Number), shown = all[Number(l.f[1] ?? 0)];
+      const panels = all.filter((k) => k >= 0 && k < count && !seen.has(k) && seen.add(k));
+      return panels.length ? group(panels, Math.max(0, panels.indexOf(shown))) : null;
+    };
+    const out = keep(layout) ?? group([]);
+    const missing = el.$panels.map((_, k) => k).filter((k) => !seen.has(k));
+    if (!missing.length) return out;
+    const first = (l) => (l.t === 1 ? { t: 1, f: [l.f[0], l.f[1], first(l.f[2]), l.f[3]] } : group([...l.f[0].map(Number), ...missing], Number(l.f[1])));
+    return first(out);
+  };
+  // The panels it holds: those built in it, and any put in it since.
+  const gather = () => {
+    for (const p of el.querySelectorAll(":scope > .vx-dock-panel")) if (!el.$panels.includes(p)) el.$panels.push(p);
+  };
+  let groups = [];
+  const build = (l, path) => {
+    if (l.t === 1) {
+      const split = node("div"), bar = node("div");
+      const column = l.f[0] === 1n;
+      split.className = "vx-dock-split";
+      if (column) split.dataset.axis = "column";
+      bar.className = "vx-dock-bar";
+      bar.setAttribute("role", "separator");
+      bar.setAttribute("aria-orientation", column ? "horizontal" : "vertical");
+      bar.tabIndex = 0;
+      bar.$path = path;
+      const a = build(l.f[2], [...path, 0]), b = build(l.f[3], [...path, 1]);
+      split.append(a, bar, b);
+      size(split, l.f[1]);
+      return split;
+    }
+    const panels = l.f[0].map(Number), selected = Number(l.f[1]);
+    const g = node("div"), strip = node("div"), area = node("div");
+    g.className = "vx-dock-group";
+    strip.className = "vx-dock-strip";
+    strip.setAttribute("role", "tablist");
+    area.className = "vx-dock-area";
+    panels.forEach((k, i) => {
+      const tab = node("button");
+      tab.type = "button";
+      tab.className = "vx-dock-tab";
+      tab.setAttribute("role", "tab");
+      tab.dataset.panel = String(k);
+      tab.textContent = title(k);
+      const on = i === selected;
+      tab.setAttribute("aria-selected", String(on));
+      tab.tabIndex = on ? 0 : -1;
+      strip.append(tab);
+      const p = el.$panels[k];
+      p.setAttribute("role", "tabpanel");
+      p.setAttribute("aria-label", title(k));
+      p.toggleAttribute("data-folded", !on);
+      area.append(p);
+    });
+    g.append(strip, area);
+    g.$panels = panels;
+    g.$strip = strip;
+    g.$path = path;
+    groups.push(g);
+    return g;
+  };
+  // Sizes a split's two sides, `at` of the room the first's.
+  const size = (split, at) => {
+    const [a, bar, b] = split.children;
+    a.style.flex = `${at} 1 0px`;
+    b.style.flex = `${1 - at} 1 0px`;
+    bar.setAttribute("aria-valuenow", String(Math.round(at * 1000) / 10));
+    bar.setAttribute("aria-valuemin", "0");
+    bar.setAttribute("aria-valuemax", "100");
+  };
+  el.$render = () => {
+    gather();
+    el.$layout = fit(el.$layout);
+    for (const p of el.$panels) shelf.append(p);
+    groups = [];
+    body.replaceChildren(build(el.$layout, []));
+    el.replaceChildren(body, hint, shelf);
+  };
+  const copy = (l) => (l.t === 1 ? { t: 1, f: [l.f[0], l.f[1], copy(l.f[2]), copy(l.f[3])] } : { t: 0, f: [[...l.f[0]], l.f[1]] });
+  const report = () => el.dispatchEvent(new CustomEvent("viso-dock", { detail: copy(el.$layout) }));
+  // The node at `path`, each step 0 into a split's first side and 1 its second.
+  const at = (path) => path.reduce((l, side) => l.f[2 + side], el.$layout);
+  // The layout with the group holding panel `k` changed by `edit`.
+  const edit = (l, k, f) => {
+    if (l.t === 1) return { t: 1, f: [l.f[0], l.f[1], edit(l.f[2], k, f), edit(l.f[3], k, f)] };
+    return l.f[0].map(Number).includes(k) ? f(l) : l;
+  };
+  const select = (k) => {
+    let changed = false;
+    el.$layout = edit(el.$layout, k, (l) => {
+      const i = l.f[0].map(Number).indexOf(k);
+      changed = i !== Number(l.f[1]);
+      return group(l.f[0].map(Number), i);
+    });
+    if (!changed) return;
+    const g = groups.find((g) => g.$panels.includes(k));
+    g?.$panels.forEach((p, i) => {
+      const on = p === k, tab = g.$strip.children[i];
+      tab.setAttribute("aria-selected", String(on));
+      tab.tabIndex = on ? 0 : -1;
+      el.$panels[p].toggleAttribute("data-folded", !on);
+    });
+    report();
+  };
+  // Moves panel `k` beside the group holding `target`, as `part` says.
+  const dock = (k, target, part) => {
+    const without = (l) => {
+      if (l.t === 1) {
+        const a = without(l.f[2]), b = without(l.f[3]);
+        return !a || !b ? a ?? b : { t: 1, f: [l.f[0], l.f[1], a, b] };
+      }
+      const all = l.f[0].map(Number), shown = all[Number(l.f[1])];
+      const panels = all.filter((p) => p !== k);
+      return panels.length ? group(panels, Math.max(0, panels.indexOf(shown === k ? panels[0] : shown))) : null;
+    };
+    const rest = without(el.$layout);
+    if (!rest) return;
+    el.$layout = edit(rest, target, (l) => {
+      const panels = l.f[0].map(Number);
+      if (part === "center") return group([...panels, k], panels.length);
+      const lone = group([k]);
+      const column = part === "top" || part === "bottom", lead = part === "left" || part === "top";
+      return { t: 1, f: [column ? 1n : 0n, 0.5, lead ? lone : l, lead ? l : lone] };
+    });
+    el.$render();
+    report();
+  };
+  // Where panel `k` dragged to `(x, y)` lands: the group, the part of it and
+  // a panel of it beside which to dock.
+  const landing = (k, x, y) => {
+    for (const g of groups) {
+      const r = g.getBoundingClientRect();
+      if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) continue;
+      const target = g.$panels.find((p) => p !== k);
+      if (target === undefined) return null;
+      const s = g.$strip.getBoundingClientRect();
+      let part = "center";
+      if (!(y >= s.top && y < s.bottom)) {
+        const band = DOCK_EDGE * Math.min(r.width, r.height);
+        const depths = [[x - r.left, "left"], [r.right - x, "right"], [y - r.top, "top"], [r.bottom - y, "bottom"]]
+          .filter(([d]) => d < band).sort((p, q) => p[0] - q[0]);
+        if (depths.length) part = depths[0][1];
+      }
+      if (part === "center" && g.$panels.includes(k)) return null;
+      return { g, part, target, r };
+    }
+    return null;
+  };
+  const showHint = (land) => {
+    hint.hidden = !land;
+    if (!land) return;
+    const o = el.getBoundingClientRect(), r = land.r;
+    let [x, y, w, h] = [r.left - o.left, r.top - o.top, r.width, r.height];
+    if (land.part === "left") w /= 2;
+    else if (land.part === "right") { x += w / 2; w /= 2; }
+    else if (land.part === "top") h /= 2;
+    else if (land.part === "bottom") { y += h / 2; h /= 2; }
+    Object.assign(hint.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
+  };
+  let press = null;
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const tab = e.target.closest?.(".vx-dock-tab"), bar = e.target.closest?.(".vx-dock-bar");
+    if (tab && body.contains(tab)) {
+      press = { tab, k: Number(tab.dataset.panel), x: e.clientX, y: e.clientY, dragging: false };
+      tab.setPointerCapture?.(e.pointerId);
+    } else if (bar && body.contains(bar)) {
+      press = { bar };
+      bar.setPointerCapture?.(e.pointerId);
+      bar.classList.add("vx-dragging");
+      bar.focus({ preventScroll: true });
+      e.preventDefault();
+    }
+  });
+  // Stands the bar `bar` with its split's first side `lead` long.
+  const place = (bar, lead) => {
+    const split = bar.parentElement, column = split.dataset.axis === "column";
+    const r = split.getBoundingClientRect(), b = bar.getBoundingClientRect();
+    const free = column ? r.height - b.height : r.width - b.width;
+    if (free <= 0) return;
+    const lo = Math.min(DOCK_MIN, free / 2);
+    const f = Math.min(Math.max(lead, lo), free - lo) / free;
+    const held = at(bar.$path);
+    if (held.f[1] === f) return;
+    held.f[1] = f;
+    size(split, f);
+    report();
+  };
+  const leadOf = (bar) => {
+    const split = bar.parentElement, column = split.dataset.axis === "column";
+    const r = split.getBoundingClientRect(), b = bar.getBoundingClientRect();
+    const rtl = !column && getComputedStyle(split).direction === "rtl";
+    return { column, rtl, start: column ? r.top : rtl ? r.right : r.left, free: column ? r.height - b.height : r.width - b.width };
+  };
+  el.addEventListener("pointermove", (e) => {
+    if (!press) return;
+    if (press.bar) {
+      const { column, rtl, start } = leadOf(press.bar), half = (column ? press.bar.offsetHeight : press.bar.offsetWidth) / 2;
+      const main = column ? e.clientY : e.clientX;
+      place(press.bar, (rtl ? start - main : main - start) - half);
+      return;
+    }
+    if (!press.dragging) {
+      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < DOCK_SLOP) return;
+      press.dragging = true;
+      press.tab.classList.add("vx-dragging");
+    }
+    showHint(landing(press.k, e.clientX, e.clientY));
+  });
+  const release = (e, cancel) => {
+    const was = press;
+    press = null;
+    if (!was) return;
+    if (was.bar) return was.bar.classList.remove("vx-dragging");
+    was.tab.classList.remove("vx-dragging");
+    hint.hidden = true;
+    if (cancel) return;
+    if (!was.dragging) return select(was.k);
+    const land = landing(was.k, e.clientX, e.clientY);
+    if (land) dock(was.k, land.target, land.part);
+  };
+  el.addEventListener("pointerup", (e) => release(e, false));
+  el.addEventListener("pointercancel", (e) => release(e, true));
+  el.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const tab = e.target.closest?.(".vx-dock-tab"), bar = e.target.closest?.(".vx-dock-bar");
+    if (tab && body.contains(tab)) {
+      const k = Number(tab.dataset.panel), g = tab.closest(".vx-dock-group"), i = g.$panels.indexOf(k);
+      const rtl = getComputedStyle(g).direction === "rtl" ? -1 : 1;
+      const to = e.key === "Enter" || e.key === " " ? k : { ArrowRight: g.$panels[i + rtl], ArrowLeft: g.$panels[i - rtl] }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      select(to);
+      el.querySelector(`.vx-dock-tab[data-panel="${to}"]`)?.focus();
+    } else if (bar && body.contains(bar)) {
+      const { rtl, free } = leadOf(bar), now = at(bar.$path).f[1] * free, step = e.shiftKey ? 50 : 10;
+      const ahead = { ArrowRight: !rtl, ArrowLeft: rtl, ArrowDown: true, ArrowUp: false }[e.key];
+      const lead = e.key === "Home" ? 0 : e.key === "End" ? free : ahead === undefined ? null : ahead ? now + step : now - step;
+      if (lead === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      place(bar, lead);
+    }
+  });
+  // Retitles the tabs as the panels' titles say.
+  el.$retitle = () => {
+    for (const tab of body.querySelectorAll(".vx-dock-tab")) tab.textContent = title(Number(tab.dataset.panel));
+    el.$panels.forEach((p, k) => p.setAttribute("aria-label", title(k)));
+  };
+  el.$render();
+  // A panel a framework adds after the dock is wired joins it.
+  queueMicrotask(() => {
+    const before = el.$panels.length;
+    gather();
+    if (el.$panels.length !== before) el.$render();
+  });
+};
 // An adaptive split: its list and its detail either side of its divider,
 // side by side where the size class at it is at least its `data-side` (0
 // compact, 1 medium, 2 expanded; expanded by default), the list
@@ -3099,6 +3392,20 @@ const P = {
     else if (name === "min_trail") attr(bar, "data-min-trail", v === null ? null : String(v));
     else if (name === "label") attr(bar, "aria-label", v === null || v === "" ? null : String(v));
     bar.$show();
+  },
+  // A dock's layout or its name.
+  dock(el, v, name) {
+    docking(el);
+    if (name === "label") return attr(el, "aria-label", v === null || v === "" ? null : String(v));
+    const layout = v ?? { t: 0, f: [[], 0n] };
+    if ($.eq(layout, el.$layout)) return;
+    el.$layout = layout;
+    el.$render();
+  },
+  // A dock panel's title, on its tab.
+  dockTitle(el, v) {
+    attr(el, "data-title", v === null || v === "" ? null : String(v));
+    el.closest(".vx-dock")?.$retitle?.();
   },
   // A tour step's title or text.
   tourText(el, v, name) {
@@ -4614,6 +4921,7 @@ const listen = (el, route, capture, control, fire) => {
       el.addEventListener("viso-split", (e) => fire(rec([e.detail])), capture);
     }
     else if (control === CONTROL.AdaptiveSplit) el.addEventListener("viso-detail", (e) => fire(rec([bool(e.detail)])), capture);
+    else if (control === CONTROL.Dock) el.addEventListener("viso-dock", (e) => fire(rec([e.detail])), capture);
     // A Rust widget's change carries its whole new value: a document's
     // source.
     else if (control === CONTROL.Rust) {

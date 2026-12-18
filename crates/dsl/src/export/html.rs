@@ -149,6 +149,9 @@ pub(super) enum Wire {
     Tree(Vec<(&'static str, String)>),
     /// Makes the element a data grid, showing first what the view fixes.
     Grid(Vec<(&'static str, String)>),
+    /// Makes the element a dock, showing first the layout the view fixes:
+    /// its panels in splits and tab groups that tabs and bars rearrange.
+    Dock(Vec<(&'static str, String)>),
     /// Makes the element adaptive navigation: its destinations' strip a
     /// bar, a rail or a sidebar by the size class at it, beside the page of
     /// the one selected.
@@ -297,6 +300,10 @@ pub(super) enum Prop {
     /// One of a data grid's: its rows, its columns, the rows selected, or
     /// its name.
     Grid(&'static str),
+    /// A dock's `layout` or `label`.
+    Dock(&'static str),
+    /// A dock panel's title.
+    DockTitle,
     /// A document's `source`, `selectable`, `font_size` or `color`.
     Document(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
@@ -3399,6 +3406,28 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         }
     }
 
+    /// Writes a dock: the page script moves its panels into the splits and
+    /// tab groups its layout says, and reports each change the user makes.
+    fn dock(&mut self, control: &Control, el: &mut Element, wires: &mut Vec<Wire>, at: TextRange) {
+        el.classes.push("vx-dock".to_owned());
+        el.attr("role", "region");
+        let mut fixed = Vec::new();
+        if let Some(Fixed::Value(value)) =
+            self.bind(wires, control.value, Prop::Dock("layout"), "the layout", at)
+            && let Ok(js) = super::script::literal(&value)
+        {
+            fixed.push(("layout", js));
+        }
+        if let Some(label) = self.bind(wires, control.caption, Prop::Dock("label"), "the label", at)
+        {
+            let label = label.text();
+            if !label.is_empty() {
+                el.attr("aria-label", &label);
+            }
+        }
+        wires.push(Wire::Dock(fixed));
+    }
+
     /// Writes a tour step as what it holds with its bubble before it: a
     /// popover dialog named by the step's title, saying its text, with the
     /// count its tour fills in and Skip, Back and Next buttons.
@@ -4667,6 +4696,18 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 }
             }
             ControlKind::NavStrip => self.nav_strip(control, el, wires, at),
+            ControlKind::Dock => self.dock(control, el, wires, at),
+            ControlKind::DockPanel => {
+                el.classes.push("vx-dock-panel".to_owned());
+                if let Some(title) =
+                    self.bind(wires, control.value, Prop::DockTitle, "the title", at)
+                {
+                    let title = title.text();
+                    if !title.is_empty() {
+                        el.attr("data-title", &title);
+                    }
+                }
+            }
             ControlKind::Disclosure => {
                 if let Some(fixed) = self.bind(
                     wires,

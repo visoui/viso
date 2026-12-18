@@ -142,7 +142,7 @@ pub use viso_ui::calendar::{
 };
 pub use viso_ui::calendar::{TimeNames, TimePicker, TimePickerStyle, time_picker};
 pub use viso_ui::dock::{
-    Dock, DockHandle, DockNode, DockStyle, DockTree, DropPart, Floating, PanelContent, PanelKey,
-    dock,
+    Dock, DockHandle, DockNode, DockStyle, DockTree, DropPart, Floating, OnDockChange,
+    PanelContent, PanelKey, dock,
 };
 pub use viso_ui::wheel_picker::{WheelPicker, WheelPickerStyle, wheel_picker};

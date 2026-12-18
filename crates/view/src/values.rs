@@ -885,7 +885,10 @@ impl Shown {
                 .iter()
                 .all(|&at| prior[at as usize] == shows[at as usize]),
         });
-        if same && !repaint && !repainted {
+        // A dock looks over its panels after a remount, which may have added
+        // or dropped some while its values held.
+        let regather = reload && control.kind == ControlKind::Dock;
+        if same && !repaint && !repainted && !regather {
             return;
         }
         // A look value shows when an entry or an arm gives it; with arms and no
@@ -3941,6 +3944,9 @@ enum Parts {
     /// Adaptive navigation's destinations, their list built inside its
     /// strip.
     Nav(viso_ui::adaptive_navigation::Destinations, NodeId),
+    /// A dock's handle and the frame built inside it, which its panels moved
+    /// into.
+    Dock(viso_ui::dock::DockHandle, NodeId),
 }
 
 /// What a tour step keeps: its bubble, and where it stands.
@@ -3974,9 +3980,11 @@ impl Parts {
             Parts::Tour(parts) => Some(parts.bubble.node()),
             Parts::Popup(parts) => parts.arrow.get(),
             Parts::Video(parts) => Some(parts.root()),
-            Parts::Router(root) | Parts::Menu(root) | Parts::Built(root) | Parts::Nav(_, root) => {
-                Some(*root)
-            }
+            Parts::Router(root)
+            | Parts::Menu(root)
+            | Parts::Built(root)
+            | Parts::Nav(_, root)
+            | Parts::Dock(_, root) => Some(*root),
             Parts::Rust(_) | Parts::Split(_) | Parts::Panes(_) => None,
         }
     }
@@ -4529,6 +4537,153 @@ pub(crate) fn nav_strip_parts(d: &mut Delivery<'_, '_>) {
         on_change,
     );
     *d.parts = Some(Parts::Nav(built, list));
+}
+
+/// A dock: its panels, the nodes the view built inside it, move into the
+/// splits and tab groups its `layout` says, which dragging a tab or a bar
+/// changes and the dock reports. A layout handed back after such a change
+/// is the one the dock stands in, which it keeps.
+pub(crate) fn dock_parts(d: &mut Delivery<'_, '_>) {
+    use viso_ui::dock::{DockTree, PanelKey};
+    let [value, label] = shown!(d.showing, Value, Caption);
+    let label = label.as_str().unwrap_or_default().to_owned();
+    let node = d.node;
+    if let Some(&Parts::Dock(handle, frame)) = d.parts.as_ref().filter(|p| p.live(node, d.cx.store))
+    {
+        // A panel a reload put in the dock stands beside its frame: it joins,
+        // and a panel the reload dropped leaves.
+        let held = handle.panels(&*d.cx.states).unwrap_or_default();
+        let arena = d.cx.store.arena();
+        let joined: Vec<NodeId> = arena.children(node).filter(|&n| n != frame).collect();
+        if !joined.is_empty() || held.iter().any(|&(_, host)| !arena.is_live(host)) {
+            let next = held.iter().map(|&(key, _)| key.0 + 1).max().unwrap_or(0);
+            let mut panels: Vec<(PanelKey, NodeId)> = held
+                .into_iter()
+                .filter(|&(_, host)| arena.is_live(host))
+                .collect();
+            panels.extend((next..).map(PanelKey).zip(joined));
+            handle.set_panels(d.cx.states, &panels);
+        }
+        if d.showing.changed(VALUE) {
+            handle.set_tree(d.cx.states, DockTree::new(dock_node(value)));
+        }
+        label_dock(d.cx.store, frame, &label);
+        return;
+    }
+    let panels: Vec<NodeId> = d.cx.store.arena().children(node).collect();
+    let this = d.host.this.clone();
+    let mut dock = viso_ui::dock::dock(DockTree::new(dock_node(value))).on_change(
+        move |ev: &mut viso_ui::EventCx<'_>, tree: &DockTree| {
+            let Some(host) = this.upgrade() else { return };
+            let Ok(mut host) = host.try_borrow_mut() else {
+                return;
+            };
+            host.fire(node, EventRoute::Changed, field(dock_value(&tree.root)), ev);
+        },
+    );
+    for (i, &panel) in panels.iter().enumerate() {
+        dock = dock.adopt(PanelKey(i as u32), "", panel);
+    }
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, node);
+    let handle = dock.build(&mut build);
+    let Some(frame) = d.cx.store.arena().children(node).last() else {
+        return;
+    };
+    label_dock(d.cx.store, frame, &label);
+    *d.parts = Some(Parts::Dock(handle, frame));
+}
+
+/// Names the dock whose frame is `frame` `label`, its own name without one.
+fn label_dock(store: &mut NodeStore, frame: NodeId, label: &str) {
+    let Some(semantics) = store.semantics(frame).cloned() else {
+        return;
+    };
+    let label = (!label.is_empty()).then(|| label.to_owned());
+    if semantics.label != label {
+        store.set_semantics(frame, viso_ui::Semantics { label, ..semantics });
+    }
+}
+
+/// A dock's panel: its title shows on its tab and names it.
+pub(crate) fn dock_panel_parts(d: &mut Delivery<'_, '_>) {
+    let [title] = shown!(d.showing, Value);
+    viso_ui::dock::retitle(d.cx.store, d.node, title.as_str().unwrap_or_default());
+}
+
+/// A `DockLayout` as the dock arranges by it: every group shows its strip,
+/// so each panel's tab can be dragged.
+fn dock_node(value: &Value) -> viso_ui::dock::DockNode {
+    use viso_ui::dock::{DockNode, PanelKey};
+    let fields = value.fields().unwrap_or_default();
+    let tag = match value {
+        Value::Agg(agg) => agg.tag,
+        _ => 0,
+    };
+    if tag == 1 {
+        let axis = match fields.first().and_then(Value::as_int) {
+            Some(1) => viso_ui::Axis::Column,
+            _ => viso_ui::Axis::Row,
+        };
+        let at = fields.get(1).and_then(Value::as_float).unwrap_or(0.5) as f32;
+        let side = |i: usize| dock_node(fields.get(i).unwrap_or(&Value::Nil));
+        return DockNode::split(
+            axis,
+            if at.is_finite() { at } else { 0.5 },
+            side(2),
+            side(3),
+        );
+    }
+    let panels: Vec<PanelKey> = match fields.first() {
+        Some(Value::List(items)) => items
+            .iter()
+            .filter_map(|item| item.as_int().and_then(|k| u32::try_from(k).ok()))
+            .map(PanelKey)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let selected = fields
+        .get(1)
+        .and_then(Value::as_int)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(0)
+        .min(panels.len().saturating_sub(1));
+    DockNode::Tabs {
+        panels,
+        selected,
+        strip: true,
+    }
+}
+
+/// The `DockLayout` a dock stands in.
+fn dock_value(node: &viso_ui::dock::DockNode) -> Value {
+    use viso_ui::dock::DockNode;
+    match node {
+        DockNode::Tabs {
+            panels, selected, ..
+        } => Value::variant(
+            0,
+            [
+                Value::List(Rc::new(
+                    panels.iter().map(|k| Value::Int(i64::from(k.0))).collect(),
+                )),
+                Value::Int(*selected as i64),
+            ],
+        ),
+        DockNode::Split {
+            axis,
+            fraction,
+            a,
+            b,
+        } => Value::variant(
+            1,
+            [
+                Value::Int(i64::from(*axis == viso_ui::Axis::Column)),
+                Value::Float(f64::from(*fraction)),
+                dock_value(a),
+                dock_value(b),
+            ],
+        ),
+    }
 }
 
 /// Where a tour bubble's button goes.

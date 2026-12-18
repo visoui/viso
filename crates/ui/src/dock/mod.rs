@@ -1,27 +1,24 @@
-//! The [`Dock`] control — an IDE-style container of dockable, draggable panels.
+//! The [`Dock`] control — an IDE-style container of panels in splits and tab
+//! groups, rearranged by dragging.
 //!
-//! A `Dock` arranges a set of application-supplied panels into a tree of split
-//! and tabbed regions, with draggable seams between splits, a keyboard-equivalent
-//! resize on each seam, drag-to-redock of any tab, undock, and detachment into a
-//! floating panel drawn over the scene. It is a control that is a directory
-//! rather than a single file: the layout tree,
-//! the build walk, pointer dragging, the live-relayout reconcile step, the
-//! imperative command handle, and the accessibility contract each own a file.
+//! A dock lays a set of panels out as a [`DockTree`]: binary splits along an
+//! axis, each with a bar between its two sides, down to tab groups that show
+//! one panel at a time. Dragging a bar resizes its two sides live; clicking a
+//! tab, or Enter, Space and the arrows on a focused tab, shows its panel;
+//! dragging a tab onto another group joins it, onto a group's edge splits the
+//! group with the panel on that side, a hint showing where it would land.
+//! Every such change is reported with the arrangement after it, so an app can
+//! save it and hand it back with [`DockHandle::set_tree`].
 //!
-//! # The model, in one paragraph
+//! # The model
 //!
-//! The dock owns a [`DockTree`] — a plain, `Box`-linked enum of [`DockNode`]s —
-//! as its **warm** source of truth (built once, read by the build walk and the
-//! reconcile step; not a bag of reactive scalar cells, which could not hold a
-//! tree). Panels are referenced only by a stable [`PanelKey`], never by position,
-//! so a panel keeps its identity — and its built-once content subtree and
-//! reactive cells — as it moves between docked areas.
-//! The build walk in [`build`] authors the retained node subtree for the tree
-//! once; a discrete drag or command writes an *intent*, and the reconcile step
-//! (holding `&mut NodeStore`) turns it into a live layout change — the same
-//! handler-writes-intent / reconcile-applies split the virtualized list uses.
-//!
-//! # Registering panels
+//! The tree is the one source of truth, held by the control's parts. Each
+//! panel's content is built once — from a builder, or a node the caller built
+//! and hands over — into a host node that outlives every rearrangement: a
+//! structural change parks the hosts on a hidden shelf, builds the splits and
+//! tab groups again from the tree, and moves each host into its group, so a
+//! panel keeps its subtree, its state and its scroll as it moves. Resizing
+//! and switching tabs change nodes in place and build nothing.
 //!
 //! ```
 //! use viso_ui::dock::{dock, DockNode, DockTree, PanelKey};
@@ -35,33 +32,22 @@
 //!         DockNode::panel(sidebar),
 //!         DockNode::panel(editor),
 //!     )))
-//!     .panel(sidebar, |cx| {
+//!     .titled_panel(sidebar, "Files", |cx| {
 //!         cx.leaf(LeafStyle { size: Sizing::fill(), style: BoxStyle::NONE });
 //!     })
-//!     .panel(editor, |cx| {
+//!     .titled_panel(editor, "main.rs", |cx| {
 //!         cx.leaf(LeafStyle { size: Sizing::fill(), style: BoxStyle::NONE });
 //!     });
 //! let _ = control;
 //! ```
 //!
-//! # Scope of this first version
+//! Floating panels ([`DockHandle::float`]) sit over the docked tree at a
+//! rectangle, their tab dragged back onto a group to dock them again.
 //!
-//! **In:** binary-nested splits and tabbed regions keyed by [`PanelKey`];
-//! live proportional seam resize (a 50-logical-pixel minimum-pane floor, a
-//! deadzone/weighted drag, a keyboard-step equivalent); drag a tab to redock
-//! (edge bands [`Left`](DropPart::Left)/[`Right`](DropPart::Right)/[`Top`](DropPart::Top)/[`Bottom`](DropPart::Bottom),
-//! [`Center`](DropPart::Center)/[`TabBar`](DropPart::TabBar) to join a tab group,
-//! with an overlay drop hint); undock; float a panel into an overlay container and
-//! drag it back to redock; an imperative [`DockHandle`]; `Region`/`TabList`/`Group`
-//! accessibility with keyboard equivalents.
-//!
-//! **Out (explicitly deferred):** tree persistence/serialization (awaits Viso's
-//! serialization story); lazy panel build (every panel builds once, as the
-//! navigation stack and tabs do); cross-window docking (dragging out into a new OS
-//! window — a future consumer of the float mechanism, not built here); animated
-//! dock/float transitions (this version snaps); auto-hide/collapsible regions;
-//! nested scroll/grid beyond a panel's own builder; touch/gesture arbitration
-//! beyond the primary pointer.
+//! Accessibility: the dock is a [`Region`](crate::Role::Region); a tab group
+//! with a strip is a `TabList` of `Tab`s over a `TabPanel` per panel, each
+//! named by its panel's title; a bar is a `Separator` reporting its share. The
+//! drag has its programmatic equivalent in the handle.
 
 mod build;
 mod command;
@@ -70,49 +56,35 @@ mod reconcile;
 mod semantics;
 mod tree;
 
-use crate::ColorToken;
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::{BoxStyle, BuildCx, Component, ControlHandle, Rgba, Sizing};
-
-use build::{BuildOut, PanelNodes};
+use crate::{BoxStyle, BuildCx, ColorToken, Component, EventCx, NodeId, Sizing};
 
 pub use command::DockHandle;
+pub use reconcile::retitle;
 pub use tree::{DockNode, DockTree, DropPart, Floating, PanelKey};
 
-/// A panel's build-time content builder: it authors the panel's subtree into the
-/// dock's panel area. Boxed so a dock can hold a heterogeneous set of panel
-/// closures, keyed by [`PanelKey`]. A panel builds exactly once, the first time
-/// its region is authored; a redock remounts the *existing* node rather than
-/// rerunning the builder.
+/// A panel's content builder: it builds the panel's subtree, once, into the
+/// host the panel keeps through every rearrangement.
 pub type PanelContent = Box<dyn Fn(&mut BuildCx<'_>)>;
+
+/// What a change the user made to the arrangement calls, with the arrangement
+/// after it.
+pub type OnDockChange = Rc<dyn Fn(&mut EventCx<'_>, &DockTree)>;
 
 /// The titles panels were given, keyed by panel: what a panel's tab shows and
 /// what it announces.
 pub(super) type Titles = HashMap<PanelKey, String>;
 
-/// The seam bar's fill — a neutral divider that reads against either pane, matching
-/// the standalone splitter's bar so a dock seam and a standalone splitter read alike.
-const SEAM_FILL: Rgba = ColorToken::Outline.rgba();
-
-/// A tab chip's fill in the dock strip — a neutral chip against the strip.
-const TAB_FILL: Rgba = ColorToken::Surface.rgba();
-
-/// The visual and layout parameters of a [`Dock`]: the seam bar's fill, a tab
-/// chip's fill, and the control's own size request within its parent.
-///
-/// `size` defaults to [`Sizing::fill`] so the dock fills its parent region.
-/// `seam` and `tab` default to neutral fills matching the standalone splitter and
-/// tab strip. All fields are `Copy`.
+/// How a [`Dock`] looks and sizes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DockStyle {
     /// The control's own size request within its parent. Defaults to `Fill`.
     pub size: Sizing,
-    /// The resize-seam bar's fill.
+    /// The bar between a split's two sides, at rest.
     pub seam: BoxStyle,
-    /// A tab chip's fill in a dock region's tab strip.
+    /// A tab group's strip of tabs.
     pub tab: BoxStyle,
 }
 
@@ -120,58 +92,58 @@ impl Default for DockStyle {
     fn default() -> Self {
         DockStyle {
             size: Sizing::fill(),
-            seam: BoxStyle::solid(SEAM_FILL),
-            tab: BoxStyle::solid(TAB_FILL).with_radius(4.0),
+            seam: BoxStyle::solid(ColorToken::Outline.rgba()),
+            tab: BoxStyle::solid(ColorToken::Surface.rgba()),
         }
     }
 }
 
-/// An IDE-style container of dockable, draggable panels.
-///
-/// Construct one with [`dock`] over an initial [`DockTree`], register each panel's
-/// content with [`Dock::panel`], and adjust appearance with the chainable
-/// [`Dock::style`]/[`Dock::size`] setters. See the [module docs](self) for the
-/// model and the scope of this version.
-pub struct Dock {
-    /// The initial dock arrangement — the warm source of truth the build walk reads.
-    tree: DockTree,
-    /// Each panel's content builder, keyed by its stable [`PanelKey`]. A key named
-    /// by the tree but absent here builds an empty group (a defensive default; a
-    /// well-formed dock registers every key it names).
-    contents: HashMap<PanelKey, PanelContent>,
-    /// Each panel's title, shown on its tab; a panel without one is named by
-    /// its key.
-    titles: Titles,
-    style: DockStyle,
-    /// The handle `build` binds, when the app minted one up front.
-    handle: Option<DockHandle>,
+/// Where a panel's content comes from.
+enum Content {
+    /// Built by this builder into a host of the dock's.
+    Build(PanelContent),
+    /// A node the caller built: the dock moves it, and keeps it as the host.
+    Node(NodeId),
 }
 
-/// Construct a [`Dock`] over an initial [`DockTree`], with no panel content
-/// registered yet. Chain [`Dock::panel`] to register each panel's content by key,
-/// and [`Dock::style`]/[`Dock::size`] to adjust appearance.
+/// An IDE-style container of dockable, draggable panels.
+///
+/// Construct one with [`dock`] over an initial [`DockTree`], give each panel
+/// its content with [`Dock::titled_panel`] (or [`Dock::adopt`] a node already
+/// built), and [`Dock::build`] it. See the [module docs](self).
+pub struct Dock {
+    tree: DockTree,
+    /// Each panel's content, in the order given.
+    contents: Vec<(PanelKey, Content)>,
+    titles: Titles,
+    style: DockStyle,
+    handle: Option<DockHandle>,
+    on_change: Option<OnDockChange>,
+}
+
+/// A [`Dock`] over the arrangement `tree`, with no panel content yet.
 pub fn dock(tree: DockTree) -> Dock {
     Dock {
         tree,
-        contents: HashMap::new(),
+        contents: Vec::new(),
         titles: HashMap::new(),
         style: DockStyle::default(),
         handle: None,
+        on_change: None,
     }
 }
 
 impl Dock {
-    /// Register the content builder for the panel with the given [`PanelKey`]. The
-    /// builder authors the panel's subtree the first time the panel's region is
-    /// built; registering the same key twice replaces the earlier builder.
+    /// Builds the panel `key` with `content`, once. Giving a key twice keeps
+    /// the later content.
     pub fn panel(mut self, key: PanelKey, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self {
-        self.contents.insert(key, Box::new(content));
+        self.contents.retain(|(k, _)| *k != key);
+        self.contents.push((key, Content::Build(Box::new(content))));
         self
     }
 
-    /// Register the content builder for the panel with the given [`PanelKey`]
-    /// along with its `title`, which its tab shows and which names it to
-    /// assistive technology.
+    /// Builds the panel `key` with `content`, titled `title`: what its tab
+    /// shows and what names it to assistive technology.
     pub fn titled_panel(
         mut self,
         key: PanelKey,
@@ -180,6 +152,19 @@ impl Dock {
     ) -> Self {
         self.titles.insert(key, title.into());
         self.panel(key, content)
+    }
+
+    /// Takes `node`, built already, as the panel `key`, titled `title`: the
+    /// dock moves the node into the panel's group, and keeps it through every
+    /// rearrangement. An empty title takes the node's accessible label.
+    pub fn adopt(mut self, key: PanelKey, title: impl Into<String>, node: NodeId) -> Self {
+        let title = title.into();
+        if !title.is_empty() {
+            self.titles.insert(key, title);
+        }
+        self.contents.retain(|(k, _)| *k != key);
+        self.contents.push((key, Content::Node(node)));
+        self
     }
 
     /// Replace the whole [`DockStyle`].
@@ -194,6 +179,14 @@ impl Dock {
         self
     }
 
+    /// Calls `on_change` with the arrangement after each change the user
+    /// makes: a bar dragged or stepped, a tab shown, a panel dragged to
+    /// another place. A change code makes through the handle calls nothing.
+    pub fn on_change(mut self, on_change: impl Fn(&mut EventCx<'_>, &DockTree) + 'static) -> Self {
+        self.on_change = Some(Rc::new(on_change));
+        self
+    }
+
     /// Bind `handle`, minted with [`BuildCx::handle`] before the dock is
     /// built, so closures declared earlier can drive it.
     pub fn handle(mut self, handle: DockHandle) -> Self {
@@ -204,80 +197,35 @@ impl Dock {
     /// Build the dock into `cx` and return its handle.
     pub fn build(mut self, cx: &mut BuildCx<'_>) -> DockHandle {
         let handle = *self.handle.get_or_insert_with(|| cx.handle());
-        Component::build(&self, cx);
+        build::mount(cx, self.spec(), handle);
         handle
+    }
+
+    /// What the build reads, the panel builders lent.
+    fn spec(&self) -> build::Spec<'_> {
+        build::Spec {
+            tree: self.tree.clone(),
+            contents: self
+                .contents
+                .iter()
+                .map(|(key, content)| {
+                    let source = match content {
+                        Content::Build(build) => build::Source::Build(build.as_ref()),
+                        Content::Node(node) => build::Source::Node(*node),
+                    };
+                    (*key, source)
+                })
+                .collect(),
+            titles: self.titles.clone(),
+            style: self.style,
+            on_change: self.on_change.clone(),
+        }
     }
 }
 
 impl Component for Dock {
     fn build(&self, cx: &mut BuildCx<'_>) {
-        // The keyed panel-node map, filled once by the build walk and read by the
-        // drag/reconcile steps to remount an existing panel node when it moves. A
-        // discrete-action lookup, never a per-frame path.
-        let panels: PanelNodes = Rc::new(RefCell::new(HashMap::new()));
-
-        // The walk's side-records: the seams a live drag drives, the zones a panel
-        // drag hit-tests, the shared drag channel (drop-hint overlay, redock intent
-        // queue, shared zone registry) the drag-to-redock handlers close over.
-        // `empty` also mints the pre-authored drop-hint overlay leaf now, before the
-        // region so it paints above the docked tree; the build walk fills the seams
-        // and zones as it recurses.
-        let mut out = BuildOut::empty(cx);
-        // A tab selects its panel through the handle, so the dock binds one
-        // even when the app minted none.
-        let bound = self.handle.unwrap_or_else(|| cx.handle());
-        out.titles = Rc::new(self.titles.clone());
-        out.select = Some(bound);
-
-        // The dock is a named landmark region wrapping the docked tree, so an
-        // assistive technology can navigate to it. The docked region tree is
-        // authored under it; floating panels attach to the separate floats overlay
-        // canvas.
-        let region = cx.flex(
-            crate::FlexStyle {
-                axis: crate::Axis::Column,
-                gap: 0.0,
-                padding: crate::Inset::all(0.0),
-                align: crate::Align::Stretch,
-                justify: crate::Justify::Start,
-                size: self.style.size,
-                style: BoxStyle::NONE,
-            },
-            |cx| {
-                build::build_tree(
-                    cx,
-                    &self.tree.root,
-                    &self.style,
-                    &self.contents,
-                    &panels,
-                    &mut out,
-                );
-            },
-        );
-        cx.semantics(region, semantics::dock_container());
-
-        // Share the zones the walk collected with the drag handlers, which close over
-        // `zones_shared` (empty at wire time) and hit-test whatever it holds. The
-        // reconcile step refreshes each zone's rect from its node's resolved bounds
-        // before a drag resolves against it.
-        *out.zones_shared.borrow_mut() = out.zones.clone();
-
-        // Bind the handle now that the retained nodes,
-        // seams, zones, the drop-hint overlay, the intent queue, and the panel-node
-        // map exist. The handle takes the dock's warm state forward: its own copy of
-        // the tree (which the build walk has finished reading), the seams, the shared
-        // drag channel (zones/hint/intents), and the shared panel-node map, so a
-        // command or a drag drop edits the same arrangement the build authored.
-        let parts = command::make_parts(
-            self.tree.clone(),
-            out.seams,
-            out.floats,
-            panels,
-            out.marks,
-            out.zones_shared,
-            out.hint,
-            out.intents,
-        );
-        cx.bind_control(bound.id(), region.id(), Rc::new(parts));
+        let handle = self.handle.unwrap_or_else(|| cx.handle());
+        build::mount(cx, self.spec(), handle);
     }
 }

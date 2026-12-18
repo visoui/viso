@@ -112,6 +112,8 @@ kinds! {
     PaneDivider: Some(values::pane_divider_parts), None;
     AdaptiveNavigation: None, None;
     NavStrip: Some(values::nav_strip_parts), None;
+    Dock: Some(values::dock_parts), None;
+    DockPanel: Some(values::dock_panel_parts), None;
     Shortcut: None, Some(values::shortcut);
     Scope: None, Some(values::focus_scope);
     Meter: None, Some(values::meter);

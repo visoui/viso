@@ -9,11 +9,9 @@ publish = false
 # feature, each with live samples and a caption saying what it shows. The
 # shell is a sidebar of categories with a search on a wide window, and a
 # list a page opens over on a narrow one; the pages are routes of a typed
-# router, so `gallery://<page>` links open them. The widgets `.vs` cannot
-# name yet are shown by small Rust widgets of the `samples` package.
+# router, so `gallery://<page>` links open them.
 [dependencies]
 viso = { workspace = true }
-viso-example-gallery-samples = { path = "samples" }
 
 [dev-dependencies]
 viso = { workspace = true, features = ["headless"] }

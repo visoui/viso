@@ -5,35 +5,25 @@
 //! module pins it. [`build`](super::build) calls these helpers; it never names a
 //! [`Role`] directly. The mapping:
 //!
-//! - **the dock container** and **each floating panel** are named landmark
-//!   [`Region`](Role::Region)s a screen reader can jump between by name — stronger
-//!   than a mute [`Group`](Role::Group), and semantically a standalone section
-//!   rather than a page stack ([`Navigation`](Role::Navigation));
-//! - a **multi-panel tab group** is a [`Region`](Role::Region) holding a
-//!   [`TabList`](Role::TabList) of [`Tab`](Role::Tab)s (the same mapping as the
-//!   tabs control);
-//! - a **lone panel group** (its tab strip hidden) drops to a [`Group`](Role::Group)
-//!   named by its one panel — a single panel needs no tablist ceremony;
-//! - a **panel's content root** is a [`Group`](Role::Group) named by the panel, so
-//!   an assistive technology announces which panel it entered (as a
-//!   navigation-stack page does);
-//! - a **resize seam** is a [`Group`](Role::Group) named `resize`, like a
-//!   Splitter, with a keyboard-resize equivalent;
-//! - a **drop hint** and **floating chrome** are mute [`Group`](Role::Group)s —
-//!   transient decoration that announces no interaction, since the redock drag has
-//!   a programmatic `DockHandle` equivalent.
+//! - **the dock** and **each floating panel** are landmark
+//!   [`Region`](Role::Region)s, a floating one named by its panel;
+//! - a **tab group with a strip** is a [`Region`](Role::Region) holding a
+//!   [`TabList`](Role::TabList) of [`Tab`](Role::Tab)s, each named by its panel
+//!   and selected while it shows, over a [`TabPanel`](Role::TabPanel) per panel;
+//! - a **lone panel** (its strip hidden) is a [`Group`](Role::Group) named by
+//!   it, its host a [`Group`](Role::Group) too;
+//! - a **bar** between a split's sides is the splitter's
+//!   [`Separator`](Role::Separator), reporting the leading side's share;
+//! - the **drop hint** announces nothing: the drag it shows has its
+//!   programmatic equivalent in the handle.
 //!
-//! The label a panel announces is [`panel_label`]; a dock without registered
-//! content still names each panel distinctly by its key, so the snapshot is stable.
+//! The label a panel announces is [`panel_label`]: its title, or its key when
+//! it has none, so every panel is named distinctly.
 
 use crate::{Role, Semantics};
 
 use super::Titles;
 use super::tree::PanelKey;
-
-/// The seam's accessible name — the keyboard-resize target's label (a visual
-/// resize has a named keyboard equivalent).
-pub(super) const SEAM_LABEL: &str = "resize";
 
 /// A panel's accessible label: the title it was given, which its tab also
 /// shows, or else its stable key — distinct, stable across a redock, and
@@ -79,25 +69,18 @@ pub(super) fn tab(titles: &Titles, key: PanelKey) -> Semantics {
     Semantics::role(Role::Tab).with_label(panel_label(titles, key))
 }
 
-/// The semantics for a panel's content root — a [`Group`](Role::Group) named by
-/// the panel, so an assistive technology announces which panel it entered.
-pub(super) fn panel(titles: &Titles, key: PanelKey) -> Semantics {
-    Semantics::role(Role::Group).with_label(panel_label(titles, key))
+/// The semantics for a panel's host: the [`TabPanel`](Role::TabPanel) its tab
+/// shows when its group has a strip, else a [`Group`](Role::Group); named by
+/// the panel either way.
+pub(super) fn panel(titles: &Titles, key: PanelKey, tabbed: bool) -> Semantics {
+    let role = if tabbed { Role::TabPanel } else { Role::Group };
+    Semantics::role(role).with_label(panel_label(titles, key))
 }
 
-/// The semantics for a resize seam — a [`Group`](Role::Group) named `resize`,
-/// carrying the keyboard-resize equivalent.
-pub(super) fn seam() -> Semantics {
-    Semantics::role(Role::Group).with_label(SEAM_LABEL)
-}
-
-/// The semantics for a floating panel's container — a detached named landmark
-/// [`Region`](Role::Region), named by the panel it holds. Called from the float
-/// reconcile step (which holds the panel key but not the content map, so it names
-/// by key like [`panel_label`] does); defined here so the whole a11y contract
-/// (docked and floating) reads as one policy the snapshot below pins.
-pub(super) fn floating(key: PanelKey) -> Semantics {
-    Semantics::role(Role::Region).with_label(format!("Panel {}", key.0))
+/// The semantics for a floating panel's surround — a named landmark
+/// [`Region`](Role::Region) over the docked panels.
+pub(super) fn floating(titles: &Titles, key: PanelKey) -> Semantics {
+    Semantics::role(Role::Region).with_label(panel_label(titles, key))
 }
 
 #[cfg(test)]
@@ -169,24 +152,20 @@ mod tests {
     }
 
     #[test]
-    fn panel_root_is_named_group() {
+    fn a_panel_is_the_tab_panel_of_its_tab_or_a_named_group() {
         let c = no_contents();
-        let s = panel(&c, PanelKey(5));
-        assert_eq!(s.role, Role::Group);
+        let s = panel(&c, PanelKey(5), true);
+        assert_eq!(s.role, Role::TabPanel);
         assert_eq!(s.label.as_deref(), Some("Panel 5"));
-    }
-
-    #[test]
-    fn seam_is_a_named_group() {
-        let s = seam();
-        assert_eq!(s.role, Role::Group);
-        assert_eq!(s.label.as_deref(), Some("resize"));
+        assert_eq!(panel(&c, PanelKey(5), false).role, Role::Group);
     }
 
     #[test]
     fn floating_panel_is_a_named_region() {
-        let s = floating(PanelKey(9));
+        let mut c = no_contents();
+        c.insert(PanelKey(9), "Search".to_owned());
+        let s = floating(&c, PanelKey(9));
         assert_eq!(s.role, Role::Region);
-        assert_eq!(s.label.as_deref(), Some("Panel 9"));
+        assert_eq!(s.label.as_deref(), Some("Search"));
     }
 }

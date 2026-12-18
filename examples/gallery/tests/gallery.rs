@@ -1064,6 +1064,72 @@ fn the_data_grid_selects_activates_and_sorts_its_orders() {
     );
 }
 
+/// The dock lays the editor's panels out in its groups: a press on a tab
+/// shows its panel, a tab dragged near a group's edge splits it, and Gather
+/// puts every panel in one group; each change the user makes is counted.
+#[test]
+fn the_dock_shows_moves_and_gathers_the_editors_panels() {
+    let at = |app: &DrivenApp<Gallery>, role: Role, label: &str| {
+        let node = find(app.store(), app.root().expect("mounted"), Some(role), label)
+            .unwrap_or_else(|| panic!("no `{label}`"));
+        app.store().world(node)
+    };
+    let middle = |r: viso::ui::Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    let mut script = opened("dock", 1180, 900);
+    let app = drive(&script);
+    assert_eq!(readout(&app, "groups"), "4");
+    assert_eq!(readout(&app, "changes"), "0");
+    assert!(shows(&app, "fn main() — drag a bar"), "main.rs is shown");
+    assert!(!shows(&app, "pub mod widgets;"), "lib.rs waits behind it");
+    script.extend(click(middle(at(&app, Role::Tab, "lib.rs"))));
+    let app = drive(&script);
+    assert!(shows(&app, "pub mod widgets;"), "lib.rs is shown");
+    assert_eq!(readout(&app, "changes"), "1");
+    // Problems, dragged near the bottom of the Files group, splits it.
+    let from = middle(at(&app, Role::Tab, "Problems"));
+    let files = at(&app, Role::TabPanel, "Files");
+    let to = (files.x + files.w * 0.5, files.y + files.h - 12.0);
+    script.push(mouse(from, PointerButtons::NONE, PointerPhase::Moved));
+    script.push(mouse(from, PointerButtons::PRIMARY, PointerPhase::Down));
+    script.push(redraw());
+    for t in [0.25, 0.5, 1.0] {
+        let p = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+        script.push(mouse(p, PointerButtons::PRIMARY, PointerPhase::Moved));
+        script.push(redraw());
+    }
+    script.push(mouse(to, PointerButtons::PRIMARY, PointerPhase::Up));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "dock");
+    assert_eq!(readout(&app, "groups"), "5");
+    assert_eq!(readout(&app, "changes"), "2");
+    let (files, problems) = (
+        at(&app, Role::Tab, "Files"),
+        at(&app, Role::Tab, "Problems"),
+    );
+    assert!(
+        (files.x - problems.x).abs() < 1.0 && problems.y > files.y + 100.0,
+        "Problems stands under Files: {files:?} {problems:?}"
+    );
+    then_click(&mut script, "Gather");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "groups"), "1");
+    assert_eq!(
+        readout(&app, "changes"),
+        "2",
+        "a layout the page sets is not counted"
+    );
+    let tabs = [
+        "Files", "main.rs", "lib.rs", "Console", "Problems", "Outline",
+    ]
+    .map(|title| at(&app, Role::Tab, title));
+    assert!(
+        tabs.windows(2)
+            .all(|w| (w[0].y - w[1].y).abs() < 1.0 && w[0].x < w[1].x),
+        "one strip, in the panels' order"
+    );
+}
+
 /// The documents page renders its Markdown and HTML as headings and text,
 /// and a task box ticked in the document rewrites the source it shows.
 #[test]

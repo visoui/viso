@@ -2906,15 +2906,7 @@ name = "viso-example-gallery"
 version = "0.2.0"
 dependencies = [
  "viso",
- "viso-example-gallery-samples",
  "viso-image",
-]
-
-[[package]]
-name = "viso-example-gallery-samples"
-version = "0.2.0"
-dependencies = [
- "viso",
 ]
 
 [[package]]

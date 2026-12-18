@@ -4580,6 +4580,87 @@ fn a_data_grid_exports_as_rows_that_sort_select_and_activate() {
     );
 }
 
+const EDITOR: &str = r#"
+export component Editor {
+    state layout: DockLayout = DockLayout::split {
+        axis: Axis::row,
+        at: 0.25,
+        first: DockLayout::tabs { panels: [0] },
+        second: DockLayout::tabs { panels: [1, 2] },
+    }
+    state changes = 0
+    view {
+        Column {
+            width: 800dp
+            height: 600dp
+            Dock {
+                height: 400dp
+                label: "Editor"
+                bind layout <=> layout
+                on changed(e) { changes += 1 }
+                DockPanel("Files") { Text("files") {} }
+                DockPanel("Main") { Text("main") {} }
+                DockPanel("Notes") { Text("notes") {} }
+            }
+            Button("Gather") { on click { layout = DockLayout::tabs {} } }
+            Text("{changes}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_dock_exports_as_tab_groups_that_select_resize_and_redock() {
+    let page = export(EDITOR, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-dock",
+        "vx-dock-panel",
+        "data-title=\"Files\"",
+        "aria-label=\"Editor\"",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["docking(", "P.dock("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const dock = document.querySelector(\".vx-dock\");\n\
+         const groups = () => [...dock.querySelectorAll(\".vx-dock-group\")].map((g) => [...g.querySelectorAll(\".vx-dock-tab\")].map((t) => t.textContent + (t.getAttribute(\"aria-selected\") === \"true\" ? \"*\" : \"\")).join(\"+\")).join(\"|\");\n\
+         const shown = () => [...dock.querySelectorAll(\".vx-dock-panel\")].filter((p) => p.offsetParent !== null).map((p) => p.dataset.title).join(\"+\");\n\
+         const tab = (name) => [...dock.querySelectorAll(\".vx-dock-tab\")].find((t) => t.textContent === name);\n\
+         const mid = (n) => {{ const r = n.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }};\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const fire = (n, type, [x, y]) => n.dispatchEvent(new PointerEvent(type, {{ bubbles: true, button: 0, buttons: 1, clientX: x, clientY: y, pointerId: 1 }}));\n\
+         const drag = (n, from, to) => {{ fire(n, \"pointerdown\", from); fire(n, \"pointermove\", [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2]); fire(n, \"pointermove\", to); fire(n, \"pointerup\", to); }};\n\
+         const first = () => Math.round(dock.querySelector(\".vx-dock-group\").getBoundingClientRect().width);\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(groups(), shown(), first()); const t = tab(\"Notes\"); fire(t, \"pointerdown\", mid(t)); fire(t, \"pointerup\", mid(t)); }});\n\
+         at(200, () => {{ log.push(groups(), shown(), said()); const bar = dock.querySelector(\".vx-dock-bar\"); const [x, y] = mid(bar); drag(bar, [x, y], [x + 100, y]); }});\n\
+         at(300, () => {{ log.push(first(), said()); const files = dock.querySelector(\".vx-dock-area\").getBoundingClientRect(); const t = tab(\"Notes\"); drag(t, mid(t), [files.left + files.width / 2, files.bottom - 10]); }});\n\
+         at(400, () => {{ log.push(groups(), shown(), said()); tab(\"Main\").dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"Enter\", bubbles: true }})); document.querySelector(\".vx-button\").click(); }});\n\
+         at(500, () => {{ log.push(groups(), shown(), said(), dock.querySelectorAll(\".vx-dock-bar\").length); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(
+        &page,
+        &driven,
+        "export-dock",
+        &["--window-size=1000,700"],
+        chrome,
+    );
+    assert!(
+        dom.contains("data-log=\"Files*|Main*+Notes/Files+Main/249/Files*|Main+Notes*/Files+Notes/1/349/3/Files*|Notes*|Main*/Files+Notes+Main/4/Files*+Main+Notes/Files/4/0\""),
+        "{dom}"
+    );
+}
+
 const FILES: &str = r#"
 export component Files {
     state files: List<TreeEntry> = [

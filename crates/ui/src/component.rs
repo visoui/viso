@@ -5115,6 +5115,21 @@ impl NodeStore {
         self.arena.free(node)
     }
 
+    /// The parts of type `P` node `owner` keeps for a control it roots, if it
+    /// keeps any: how a node inside a control finds the control around it.
+    /// Cold, a search of the parts table.
+    pub fn control_parts<P: 'static>(&self, owner: NodeId) -> Option<Rc<P>> {
+        if !self.arena.is_live(owner) {
+            return None;
+        }
+        let slot = owner.index();
+        let at = self.control_parts.partition_point(|&(s, _)| s < slot);
+        self.control_parts[at..]
+            .iter()
+            .take_while(|&&(s, _)| s == slot)
+            .find_map(|(_, parts)| Rc::clone(parts).downcast::<P>().ok())
+    }
+
     /// Gives node `owner` the parts of a control it roots, kept until it is
     /// freed. A live-guarded write.
     pub(crate) fn own_control_parts(&mut self, owner: NodeId, parts: Rc<dyn Any>) {

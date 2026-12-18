@@ -233,6 +233,7 @@ export record TimeChanged { value: Time }
 export record DateRangeChanged { value: DateRange }
 export record ValueRangeChanged { value: ValueRange }
 export record SplitChanged { value: SplitAt }
+export record DockChanged { value: DockLayout }
 // A system back action about to pop a `RouterView`'s page.
 export record BackRequest {}
 
@@ -315,6 +316,14 @@ export record ValueRange { low: F32; high: F32 }
 // panes divide, or the leading or the trailing pane's extent, kept as the
 // splitter resizes.
 export enum SplitAt { fraction(F32); start(Dp); end(Dp) }
+// How a `Dock`'s panels stand: a group of them as tabs, by their places
+// among the dock's panels, the one at `selected` shown; or two arrangements
+// along `axis`, the first taking `at` of the room. The empty group, the
+// default, holds every panel.
+export enum DockLayout {
+    tabs { panels: List<U32> = []; selected: U32 = 0 }
+    split { axis: Axis = Axis::row; at: F32 = 0.5; first: DockLayout; second: DockLayout }
+}
 
 // Assets: only `asset("…")` makes an `ImageAsset` (a raster), which an `Image`
 // shows, an `SvgAsset`, which an `Svg` shows, a `VideoAsset` (MP4,

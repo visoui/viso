@@ -1,963 +1,476 @@
-//! The build walk: author the retained node subtree for a [`DockTree`].
+//! Building a dock: its frame, each panel's host, and the splits and tab
+//! groups of its tree.
 //!
-//! [`build_tree`] walks the owned [`DockNode`] tree (see [`super::tree`]) once and
-//! authors flex containers, seams, tab strips, and panel content into the
-//! [`BuildCx`], recording the built node ids the drag/reconcile steps need.
-//! This is the tree→node half of the "tree-as-warm-state" model: the tree is the
-//! source of truth, the node arena is its rendered projection, and a structural
-//! edit touches only the changed subtree rather than rebuilding the arena each
-//! frame.
+//! The frame is built once: a stack of the body, where the tree's structure
+//! goes, under a layer for the drop hint and floating panels, beside a hidden
+//! shelf where the panel hosts wait. The structure is built from the tree into
+//! the body, again after each change of it ([`reconcile::rebuild`]); a tab
+//! group moves the hosts of its panels in from wherever they are.
 //!
-//! A panel's content builder runs exactly once, the first time its panel is
-//! authored, and its built node id is recorded in the keyed `panels` map so the
-//! reconcile step can remount the *existing* node when the panel moves between
-//! docked areas — the panel keeps its identity, its subtree, and its reactive
-//! cells across a redock (no rebuild for a move). The seam and zone records let
-//! the drag and reconcile steps drive live geometry without re-walking.
+//! [`reconcile::rebuild`]: super::reconcile::rebuild
 
-use crate::ColorToken;
-use crate::LengthToken;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::press::{line, paragraph};
+use crate::splitter::{OnSplit, SplitAt, SplitBar, SplitNodes, SplitterStyle, size_on};
 use crate::{
-    Access, Align, BoxStyle, BuildCx, DirtyClass, FlexStyle, Inset, Justify, Key, LeafStyle,
-    Length, NodeId, Sizing, StateValue,
+    AbsoluteStyle, Align, Axis, BoxStyle, BuildCx, ColorToken, ControlHandle, Controls, DirtyClass,
+    FlexStyle, Inset, Justify, LeafStyle, Length, NodeId, Sizing, StackStyle, StateValue,
 };
 
-use super::semantics;
-use super::tree::{DockNode, PanelKey};
-use super::{DockHandle, DockStyle, PanelContent, Titles};
+use super::command::{DockParts, DockState, Frame, Skeleton, TabNodes, Zone};
+use super::tree::{DockNode, DockTree, PanelKey};
+use super::{DockHandle, DockStyle, OnDockChange, Titles, semantics};
 
-/// The default seam thickness on the split's main axis, matching the standalone
-/// splitter's default bar so a dock seam and a standalone splitter read alike.
-pub(super) const SEAM_SIZE: f32 = 6.0;
-
-/// The smallest extent, in logical pixels, a pane may be dragged down to before a
-/// seam stops — the minimum-pane-size floor (the same floor bounds a keyboard
-/// step). Applied by the drag/reconcile steps; defined here beside `SEAM_SIZE` as
-/// the shared seam geometry constant.
-// Consumed by the seam-drag clamp; the build walk authors geometry but never
-// clamps.
-#[allow(dead_code)]
-pub(super) const MIN_PANE: f32 = 50.0;
-
-/// The map from a panel's stable [`PanelKey`] to the node id its content was built
-/// into. Filled during the build walk (written once), read by the drag and
-/// reconcile steps at event time to remount an existing panel node when it
-/// moves. Keyed lookup on a *discrete* action (a redock), never a per-frame path,
-/// so a `HashMap` is the right structure here.
-pub(super) type PanelNodes = Rc<RefCell<HashMap<PanelKey, NodeId>>>;
-
-/// One built seam: the flex container holding a split's two panes and its bar, plus
-/// the two pane containers whose fill weights a live drag rewrites, and the seam's
-/// three reactive drag cells. Recorded during the walk so the drag and reconcile
-/// steps can drive the seam without re-walking the tree — the seam's warm
-/// side-record.
-///
-/// The three cells mirror the splitter's drag model: `fraction` is the leading
-/// pane's share (bound to the container's `PAINT`), `down_pos` and `start_frac`
-/// anchor a delta drag. The build walk authors them and binds `fraction`; the
-/// drag handler and the store-mutating reconcile step drive them.
-// `container`/`fraction`/`down_pos`/`start_frac` are read by the seam-drag handler
-// and the weight-rewriting reconcile step; the build walk records them.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
-pub(super) struct SeamRec {
-    /// The split container node (a flex whose two fill children are the panes).
-    pub container: NodeId,
-    /// The leading pane container, whose fill weight is the split fraction.
-    pub pane_a: NodeId,
-    /// The trailing pane container, whose fill weight is one minus the fraction.
-    pub pane_b: NodeId,
-    /// The split axis, so a drag knows which pointer coordinate is the main axis.
-    pub axis: crate::Axis,
-    /// The reactive cell holding the leading pane's fraction, bound to `PAINT`.
-    pub fraction: crate::StateId,
-    /// The reactive cell recording the pointer's main-axis position at press.
-    pub down_pos: crate::StateId,
-    /// The reactive cell recording the fraction at press, for a delta drag.
-    pub start_frac: crate::StateId,
+/// Where a panel's content comes from, as the build reads it.
+pub(super) enum Source<'a> {
+    Build(&'a dyn Fn(&mut BuildCx<'_>)),
+    Node(NodeId),
 }
 
-/// One built dock region and its screen node, for drop-target hit resolution. A
-/// panel drag resolves the pointer against these warm rectangles (an `EventCx`
-/// cannot hit-test arbitrary nodes): the build walk records the region node and the
-/// primary panel key it holds, and the drag-to-redock path fills `rect` from the
-/// node's resolved bounds before a drag begins. Recorded per tab group (the smallest
-/// droppable region).
-#[derive(Debug, Clone, Copy)]
-pub(super) struct ZoneRec {
-    /// The tab-group container node this zone covers.
-    pub node: NodeId,
-    /// A representative panel in the group — the drop's target for a redock edit.
-    pub target: PanelKey,
-    /// The zone's screen rectangle, refreshed from the node's resolved bounds when
-    /// a panel drag begins. Zero until first filled — a drag reads the live bounds
-    /// through the store rather than trusting a stale build-time rect.
-    pub rect: crate::Rect,
+/// What a dock is built from.
+pub(super) struct Spec<'a> {
+    pub(super) tree: DockTree,
+    pub(super) contents: Vec<(PanelKey, Source<'a>)>,
+    pub(super) titles: Titles,
+    pub(super) style: DockStyle,
+    pub(super) on_change: Option<OnDockChange>,
 }
 
-/// The shared drop-zone registry a panel-drag handler hit-tests against. Filled from
-/// [`BuildOut::zones`] after the walk (the walk collects the zones in order; the
-/// registry is shared with the built handlers so a drag reads the live rects the
-/// reconcile step refreshes). Written on a discrete action (a drag start), read on a
-/// drag move — never a per-frame path.
-pub(super) type SharedZones = Rc<RefCell<Vec<ZoneRec>>>;
+/// A bar's thickness along its split.
+pub(super) const SEAM: f32 = 4.0;
 
-/// The queue a panel-drag handler pushes a redock intent onto at drop; the reconcile
-/// step drains it, edits the tree, and remounts the moved panel node. The
-/// handler-writes-intent / reconcile-mutates-store split (a tree edit needs
-/// `&mut NodeStore`, which an [`EventCx`](crate::EventCx) does not hold), the same
-/// shape the seam drag uses for its `fraction` cell — a structural edit cannot ride
-/// a scalar state cell, so it rides this queue instead.
-pub(super) type RedockIntents = Rc<RefCell<Vec<super::drag::RedockIntent>>>;
-
-/// What the build walk records for the drag and reconcile steps: the seams to drive,
-/// the zones to hit-test, the keyed panel nodes to remount, plus the shared drag
-/// channel (drop-hint node, redock intent queue, shared zone registry) the
-/// drag-to-redock handlers close over. All warm (written once at build, read on
-/// discrete actions), never per-frame hot state.
-pub(super) struct BuildOut {
-    /// Every split's seam record, in walk order.
-    pub seams: Vec<SeamRec>,
-    /// Every tab group's drop-zone record, in walk order.
-    pub zones: Vec<ZoneRec>,
-    /// The pre-authored drop-hint overlay leaf a drag toggles visible over the zone
-    /// the pointer is over. Hidden at build; shown by a deferred `set_hidden`.
-    pub hint: NodeId,
-    /// The pre-authored overlay canvas that floating panels mount into. An
-    /// [`LayoutInput::AbsoluteRows`] canvas over the whole dock, marked overlay so a
-    /// floated panel paints above the docked tree; empty at build, the float
-    /// reconcile step re-parents a floated panel's node under it and positions it.
-    pub floats: NodeId,
-    /// The redock intent queue a drop pushes onto; the reconcile step drains it.
-    pub intents: RedockIntents,
-    /// The shared zone registry the handlers hit-test; filled after the walk.
-    pub zones_shared: SharedZones,
-    /// Each panel's title, which its tab shows; set before the walk.
-    pub titles: Rc<Titles>,
-    /// Each tabbed panel's selected-tab mark, shown on the selected tab only.
-    pub marks: PanelNodes,
-    /// The handle a tab selects its panel through; set before the walk. A tab
-    /// selects nothing without one.
-    pub select: Option<DockHandle>,
-}
-
-/// The drop-hint overlay's translucent tint — a faint highlight the drag toggles
-/// visible over the zone the pointer is over, the same shape the modal's scrim uses
-/// (an overlay leaf, hidden at build, shown by a deferred `set_hidden`).
-const HINT_TINT: crate::Rgba = ColorToken::Primary.alpha(0.3);
-
-/// The selected tab's tint, laid over its chip.
-const MARK_TINT: crate::Rgba = ColorToken::Primary.alpha(0.18);
+/// The least either side of a split shrinks to.
+const MIN_PANE: f32 = 48.0;
 
 /// A tab title's font size.
-const TAB_TEXT: f32 = 12.0;
+pub(super) const TAB_TEXT: f32 = 12.0;
 
-/// The room around a tab's title.
+/// The room around a tab's title, above its mark.
 const TAB_PADDING: Inset = Inset {
-    left: 10.0,
-    top: 4.0,
-    right: 10.0,
-    bottom: 4.0,
+    left: 12.0,
+    top: 7.0,
+    right: 12.0,
+    bottom: 0.0,
 };
 
-impl BuildOut {
-    /// Mint an empty walk record: no seams or zones yet, empty intent/zone queues,
-    /// the pre-authored drop-hint overlay leaf (a fill-size overlay, hidden at
-    /// build — the modal scrim shape), and the pre-authored floating-panel overlay
-    /// canvas. The build walk fills the seams and zones as it recurses; after the
-    /// walk the caller copies `zones` into `zones_shared` so the drag handlers
-    /// hit-test the same rects the reconcile step refreshes.
-    ///
-    /// The floats canvas is an [`LayoutInput::AbsoluteRows`] container over the whole
-    /// dock, marked overlay so a floated panel paints above the docked tree. It is
-    /// empty at build — a panel floats by the float reconcile step re-parenting the
-    /// panel's built-once node under this canvas and driving its row offset — so an
-    /// un-floated dock authors the canvas but mounts nothing in it (the canvas skips
-    /// any child with no row offset, so an empty canvas lays out to nothing).
-    pub fn empty(cx: &mut BuildCx<'_>) -> Self {
-        let hint = cx.leaf(LeafStyle {
-            size: Sizing::fill(),
-            style: BoxStyle::solid(HINT_TINT),
-        });
-        cx.set_overlay(hint, true);
-        cx.set_hidden(hint, true);
-        // The floating-panel overlay canvas: an absolute-rows canvas filling the
-        // dock, over the docked tree. Empty until a panel floats; the float reconcile
-        // step remounts a floated panel's node here and positions it by row offset.
-        let floats = cx.absolute_rows(crate::Axis::Column, Sizing::fill(), |_cx| {});
-        cx.set_overlay(floats, true);
-        BuildOut {
-            seams: Vec::new(),
-            zones: Vec::new(),
-            hint: hint.id(),
-            floats: floats.id(),
-            intents: Rc::new(RefCell::new(Vec::new())),
-            zones_shared: Rc::new(RefCell::new(Vec::new())),
-            titles: Rc::default(),
-            marks: Rc::default(),
-            select: None,
-        }
+/// The height of the mark under the selected tab.
+const MARK: f32 = 2.0;
+
+/// The drop hint's tint.
+const HINT: crate::Rgba = ColorToken::Primary.alpha(0.22);
+
+/// A floating panel's surround.
+const FLOAT_BORDER: crate::Rgba = ColorToken::Outline.rgba();
+
+/// A flex filling its parent, its children stretched across `axis`.
+fn filled(axis: Axis) -> FlexStyle {
+    FlexStyle {
+        axis,
+        gap: 0.0,
+        padding: Inset::all(0.0),
+        align: Align::Stretch,
+        justify: Justify::Start,
+        size: Sizing::fill(),
+        style: BoxStyle::NONE,
     }
 }
 
-/// Author the node subtree for `node` into `cx`, returning the built region's
-/// container handle. Recurses on splits (authoring a seam container of two panes
-/// and a bar) and builds tab groups at the leaves (a strip of tab buttons over the
-/// selected panel). `panels` is filled with each panel's built node id; `out`
-/// collects the seam and zone records.
-///
-/// The panel content in `contents` is looked up by key: a `Split` never holds a
-/// panel directly, and a `Tabs` holds panel keys whose content builders live in
-/// the dock's `contents` map. A key with no registered content builds an empty
-/// group (a defensive default; a well-formed dock registers every key it names).
-pub(super) fn build_tree(
+/// Builds the dock `spec` describes into `cx`, bound to `handle`.
+pub(super) fn mount(cx: &mut BuildCx<'_>, spec: Spec<'_>, handle: DockHandle) {
+    let rev = cx.state(StateValue::Int(0));
+    let shown = cx.state(StateValue::Int(0));
+    let hint_at = cx.state(StateValue::Int(-1));
+    let mut titles = spec.titles;
+    let mut hosts = Vec::with_capacity(spec.contents.len());
+    let mut nodes = None;
+    let root = cx.stack(
+        StackStyle {
+            size: spec.style.size,
+            ..StackStyle::default()
+        },
+        |cx| {
+            let shelf = cx.flex(filled(Axis::Column), |cx| {
+                for (key, source) in &spec.contents {
+                    let host = match source {
+                        Source::Build(content) => {
+                            cx.flex(filled(Axis::Column), |cx| content(cx)).id()
+                        }
+                        Source::Node(node) => {
+                            adopt(cx, *node);
+                            *node
+                        }
+                    };
+                    if !titles.contains_key(key)
+                        && let Some(label) = cx.store.semantics(host).and_then(|s| s.label.clone())
+                    {
+                        titles.insert(*key, label);
+                    }
+                    hosts.push((*key, host));
+                }
+            });
+            cx.set_hidden(shelf, true);
+            let body = cx.flex(filled(Axis::Column), |_| {});
+            let mut hint = None;
+            let layer = cx.absolute(
+                AbsoluteStyle {
+                    padding: Inset::all(0.0),
+                    size: Sizing::fill(),
+                    style: BoxStyle::NONE,
+                },
+                |cx| {
+                    let leaf = cx.leaf(LeafStyle {
+                        size: Sizing::fixed(0.0, 0.0),
+                        style: BoxStyle::solid(HINT).with_radius(4.0),
+                    });
+                    cx.set_hidden(leaf, true);
+                    cx.store.set_hittable(leaf.id(), false);
+                    hint = Some(leaf.id());
+                },
+            );
+            cx.store.set_hittable(layer.id(), false);
+            nodes = Some((body.id(), layer.id(), hint.expect("built"), shelf.id()));
+        },
+    );
+    cx.semantics(root, semantics::dock_container());
+    let (body, layer, hint, shelf) = nodes.expect("the frame is built");
+    let mut tree = spec.tree;
+    let keys: Vec<PanelKey> = hosts.iter().map(|&(k, _)| k).collect();
+    tree.fit(&keys);
+    let parts = Rc::new(DockParts {
+        me: handle,
+        frame: Frame {
+            body,
+            layer,
+            hint,
+            shelf,
+        },
+        rev,
+        shown,
+        hint_at,
+        revs: Cell::new(0),
+        state: RefCell::new(DockState {
+            tree,
+            hosts,
+            titles,
+            style: spec.style,
+            on_change: spec.on_change,
+            skeleton: Skeleton::default(),
+            retired: Vec::new(),
+        }),
+    });
+    cx.bind_control(handle.id(), root.id(), Rc::clone(&parts));
+    cx.structure(|s| {
+        super::reconcile::rebuild(s, &parts);
+        let id = handle.id();
+        s.store.add_structure_hook(root.id(), [rev], move |s, _| {
+            if let Some(parts) = s.states.control::<DockParts>(id) {
+                super::reconcile::rebuild(s, &parts);
+            }
+        });
+        s.store.add_structure_hook(root.id(), [shown], move |s, _| {
+            if let Some(parts) = s.states.control::<DockParts>(id) {
+                super::reconcile::show(s.store, &parts.state.borrow());
+            }
+        });
+        s.store
+            .add_structure_hook(root.id(), [hint_at], move |s, _| {
+                if let Some(parts) = s.states.control::<DockParts>(id) {
+                    super::reconcile::show_hint(s, &parts);
+                }
+            });
+    });
+}
+
+/// Moves `node`, built already, to the end of `cx`'s current parent.
+pub(super) fn adopt(cx: &mut BuildCx<'_>, node: NodeId) {
+    let Some(parent) = cx.parent() else { return };
+    if let Some(old) = cx.store.parent(node) {
+        if old == parent {
+            return;
+        }
+        cx.store.arena_detach(node);
+        cx.store.mark_dirty(
+            old,
+            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT,
+        );
+    }
+    cx.store.arena_insert_before(parent, node, None);
+}
+
+/// Builds the structure of `state`'s tree into `cx`'s current parent.
+pub(super) fn skeleton(cx: &mut BuildCx<'_>, state: &DockState, me: DockHandle) -> Skeleton {
+    let mut out = Skeleton::default();
+    let mut path = Vec::new();
+    region(cx, &state.tree.root, &mut path, state, me, &mut out);
+    out
+}
+
+/// Builds the floating panels of `state`'s tree into `cx`'s current parent,
+/// the layer, each a group of its one panel at its rectangle.
+pub(super) fn floats(cx: &mut BuildCx<'_>, state: &DockState, me: DockHandle, out: &mut Skeleton) {
+    for float in &state.tree.floating {
+        let r = float.rect;
+        let host = cx.flex(
+            FlexStyle {
+                size: Sizing::fixed(r.w.max(MIN_PANE), r.h.max(MIN_PANE)),
+                style: float_style(),
+                ..filled(Axis::Column)
+            },
+            |cx| {
+                group(cx, &[float.panel], 0, true, state, me, out, false);
+            },
+        );
+        cx.store.set_placement(
+            host.id(),
+            crate::Placement::Absolute(crate::AbsoluteInsets {
+                top: Some(crate::Span::dp(r.y)),
+                start: Some(crate::Span::dp(r.x)),
+                ..crate::AbsoluteInsets::NONE
+            }),
+        );
+        cx.semantics(host, semantics::floating(&state.titles, float.panel));
+    }
+}
+
+/// A floating panel's look: the page's background, rounded and outlined.
+fn float_style() -> BoxStyle {
+    let mut style = BoxStyle::solid(ColorToken::Background.rgba()).with_radius(6.0);
+    style.border = viso_render::Border {
+        width: 1.0,
+        color: FLOAT_BORDER,
+    };
+    style
+}
+
+fn region(
     cx: &mut BuildCx<'_>,
     node: &DockNode,
-    style: &DockStyle,
-    contents: &HashMap<PanelKey, PanelContent>,
-    panels: &PanelNodes,
-    out: &mut BuildOut,
-) -> crate::Handle {
+    path: &mut Vec<bool>,
+    state: &DockState,
+    me: DockHandle,
+    out: &mut Skeleton,
+) {
     match node {
         DockNode::Split {
             axis,
             fraction,
             a,
             b,
-        } => build_split(cx, *axis, *fraction, a, b, style, contents, panels, out),
+        } => split(cx, *axis, *fraction, (a, b), path, state, me, out),
         DockNode::Tabs {
-            panels: keys,
+            panels,
             selected,
             strip,
-        } => build_tabs(cx, keys, *selected, *strip, style, contents, panels, out),
+        } => group(cx, panels, *selected, *strip, state, me, out, true),
     }
 }
 
-/// Author a binary split: a flex along `axis` holding pane A (fill weight
-/// `fraction`), a fixed-thickness bar leaf, and pane B (fill weight
-/// `1 - fraction`). Both panes are fill children so the split scales with its
-/// container; the reconcile step rewrites the weights live from the drag cell.
+/// A split: its two sides with a bar between, the bar moving them live and
+/// reporting the share it leaves the leading side.
 #[allow(clippy::too_many_arguments)]
-fn build_split(
+fn split(
     cx: &mut BuildCx<'_>,
-    axis: crate::Axis,
+    axis: Axis,
     fraction: f32,
-    a: &DockNode,
-    b: &DockNode,
-    style: &DockStyle,
-    contents: &HashMap<PanelKey, PanelContent>,
-    panels: &PanelNodes,
-    out: &mut BuildOut,
-) -> crate::Handle {
-    // Three drag cells per seam, mirroring the splitter: the leading pane's
-    // fraction (bound to PAINT below), and the press anchors for a delta drag.
-    // The build authors and binds them; the drag handler drives them.
-    let frac0 = fraction.clamp(0.0, 1.0);
-    let cell_fraction = cx.state(StateValue::Float(frac0));
-    let cell_down = cx.state(StateValue::Float(0.0));
-    let cell_start = cx.state(StateValue::Float(frac0));
-
-    // Panes fill their share of the main axis; both are fill children so the split
-    // scales with the container. Weight is the fraction split — a fill child's
-    // measured size is zero, so the parent distributes leftover space by weight.
-    let pane_a_size = size_on(axis, Length::Fill { weight: frac0 }, Length::fill());
-    let pane_b_size = size_on(
-        axis,
-        Length::Fill {
-            weight: (1.0 - frac0).max(0.0),
-        },
-        Length::fill(),
-    );
-    let bar_size = size_on(axis, Length::Fixed(SEAM_SIZE), Length::fill());
-
-    // Filled inside the build closure once the pane containers exist; the seam
-    // record is pushed after the container builds (a nested seam records itself
-    // during the recursion, so records land in inner-to-outer order — lookup is
-    // by node id, not index, so the order is not load-bearing).
-    let mut pane_a_id: Option<NodeId> = None;
-    let mut pane_b_id: Option<NodeId> = None;
-    let mut bar_handle: Option<crate::Handle> = None;
-
-    let container = cx.flex(
+    (a, b): (&DockNode, &DockNode),
+    path: &mut Vec<bool>,
+    state: &DockState,
+    me: DockHandle,
+    out: &mut Skeleton,
+) {
+    let mut nodes = None;
+    let root = cx.flex(
         FlexStyle {
             axis,
-            gap: 0.0,
-            padding: Inset::all(0.0),
-            align: Align::Stretch,
-            justify: Justify::Start,
-            size: Sizing::fill(),
-            style: BoxStyle::NONE,
+            ..filled(axis)
         },
         |cx| {
-            // Pane A: a fill container holding the leading region's subtree.
-            let pane_a = cx.flex(
-                FlexStyle {
-                    axis,
-                    gap: 0.0,
-                    padding: Inset::all(0.0),
-                    align: Align::Stretch,
-                    justify: Justify::Start,
-                    size: pane_a_size,
-                    style: BoxStyle::NONE,
-                },
-                |cx| {
-                    build_tree(cx, a, style, contents, panels, out);
-                },
-            );
-            pane_a_id = Some(pane_a.id());
-
-            // The seam bar: a fixed-thickness leaf across the cross axis, named for
-            // an assistive technology (the keyboard-resize target).
-            let bar = cx.leaf(LeafStyle {
-                size: bar_size,
-                style: style.seam,
+            let lead = cx.flex(filled(Axis::Column), |cx| {
+                path.push(false);
+                region(cx, a, path, state, me, out);
+                path.pop();
             });
-            cx.focusable(bar, true);
-            cx.semantics(bar, semantics::seam());
-            bar_handle = Some(bar);
-
-            // Pane B: a fill container holding the trailing region's subtree.
-            let pane_b = cx.flex(
-                FlexStyle {
-                    axis,
-                    gap: 0.0,
-                    padding: Inset::all(0.0),
-                    align: Align::Stretch,
-                    justify: Justify::Start,
-                    size: pane_b_size,
-                    style: BoxStyle::NONE,
-                },
-                |cx| {
-                    build_tree(cx, b, style, contents, panels, out);
-                },
-            );
-            pane_b_id = Some(pane_b.id());
+            let bar = cx.leaf(LeafStyle {
+                size: size_on(axis, Length::Fixed(SEAM), Length::fill()),
+                style: state.style.seam,
+            });
+            let trail = cx.flex(filled(Axis::Column), |cx| {
+                path.push(true);
+                region(cx, b, path, state, me, out);
+                path.pop();
+            });
+            nodes = Some((lead.id(), bar.id(), trail.id()));
         },
     );
-
-    // The fraction cell repaints the split container on a drag (the seam moves);
-    // the reconcile step additionally rewrites the pane weights (LAYOUT).
-    cx.bind(cell_fraction, container, DirtyClass::PAINT);
-
-    // Record the seam now that the pane ids are known. Both panes always build
-    // (the closure runs synchronously), so the ids are present.
-    let seam = SeamRec {
-        container: container.id(),
-        pane_a: pane_a_id.expect("pane A built"),
-        pane_b: pane_b_id.expect("pane B built"),
-        axis,
-        fraction: cell_fraction,
-        down_pos: cell_down,
-        start_frac: cell_start,
-    };
-
-    // Wire the seam's pointer and key drag handlers to its bar (built above, so its
-    // handle is in scope). The handlers write only the drag cells; the reconcile
-    // step turns the committed fraction into live pane geometry. The bar always
-    // builds (the closure ran synchronously), so its handle is present.
-    super::drag::wire_seam(cx, bar_handle.expect("bar built"), &seam);
-
-    out.seams.push(seam);
-
-    container
+    let (lead, bar, trail) = nodes.expect("the sides and the bar are built");
+    let at = path.clone();
+    let on_split: OnSplit = Rc::new(move |ev, split| {
+        let Some(parts) = ev.control::<DockParts>(me.id()) else {
+            return;
+        };
+        if let Some(slot) = parts.state.borrow_mut().tree.root.fraction_mut(&at) {
+            *slot = split.value();
+        }
+        parts.report(ev);
+    });
+    SplitBar::attach(
+        cx,
+        SplitNodes {
+            root: root.id(),
+            lead,
+            bar,
+            trail,
+        },
+        &SplitterStyle {
+            axis,
+            size: Sizing::fill(),
+            bar_size: SEAM,
+            bar: state.style.seam,
+            hover: BoxStyle::solid(ColorToken::Muted.rgba()),
+            drag: BoxStyle::solid(ColorToken::Primary.rgba()),
+        },
+        "Resize",
+        (MIN_PANE, MIN_PANE),
+        SplitAt::Fraction(fraction.clamp(0.0, 1.0)),
+        on_split,
+    );
 }
 
-/// Author a tab group: a column of a tab strip (shown when `strip`) over the
-/// selected panel's content. Panels build once; the unselected ones are hidden at
-/// build time (folded out of layout and paint) and revealed by a deferred `hidden`
-/// flip — the tabs control's discipline, keyed here by panel.
+/// A tab group: its strip of tabs, when it shows one, over its panels, the
+/// selected one shown. `dockable` groups are where a dragged tab may land.
 #[allow(clippy::too_many_arguments)]
-fn build_tabs(
+fn group(
     cx: &mut BuildCx<'_>,
     keys: &[PanelKey],
     selected: usize,
     strip: bool,
-    style: &DockStyle,
-    contents: &HashMap<PanelKey, PanelContent>,
-    panels: &PanelNodes,
-    out: &mut BuildOut,
-) -> crate::Handle {
-    let selected = if keys.is_empty() {
-        0
-    } else {
-        selected.min(keys.len() - 1)
-    };
-    // The zone's representative redock target is the group's first panel; the
-    // zone record is pushed after the container builds (its node id is known then).
-    let target = keys.first().copied().unwrap_or(PanelKey(0));
-
-    let show_strip = strip && keys.len() > 1;
-    let titles = Rc::clone(&out.titles);
-    let marks = Rc::clone(&out.marks);
-    let select = out.select;
-
-    // Each tab leaf, paired with its panel key, so the drag-to-redock handlers can
-    // be wired after the zone container's node id is known (a panel drag reports
-    // its destination against the group container, built below).
-    let mut tab_handles: Vec<(PanelKey, crate::Handle)> = Vec::new();
-
-    let container = cx.flex(
-        FlexStyle {
-            axis: crate::Axis::Column,
-            gap: if show_strip { 4.0 } else { 0.0 },
-            padding: Inset::all(0.0),
-            align: Align::Stretch,
-            justify: Justify::Start,
-            size: Sizing::fill(),
-            style: BoxStyle::NONE,
-        },
-        |cx| {
-            if show_strip {
-                // A tab strip labelled as a `TabList`; each tab a named `Tab`. The
-                // selection/switch is driven imperatively through the `DockHandle`;
-                // the build authors the strip shape and roles so the a11y snapshot is
-                // stable.
-                let strip_handle = cx.flex(
-                    FlexStyle {
-                        axis: crate::Axis::Row,
-                        gap: LengthToken::SpacingSmall.dp(),
-                        padding: Inset::all(0.0),
-                        align: Align::Center,
-                        justify: Justify::Start,
-                        size: Sizing {
-                            width: Length::fill(),
-                            height: Length::Fit,
-                        },
-                        style: BoxStyle::NONE,
-                    },
-                    |cx| {
-                        for (i, &key) in keys.iter().enumerate() {
-                            let tab = cx.flex(
-                                FlexStyle {
-                                    axis: crate::Axis::Row,
-                                    gap: 0.0,
-                                    padding: TAB_PADDING,
-                                    align: Align::Center,
-                                    justify: Justify::Center,
-                                    size: Sizing {
-                                        width: Length::Fit,
-                                        height: Length::Fit,
-                                    },
-                                    style: style.tab,
-                                },
-                                |cx| {
-                                    let title = semantics::panel_label(&titles, key);
-                                    crate::press::paragraph(
-                                        cx,
-                                        crate::press::line(
-                                            &title,
-                                            TAB_TEXT,
-                                            ColorToken::Foreground.rgba(),
-                                        ),
-                                    );
-                                    let mark = cx.leaf(LeafStyle {
-                                        size: Sizing::fill(),
-                                        style: BoxStyle::solid(MARK_TINT)
-                                            .with_radius(style.tab.radius),
-                                    });
-                                    cx.set_overlay(mark, true);
-                                    cx.set_hidden(mark, i != selected);
-                                    marks.borrow_mut().insert(key, mark.id());
-                                },
-                            );
-                            cx.focusable(tab, true);
-                            cx.semantics(tab, semantics::tab(&titles, key));
-                            if let Some(select) = select {
-                                cx.on_key(tab, move |ev| {
-                                    let pressed = ev.access() == Some(Access::Key)
-                                        || ev.key().is_some_and(|k| {
-                                            k.pressed
-                                                && !k.repeat
-                                                && matches!(k.key, Key::Enter | Key::Space)
-                                        });
-                                    if pressed {
-                                        ev.stop_propagation();
-                                        select.select_tab(ev, key);
-                                    }
-                                });
-                            }
-                            tab_handles.push((key, tab));
-                        }
-                    },
-                );
-                cx.semantics(strip_handle, semantics::strip());
-            }
-
-            // The panel area: every panel builds once; only the selected shows.
-            cx.flex(
+    state: &DockState,
+    me: DockHandle,
+    out: &mut Skeleton,
+    dockable: bool,
+) {
+    let tabbed = strip || keys.len() > 1;
+    let selected = selected.min(keys.len().saturating_sub(1));
+    let mut strip_node = None;
+    let node = cx.flex(filled(Axis::Column), |cx| {
+        if tabbed {
+            let row = cx.flex(
                 FlexStyle {
-                    axis: crate::Axis::Column,
+                    axis: Axis::Row,
                     gap: 0.0,
-                    padding: Inset::all(0.0),
-                    align: Align::Stretch,
+                    padding: Inset {
+                        left: 4.0,
+                        top: 0.0,
+                        right: 4.0,
+                        bottom: 0.0,
+                    },
+                    align: Align::End,
                     justify: Justify::Start,
-                    size: Sizing::fill(),
-                    style: BoxStyle::NONE,
+                    size: Sizing {
+                        width: Length::fill(),
+                        height: Length::Fit,
+                    },
+                    style: state.style.tab,
                 },
                 |cx| {
-                    let mut map = panels.borrow_mut();
-                    for (i, &key) in keys.iter().enumerate() {
-                        let panel = cx.flex(
-                            FlexStyle {
-                                axis: crate::Axis::Column,
-                                gap: 0.0,
-                                padding: Inset::all(0.0),
-                                align: Align::Stretch,
-                                justify: Justify::Start,
-                                size: Sizing::fill(),
-                                style: BoxStyle::NONE,
-                            },
-                            |cx| {
-                                if let Some(content) = contents.get(&key) {
-                                    content(cx);
-                                }
-                            },
-                        );
-                        cx.set_hidden(panel, i != selected);
-                        cx.semantics(panel, semantics::panel(&titles, key));
-                        map.insert(key, panel.id());
+                    for &key in keys {
+                        let nodes = tab(cx, key, state, me);
+                        out.tabs.insert(key, nodes);
                     }
                 },
             );
-        },
-    );
-
-    // A single lone panel is a mute container; a multi-panel group is a named
-    // region an assistive technology can navigate to. The role-mapping policy
-    // lives in the `semantics` module (the a11y contract in one file).
-    cx.semantics(
-        container,
-        semantics::tab_group(&titles, keys.first().copied(), show_strip),
-    );
-
-    out.zones.push(ZoneRec {
-        node: container.id(),
-        target,
-        rect: crate::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 0.0,
-            h: 0.0,
-        },
-    });
-
-    // Wire drag-to-redock onto each tab leaf now that the group container exists:
-    // dragging a tab records a redock intent against the drop zone the pointer ends
-    // over, resolved by the drag handler from the warm zone rects. The strip shows
-    // no tabs when a group is lone, so a lone panel has nothing to grab.
-    for (key, tab) in tab_handles {
-        super::drag::wire_panel_drag(
-            cx,
-            tab,
-            key,
-            out.hint,
-            &out.intents,
-            &out.zones_shared,
-            select,
-        );
-    }
-
-    container
-}
-
-/// A [`Sizing`] whose main-axis length is `main` and cross-axis length is `cross`
-/// for the given split `axis` (like the splitter's `size_on` helper: `Sizing`
-/// stores width/height, not main/cross).
-fn size_on(axis: crate::Axis, main: Length, cross: Length) -> Sizing {
-    match axis {
-        crate::Axis::Row => Sizing {
-            width: main,
-            height: cross,
-        },
-        crate::Axis::Column => Sizing {
-            width: cross,
-            height: main,
-        },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::dock::tree::{DockNode, DockTree};
-    use crate::dock::{Dock, dock};
-    use crate::{
-        Axis, BindingTable, NodeStore, Role, SemanticProjector, StateStore, TextEdits, VirtualLists,
-    };
-
-    /// The reactive stores a dock build writes into, kept together so a test can
-    /// build a dock and then inspect the retained subtree it authored. Mirrors the
-    /// splitter/tabs test harness.
-    struct Reactive {
-        store: NodeStore,
-        states: StateStore,
-        bindings: BindingTable,
-        lists: VirtualLists,
-        text_edits: TextEdits,
-        projectors: SemanticProjector,
-    }
-
-    impl Reactive {
-        fn new() -> Self {
-            Reactive {
-                store: NodeStore::new(),
-                states: StateStore::new(),
-                bindings: BindingTable::new(),
-                lists: VirtualLists::new(),
-                text_edits: TextEdits::new(),
-                projectors: SemanticProjector::new(),
+            cx.semantics(row, semantics::strip());
+            strip_node = Some(row.id());
+        }
+        cx.flex(filled(Axis::Column), |cx| {
+            for (i, &key) in keys.iter().enumerate() {
+                if let Some(host) = state.host(key) {
+                    adopt(cx, host);
+                    cx.store.set_hidden(host, i != selected);
+                    cx.store
+                        .set_semantics(host, semantics::panel(&state.titles, key, tabbed));
+                }
             }
-        }
-
-        /// Build a dock through a reactive cx (a dock authors seam state, so a plain
-        /// `BuildCx::new` would panic) and return its root node — the container
-        /// region the `Component::build` authors.
-        fn build(&mut self, d: Dock) -> NodeId {
-            let mut cx = BuildCx::with_reactive(
-                &mut self.store,
-                &mut self.states,
-                &mut self.bindings,
-                &mut self.lists,
-                &mut self.text_edits,
-                &mut self.projectors,
-            );
-            d.build(&mut cx);
-            cx.root().expect("dock declares a root node")
-        }
-    }
-
-    /// Collect a node's direct children by walking the arena sibling chain.
-    fn children(store: &NodeStore, parent: NodeId) -> Vec<NodeId> {
-        let arena = store.arena();
-        let mut out = Vec::new();
-        for c in arena.children(parent) {
-            out.push(c);
-        }
-        out
-    }
-
-    /// Two panel keys, and a dock over a single row split of two lone panels, each
-    /// panel registering a fixed leaf so the panel subtree is non-empty.
-    fn two_panel_dock() -> (PanelKey, PanelKey, Dock) {
-        let left = PanelKey(0);
-        let right = PanelKey(1);
-        let d = dock(DockTree::new(DockNode::split(
-            Axis::Row,
-            0.25,
-            DockNode::panel(left),
-            DockNode::panel(right),
-        )))
-        .panel(left, |cx| {
-            cx.leaf(LeafStyle {
-                size: Sizing::fixed(10.0, 10.0),
-                style: BoxStyle::NONE,
-            });
-        })
-        .panel(right, |cx| {
-            cx.leaf(LeafStyle {
-                size: Sizing::fixed(10.0, 10.0),
-                style: BoxStyle::NONE,
-            });
         });
-        (left, right, d)
-    }
-
-    /// The build authors a `Region` container over a split: a seam flex of pane A,
-    /// the bar, and pane B. The bar is focusable and named `resize`; each pane holds
-    /// a lone-panel group. One `SeamRec` and two `ZoneRec`s are recorded.
-    #[test]
-    fn dock_builds_a_region_over_a_split_of_two_panes_and_a_bar() {
-        let mut rx = Reactive::new();
-        let (_left, _right, d) = two_panel_dock();
-
-        // Capture the walk's side-records by rebuilding the tree directly, so the
-        // test sees the same `out` the `Component::build` fills internally.
-        let (seams, zones) = {
-            let panels: PanelNodes = Rc::new(RefCell::new(HashMap::new()));
-            let tree = DockTree::new(DockNode::split(
-                Axis::Row,
-                0.25,
-                DockNode::panel(PanelKey(0)),
-                DockNode::panel(PanelKey(1)),
-            ));
-            let contents: HashMap<PanelKey, PanelContent> = HashMap::new();
-            let style = DockStyle::default();
-            let mut cx = BuildCx::with_reactive(
-                &mut rx.store,
-                &mut rx.states,
-                &mut rx.bindings,
-                &mut rx.lists,
-                &mut rx.text_edits,
-                &mut rx.projectors,
-            );
-            let mut out = BuildOut::empty(&mut cx);
-            build_tree(&mut cx, &tree.root, &style, &contents, &panels, &mut out);
-            (out.seams, out.zones)
-        };
-        assert_eq!(seams.len(), 1, "one split authors one seam");
-        assert_eq!(zones.len(), 2, "each lone panel is one drop zone");
-        // The seam names the split container and its two panes distinctly.
-        let seam = seams[0];
-        assert_eq!(seam.axis, Axis::Row);
-        assert_ne!(seam.pane_a, seam.pane_b, "the two panes are distinct nodes");
-
-        // Now build the whole dock and inspect the composed subtree.
-        let mut rx = Reactive::new();
-        let root = rx.build(d);
-        assert_eq!(
-            rx.store.semantics(root).expect("root semantics").role,
-            Role::Region,
-            "the dock container is a named landmark region",
-        );
-
-        // The region holds one child: the split container.
-        let region_children = children(&rx.store, root);
-        assert_eq!(region_children.len(), 1, "the region wraps the split");
-        let split = region_children[0];
-
-        // The split holds three children in order: pane A, the bar, pane B.
-        let split_children = children(&rx.store, split);
-        assert_eq!(
-            split_children.len(),
-            3,
-            "a split composes pane A, the bar, and pane B",
-        );
-        let (_pane_a, bar, _pane_b) = (split_children[0], split_children[1], split_children[2]);
-        assert!(rx.store.focusable(bar), "the seam bar is focusable");
-        let bar_sem = rx.store.semantics(bar).expect("bar semantics");
-        assert_eq!(bar_sem.role, Role::Group, "the seam is a Group");
-        assert_eq!(
-            bar_sem.label.as_deref(),
-            Some("resize"),
-            "the seam names its keyboard-resize equivalent",
-        );
-    }
-
-    /// Each panel builds exactly once, into a node recorded in the keyed panel map;
-    /// distinct keys map to distinct nodes. Both lone panels are shown (a lone tab
-    /// group hides its strip and shows its single panel).
-    #[test]
-    fn panels_build_once_into_the_keyed_map() {
-        let mut rx = Reactive::new();
-        let (left, right, d) = two_panel_dock();
-
-        // Rebuild capturing the panel map (Component::build drops it internally).
-        let panels: PanelNodes = Rc::new(RefCell::new(HashMap::new()));
-        {
-            let mut cx = BuildCx::with_reactive(
-                &mut rx.store,
-                &mut rx.states,
-                &mut rx.bindings,
-                &mut rx.lists,
-                &mut rx.text_edits,
-                &mut rx.projectors,
-            );
-            let mut out = BuildOut::empty(&mut cx);
-            let contents = {
-                let mut c: HashMap<PanelKey, PanelContent> = HashMap::new();
-                c.insert(left, Box::new(|_cx: &mut BuildCx<'_>| {}));
-                c.insert(right, Box::new(|_cx: &mut BuildCx<'_>| {}));
-                c
-            };
-            let tree = DockTree::new(DockNode::split(
-                Axis::Row,
-                0.25,
-                DockNode::panel(left),
-                DockNode::panel(right),
-            ));
-            build_tree(
-                &mut cx,
-                &tree.root,
-                &DockStyle::default(),
-                &contents,
-                &panels,
-                &mut out,
-            );
-        }
-        let map = panels.borrow();
-        assert_eq!(map.len(), 2, "one node per registered panel key");
-        assert!(map.contains_key(&left) && map.contains_key(&right));
-        assert_ne!(
-            map[&left], map[&right],
-            "distinct keys map to distinct panel nodes",
-        );
-        drop(map);
-
-        // Building the whole dock succeeds and exposes the same two-key shape (a
-        // lone panel reveals its single panel; selection-driven hiding is exercised
-        // by the multi-panel tab-group test).
-        let mut rx2 = Reactive::new();
-        let root = rx2.build(d);
-        assert!(
-            !children(&rx2.store, root).is_empty(),
-            "the dock builds a body"
-        );
-    }
-
-    /// A multi-panel tab group authors a `TabList` strip of `Tab`s over the panel
-    /// area, hides the unselected panels, and names the group a `Region`.
-    #[test]
-    fn a_tab_group_authors_a_named_tablist_and_hides_unselected_panels() {
-        let a = PanelKey(0);
-        let b = PanelKey(1);
-        let c = PanelKey(2);
-        let d = dock(DockTree::new(DockNode::Tabs {
-            panels: vec![a, b, c],
-            selected: 1,
-            strip: true,
-        }))
-        .panel(a, |cx| {
-            cx.leaf(LeafStyle {
-                size: Sizing::fixed(1.0, 1.0),
-                style: BoxStyle::NONE,
-            });
-        })
-        .panel(b, |cx| {
-            cx.leaf(LeafStyle {
-                size: Sizing::fixed(1.0, 1.0),
-                style: BoxStyle::NONE,
-            });
-        })
-        .panel(c, |cx| {
-            cx.leaf(LeafStyle {
-                size: Sizing::fixed(1.0, 1.0),
-                style: BoxStyle::NONE,
-            });
+    });
+    cx.semantics(
+        node,
+        semantics::tab_group(&state.titles, keys.first().copied(), tabbed),
+    );
+    if dockable {
+        out.zones.push(Zone {
+            node: node.id(),
+            strip: strip_node,
+            panels: keys.to_vec(),
         });
-
-        let mut rx = Reactive::new();
-        let root = rx.build(d);
-        // The region wraps the tab-group container.
-        let group = children(&rx.store, root)[0];
-        assert_eq!(
-            rx.store.semantics(group).expect("group semantics").role,
-            Role::Region,
-            "a multi-panel tab group is a named region",
-        );
-
-        // The group is a column of the strip over the panel area.
-        let group_children = children(&rx.store, group);
-        assert_eq!(group_children.len(), 2, "a strip over a panel area");
-        let (strip, area) = (group_children[0], group_children[1]);
-        assert_eq!(
-            rx.store.semantics(strip).expect("strip semantics").role,
-            Role::TabList,
-            "the strip is a TabList",
-        );
-        let tabs = children(&rx.store, strip);
-        assert_eq!(tabs.len(), 3, "one tab per panel");
-        for tab in &tabs {
-            assert_eq!(
-                rx.store.semantics(*tab).expect("tab semantics").role,
-                Role::Tab,
-            );
-            assert!(rx.store.focusable(*tab), "each tab is focusable");
-        }
-
-        let panes = children(&rx.store, area);
-        assert_eq!(panes.len(), 3, "every panel builds once");
-        assert!(rx.store.hidden(panes[0]), "panel 0 is unselected → hidden");
-        assert!(!rx.store.hidden(panes[1]), "panel 1 is selected → shown");
-        assert!(rx.store.hidden(panes[2]), "panel 2 is unselected → hidden");
     }
+}
 
-    /// Each tab shows its panel's title: the tab is a chip holding the title's
-    /// text, named by it, with room to be seen and pressed; only the selected
-    /// tab carries the selected mark.
-    #[test]
-    fn each_tab_shows_its_title() {
-        let (main, lib) = (PanelKey(0), PanelKey(1));
-        let fill = |cx: &mut BuildCx<'_>| {
-            cx.leaf(LeafStyle {
-                size: Sizing::fill(),
-                style: BoxStyle::NONE,
-            });
-        };
-        let d = dock(DockTree::new(DockNode::tabs(vec![main, lib])))
-            .titled_panel(main, "main.rs", fill)
-            .titled_panel(lib, "lib.rs", fill);
-        let mut rx = Reactive::new();
-        let root = rx.build(d);
-        rx.store.layout(
-            root,
-            crate::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 400.0,
-                h: 300.0,
+/// A tab: its title over the mark that lights it while it is selected, and
+/// the space the mark keeps while it is not.
+fn tab(cx: &mut BuildCx<'_>, key: PanelKey, state: &DockState, me: DockHandle) -> TabNodes {
+    let mut nodes = None;
+    let tab = cx.flex(
+        FlexStyle {
+            axis: Axis::Column,
+            gap: 6.0,
+            padding: TAB_PADDING,
+            align: Align::Stretch,
+            justify: Justify::Start,
+            size: Sizing {
+                width: Length::Fit,
+                height: Length::Fit,
             },
-            &mut Vec::new(),
-        );
-
-        let group = children(&rx.store, root)[0];
-        let strip = children(&rx.store, group)[0];
-        let tabs = children(&rx.store, strip);
-        for (tab, title, selected) in [(tabs[0], "main.rs", true), (tabs[1], "lib.rs", false)] {
-            let named = rx.store.semantics(tab).and_then(|s| s.label.clone());
-            assert_eq!(
-                named.as_deref(),
-                Some(title),
-                "the tab is named by its title"
-            );
-            let parts = children(&rx.store, tab);
-            assert!(
-                parts.iter().any(|&part| {
-                    !rx.store.is_overlay(part)
-                        && rx
-                            .store
-                            .semantics(part)
-                            .is_some_and(|s| s.label.as_deref() == Some(title))
-                }),
-                "the tab holds `{title}`'s text",
-            );
-            let mark = parts.iter().copied().find(|&p| rx.store.is_overlay(p));
-            assert_eq!(
-                mark.map(|m| !rx.store.hidden(m)),
-                Some(selected),
-                "only the selected tab is marked",
-            );
-            let r = rx.store.world(tab);
-            assert!(r.w > 0.0 && r.h > 0.0, "`{title}`'s tab takes room: {r:?}");
-        }
+            style: BoxStyle::NONE,
+        },
+        |cx| {
+            let title = semantics::panel_label(&state.titles, key);
+            let text = paragraph(cx, line(&title, TAB_TEXT, ColorToken::Muted.rgba())).id();
+            let mark = Sizing {
+                width: Length::fill(),
+                height: Length::Fixed(MARK),
+            };
+            let lit = cx.leaf(LeafStyle {
+                size: mark,
+                style: BoxStyle::solid(ColorToken::Primary.rgba()).with_radius(1.0),
+            });
+            let unlit = cx.leaf(LeafStyle {
+                size: mark,
+                style: BoxStyle::NONE,
+            });
+            nodes = Some((text, lit.id(), unlit.id()));
+        },
+    );
+    cx.focusable(tab, true);
+    super::drag::wire_tab(cx, tab, key, me);
+    let (text, lit, unlit) = nodes.expect("the tab is built");
+    TabNodes {
+        tab: tab.id(),
+        text,
+        lit,
+        unlit,
     }
+}
 
-    /// The a11y snapshot: every role and label the dock authors, pinned. A split of
-    /// two lone panels reads as Region → (pane group, seam group, pane group), each
-    /// pane a `Group` named by its panel.
-    #[test]
-    fn a11y_snapshot_pins_roles_and_labels() {
-        let mut rx = Reactive::new();
-        let (_left, _right, d) = two_panel_dock();
-        let root = rx.build(d);
+/// Whether `key` is the selected tab of its group.
+pub(super) fn selected(tree: &DockTree, key: PanelKey) -> bool {
+    group_of(&tree.root, key).is_some_and(|(panels, at)| panels.get(at) == Some(&key))
+        || tree.floating.iter().any(|f| f.panel == key)
+}
 
-        // Root: a named landmark region (unnamed; panels carry the names).
-        let root_sem = rx.store.semantics(root).expect("root semantics");
-        assert_eq!(root_sem.role, Role::Region);
-        assert_eq!(root_sem.label, None);
-
-        let split = children(&rx.store, root)[0];
-        let sc = children(&rx.store, split);
-        let (pane_a, bar, pane_b) = (sc[0], sc[1], sc[2]);
-
-        // The seam: a Group named `resize`.
-        let bar_sem = rx.store.semantics(bar).expect("bar semantics");
-        assert_eq!(bar_sem.role, Role::Group);
-        assert_eq!(bar_sem.label.as_deref(), Some("resize"));
-
-        // Each pane container holds one lone-panel tab group, dropped to a Group
-        // named by its single panel.
-        let group_a = children(&rx.store, pane_a)[0];
-        let ga = rx.store.semantics(group_a).expect("group A semantics");
-        assert_eq!(ga.role, Role::Group);
-        assert_eq!(ga.label.as_deref(), Some("Panel 0"));
-
-        let group_b = children(&rx.store, pane_b)[0];
-        let gb = rx.store.semantics(group_b).expect("group B semantics");
-        assert_eq!(gb.role, Role::Group);
-        assert_eq!(gb.label.as_deref(), Some("Panel 1"));
+/// The panels of the group holding `key`, and which of them is selected.
+pub(super) fn group_of(node: &DockNode, key: PanelKey) -> Option<(&[PanelKey], usize)> {
+    match node {
+        DockNode::Tabs {
+            panels, selected, ..
+        } => panels.contains(&key).then(|| {
+            (
+                panels.as_slice(),
+                (*selected).min(panels.len().saturating_sub(1)),
+            )
+        }),
+        DockNode::Split { a, b, .. } => group_of(a, key).or_else(|| group_of(b, key)),
     }
 }

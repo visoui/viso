@@ -1,6 +1,6 @@
 //! Microbench for the `Dock` control: the cost of authoring a nested dock, laying
-//! it out, lowering it to primitives, and — the interactive hot path — one
-//! seam-drag reconcile frame.
+//! it out, lowering it to primitives, and, the interactive hot path, one seam
+//! drag frame.
 //!
 //! Four phases:
 //!
@@ -10,14 +10,12 @@
 //!   depth.
 //! - `dock/layout` and `dock/paint_tree` run the built dock through the real
 //!   `layout` -> `paint_tree` path.
-//! - `dock/seam_reconcile_frame` times the exact work one live drag frame does:
-//!   rewrite both panes' fill weights via
-//!   [`NodeStore::set_flex_child_weight`](viso_ui::NodeStore::set_flex_child_weight)
-//!   and re-lay-out the split. The dock's `reconcile` step is `pub(super)`, so the
-//!   bench drives its identical viso-ui foundation on a two-fill-pane split (the
-//!   shape a dock split authors) rather than reaching into the crate internals —
-//!   the reconcile loop is nothing but this pair per seam, so this is the cost that
-//!   scales with a drag.
+//! - `dock/seam_drag_frame` times the work one drag frame of a seam does: the
+//!   seam is a [`SplitBar`](viso_ui::splitter::SplitBar), which writes both
+//!   panes' fill weights with
+//!   [`NodeStore::set_fixed_size`](viso_ui::NodeStore::set_fixed_size), and the
+//!   split is laid out again. It runs on a two-pane split, the shape a dock
+//!   split builds.
 //!
 //! It drives only `viso-ui` + `viso-widgets`, so it needs no facade or render
 //! dev-dependency and adds no dependency edge. Run release
@@ -28,8 +26,9 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use viso_ui::{
-    Align, Axis, BindingTable, BoxStyle, BuildCx, FlexStyle, Inset, Justify, LeafStyle, NodeId,
-    NodeStore, Rect, SemanticProjector, Sizing, StateStore, TextEdits, VirtualLists, paint_tree,
+    Align, Axis, BindingTable, BoxStyle, BuildCx, FlexStyle, Inset, Justify, LeafStyle, Length,
+    NodeId, NodeStore, Rect, SemanticProjector, Sizing, StateStore, TextEdits, VirtualLists,
+    paint_tree,
 };
 use viso_widgets::{Dock, DockNode, DockTree, PanelKey, dock};
 
@@ -111,8 +110,8 @@ fn build_dock_scene() -> (NodeStore, NodeId) {
     (store, root)
 }
 
-/// A row flex of two fill panes — the shape one dock split authors — plus the two
-/// pane node ids a seam reconcile drives.
+/// A row flex of two fill panes, the shape one dock split builds, and the two
+/// panes a seam drag sizes.
 fn build_split_scene() -> (NodeStore, NodeId, NodeId, NodeId) {
     let mut store = NodeStore::new();
     let mut r = Reactive::new();
@@ -160,6 +159,17 @@ fn build_split_scene() -> (NodeStore, NodeId, NodeId, NodeId) {
         pane_a.expect("pane A built"),
         pane_b.expect("pane B built"),
     )
+}
+
+/// Sizes `pane` to `weight` of a row's leftover space, as a seam drag does.
+fn weigh(store: &mut NodeStore, pane: NodeId, weight: f32) {
+    store.set_fixed_size(
+        pane,
+        Sizing {
+            width: Length::Fill { weight },
+            height: Length::fill(),
+        },
+    );
 }
 
 fn surface() -> Rect {
@@ -214,9 +224,9 @@ fn bench_dock(c: &mut Criterion) {
         });
     });
 
-    // seam_reconcile_frame: one live drag frame — rewrite both pane weights and
-    // re-lay-out the split. The reconcile loop is exactly this per seam.
-    c.bench_function("dock/seam_reconcile_frame", |b| {
+    // seam_drag_frame: one drag frame of a seam, sizing both panes and laying
+    // the split out again.
+    c.bench_function("dock/seam_drag_frame", |b| {
         let (mut store, root, pane_a, pane_b) = build_split_scene();
         let rect = surface();
         let mut scratch = Vec::new();
@@ -225,8 +235,8 @@ fn bench_dock(c: &mut Criterion) {
         b.iter(|| {
             // Nudge the fraction each iteration so the weights genuinely change.
             f = if f > 0.7 { 0.3 } else { f + 0.001 };
-            store.set_flex_child_weight(pane_a, Axis::Row, f);
-            store.set_flex_child_weight(pane_b, Axis::Row, 1.0 - f);
+            weigh(&mut store, pane_a, f);
+            weigh(&mut store, pane_b, 1.0 - f);
             store.layout(root, rect, &mut scratch);
             black_box(&store);
         });

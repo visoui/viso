@@ -134,7 +134,6 @@ impl BuildCx<'_> :: pub fn spin(&mut self, handle: Handle)
 impl BuildCx<'_> :: pub fn spinner(&mut self, look: SpinnerLook, side: f32, color: Rgba) -> Handle
 impl BuildCx<'_> :: pub fn sticky(&mut self, handle: Handle, on: bool)
 impl BuildCx<'_> :: pub fn tell_snaps(&mut self, handle: Handle, on: bool)
-impl BuildOut :: pub fn empty(cx: &mut BuildCx<'_>) -> Self
 impl Calendar :: pub fn bind(mut self, cell: StateId) -> Self
 impl Calendar :: pub fn first_weekday(mut self, day: Weekday) -> Self
 impl Calendar :: pub fn max(mut self, date: Date) -> Self
@@ -269,32 +268,34 @@ impl DirtyLists :: pub fn note(&mut self, index: u32, added: DirtyClass)
 impl DirtyLists :: pub fn of(&self, class: DirtyClass) -> &[u32]
 impl DirtyLists :: pub fn reserve_slots(&mut self, slots: usize)
 impl DirtyLists :: pub fn reset(&mut self)
+impl Dock :: pub fn adopt(mut self, key: PanelKey, title: impl Into<String>, node: NodeId) -> Self
 impl Dock :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> DockHandle
 impl Dock :: pub fn handle(mut self, handle: DockHandle) -> Self
+impl Dock :: pub fn on_change(mut self, on_change: impl Fn(&mut EventCx<'_>, &DockTree) + 'static) -> Self
 impl Dock :: pub fn panel(mut self, key: PanelKey, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
 impl Dock :: pub fn size(mut self, size: Sizing) -> Self
 impl Dock :: pub fn style(mut self, style: DockStyle) -> Self
 impl Dock :: pub fn titled_panel( mut self, key: PanelKey, title: impl Into<String>, content: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
-impl DockHandle :: pub fn close(self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockHandle :: pub fn dock(self, _ev: &mut EventCx<'_>, key: PanelKey, target: PanelKey, part: DropPart)
-impl DockHandle :: pub fn float(self, _ev: &mut EventCx<'_>, key: PanelKey, rect: crate::Rect)
-impl DockHandle :: pub fn reconcile(self, store: &mut NodeStore, states: &StateStore)
-impl DockHandle :: pub fn select_tab(self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockHandle :: pub fn undock(self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockHandle :: pub fn close(self, w: &mut dyn StateWriter, key: PanelKey)
+impl DockHandle :: pub fn dock(self, w: &mut dyn StateWriter, key: PanelKey, target: PanelKey, part: DropPart)
+impl DockHandle :: pub fn float(self, w: &mut dyn StateWriter, key: PanelKey, rect: Rect)
+impl DockHandle :: pub fn panels(self, cx: &impl Controls) -> Option<Vec<(PanelKey, NodeId)>>
+impl DockHandle :: pub fn select_tab(self, w: &mut dyn StateWriter, key: PanelKey)
+impl DockHandle :: pub fn set_panels(self, w: &mut dyn StateWriter, panels: &[(PanelKey, NodeId)])
+impl DockHandle :: pub fn set_title(self, w: &mut dyn StateWriter, key: PanelKey, title: &str)
+impl DockHandle :: pub fn set_tree(self, w: &mut dyn StateWriter, mut tree: DockTree)
+impl DockHandle :: pub fn tree(self, cx: &impl Controls) -> Option<DockTree>
+impl DockHandle :: pub fn undock(self, w: &mut dyn StateWriter, key: PanelKey)
 impl DockNode :: pub fn contains(&self, key: PanelKey) -> bool
+impl DockNode :: pub fn fraction_mut(&mut self, path: &[bool]) -> Option<&mut f32>
 impl DockNode :: pub fn panel(key: PanelKey) -> DockNode
 impl DockNode :: pub fn panels(&self, out: &mut Vec<PanelKey>)
 impl DockNode :: pub fn select(&mut self, key: PanelKey) -> Option<(Vec<PanelKey>, usize)>
 impl DockNode :: pub fn split(axis: Axis, fraction: f32, a: DockNode, b: DockNode) -> DockNode
 impl DockNode :: pub fn tabs(panels: Vec<PanelKey>) -> DockNode
-impl DockParts :: pub fn close(&self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockParts :: pub fn dock(&self, _ev: &mut EventCx<'_>, key: PanelKey, target: PanelKey, part: DropPart)
-impl DockParts :: pub fn float(&self, _ev: &mut EventCx<'_>, key: PanelKey, rect: crate::Rect)
-impl DockParts :: pub fn reconcile(&self, store: &mut NodeStore, states: &StateStore)
-impl DockParts :: pub fn select_tab(&self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockParts :: pub fn undock(&self, ev: &mut EventCx<'_>, key: PanelKey)
 impl DockTree :: pub fn contains(&self, key: PanelKey) -> bool
 impl DockTree :: pub fn dock(&mut self, key: PanelKey, target: PanelKey, part: DropPart) -> bool
+impl DockTree :: pub fn fit(&mut self, keys: &[PanelKey])
 impl DockTree :: pub fn float(&mut self, key: PanelKey, rect: crate::Rect) -> bool
 impl DockTree :: pub fn new(root: DockNode) -> DockTree
 impl DockTree :: pub fn panels(&self) -> Vec<PanelKey>
@@ -613,6 +614,7 @@ impl NodeStore :: pub fn content_inset(&self, id: NodeId) -> Inset
 impl NodeStore :: pub fn content_payload(&self, id: NodeId) -> Option<&Content>
 impl NodeStore :: pub fn content_shift(&self, id: NodeId) -> Vec2
 impl NodeStore :: pub fn content_transform(&self, id: NodeId) -> Affine2
+impl NodeStore :: pub fn control_parts<P: 'static>(&self, owner: NodeId) -> Option<Rc<P>>
 impl NodeStore :: pub fn control_timeline(&mut self, id: TimelineId, control: TimelineControl)
 impl NodeStore :: pub fn copy(&mut self, data: ClipboardData)
 impl NodeStore :: pub fn copy_text(&mut self, text: String)
@@ -2815,6 +2817,7 @@ pub fn repeat(count: u16, inner: TrackSizing, out: &mut Vec<TrackSizing>)
 pub fn repeated(count: u16, inner: TrackSizing) -> Vec<TrackSizing>
 pub fn resolve_line(names: &[(Box<str>, u16)], name: &str) -> Option<u16>
 pub fn restyle_aot_node( store: &mut NodeStore, states: &mut StateStore, node: &AotRecord, live: NodeId, )
+pub fn retitle(store: &mut NodeStore, panel: NodeId, title: &str)
 pub fn rgba32(color: Rgba) -> u32
 pub fn route_contact( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, root: NodeId, contact: PointerContact, ev: PointerEvent, chain: &mut Vec<NodeId>, ) -> bool
 pub fn route_pointer( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, root: NodeId, ev: PointerEvent, chain: &mut Vec<NodeId>, ) -> bool
@@ -4610,6 +4613,7 @@ pub type KeyOf = Box<dyn Fn(usize) -> ItemKey>
 pub type Keys = Rc<RefCell<dyn FnMut(&mut EventCx<'_>) -> bool>>
 pub type LineNames = Vec<(Box<str>, u16)>
 pub type NoticeHandler = Box<dyn FnMut(&Notice, &mut StateStore)>
+pub type OnDockChange = Rc<dyn Fn(&mut EventCx<'_>, &DockTree)>
 pub type OnPane = Rc<dyn Fn(&mut EventCx<'_>, SplitPane)>
 pub type OnSelect = Rc<dyn Fn(&mut EventCx<'_>, usize)>
 pub type OnSplit = Rc<dyn Fn(&mut EventCx<'_>, SplitAt)>
@@ -4680,6 +4684,7 @@ pub use plot::
 pub use progress::
 pub use qr::
 pub use reactive::
+pub use reconcile::retitle
 pub use refresh::RefreshStyle
 pub use reorder::ReorderLift
 pub use router::

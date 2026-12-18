@@ -113,6 +113,8 @@ impl Drive for Control {
             | ControlKind::PaneDivider
             | ControlKind::AdaptiveNavigation
             | ControlKind::NavStrip
+            | ControlKind::Dock
+            | ControlKind::DockPanel
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router
