@@ -779,6 +779,9 @@ impl Jsx<'_> {
                         Prop::Split(name) => {
                             refs.push(format!("st.effect(() => show.split(el, {v}, \"{name}\"));"))
                         }
+                        Prop::Document(name) => refs.push(format!(
+                            "st.effect(() => show.document(el, {v}, \"{name}\"));"
+                        )),
                         Prop::Skeleton(name) => refs.push(format!(
                             "st.effect(() => show.skeleton(el, {v}, \"{name}\"));"
                         )),
@@ -967,6 +970,7 @@ impl Jsx<'_> {
                 Wire::Accordion => refs.push("st.sectioning(el);".to_owned()),
                 Wire::Tour => refs.push("st.touring(el);".to_owned()),
                 Wire::Splitter => refs.push("st.splitting(el);".to_owned()),
+                Wire::Document => refs.push("st.documenting(el);".to_owned()),
                 Wire::Placeholder => refs.push("st.placeholding(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
                 Wire::DragDrop => refs.push("st.dragDrop();".to_owned()),

@@ -633,6 +633,25 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-tool-more > svg { width: 16px; height: 16px; }
 .vx-popover.vx-tool-panel { flex-direction: column; padding: 4px; background: var(--colors-surface, #fff); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
 .vx-popover.vx-tool-panel:popover-open { display: flex; }
+.vx-doc { line-height: 1.5; user-select: none; overflow-wrap: anywhere; }
+.vx-document[data-selectable] > .vx-doc { user-select: text; }
+.vx-doc > :first-child { margin-top: 0; }
+.vx-doc > :last-child { margin-bottom: 0; }
+.vx-doc :is(p, ul, ol, blockquote, pre, table, hr) { margin: 0 0 0.75em; }
+.vx-doc :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 0.5em; line-height: 1.25; }
+.vx-doc li > p { margin: 0; }
+.vx-doc li.vx-task { list-style: none; }
+.vx-doc li.vx-task > input { margin: 0 0.4em 0 -1.3em; vertical-align: middle; }
+.vx-doc li.vx-task > p:first-of-type { display: inline; }
+.vx-doc a { color: var(--colors-primary, #36c); }
+.vx-doc code { font-family: ui-monospace, monospace; font-size: 0.875em; background: color-mix(in srgb, currentColor 10%, transparent); border-radius: 4px; padding: 0.1em 0.3em; }
+.vx-doc pre { overflow-x: auto; padding: 0.75em; border-radius: 6px; background: color-mix(in srgb, currentColor 8%, transparent); }
+.vx-doc pre > code { background: none; padding: 0; }
+.vx-doc blockquote { padding-left: 0.9em; border-left: 3px solid var(--colors-outline, #ccc); color: var(--colors-muted, #666); }
+.vx-doc table { border-collapse: collapse; display: block; overflow-x: auto; }
+.vx-doc :is(th, td) { border: 1px solid var(--colors-outline, #ccc); padding: 0.3em 0.6em; }
+.vx-doc th { background: var(--colors-surface, #f5f5f5); }
+.vx-doc hr { border: 0; border-top: 1px solid var(--colors-outline, #ccc); }
 .vx-leaf.vx-split-bar { flex: 0 0 6px; width: auto; height: auto; align-self: stretch; background: var(--colors-outline, #ccc); cursor: col-resize; touch-action: none; }
 .vx-split-bar[data-axis=column] { cursor: row-resize; }
 .vx-split-bar:hover { background: var(--colors-muted, #999); }

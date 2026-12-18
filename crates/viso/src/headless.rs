@@ -258,6 +258,7 @@ impl Harness {
             &mut ws.virtual_lists,
             ViewLoad {
                 grant: grant.as_deref(),
+                widgets: &[crate::markup::DOCUMENTS],
                 ..ViewLoad::default()
             },
         ) {

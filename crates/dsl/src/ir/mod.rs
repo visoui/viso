@@ -994,8 +994,8 @@ impl<'a, 'l> Lowering<'a, 'l> {
         // size, a badge to its count's pill, a chip to its caption with the
         // room round it, a stepper to its 96 by 32 pill, a colour picker,
         // combo box, select, multi-select, search field, code field, calendar,
-        // date, time or wheel picker to its parts; a menu bar, a tag field, a toolbar and an
-        // accordion fill the width and fit their height; a banner fills the width and fits its height, an empty state
+        // date, time or wheel picker to its parts; a menu bar, a tag field, a toolbar, an
+        // accordion and a document fill the width and fit their height; a banner fills the width and fits its height, an empty state
         // fills; an avatar is a 40dp circle, a QR code a 160dp square and an
         // icon a 16dp one. Any other leaf fits its content.
         let fill = LengthIr::Fill { weight: 1.0 };
@@ -1013,7 +1013,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
             ),
             "Separator" => (Some(fill), Some(LengthIr::Fixed(1.0))),
-            "MenuBar" | "TagField" | "Banner" | "Toolbar" | "Accordion" => {
+            "MenuBar" | "TagField" | "Banner" | "Toolbar" | "Accordion" | "Markdown" | "Html" => {
                 (Some(fill), Some(LengthIr::Fit))
             }
             "EmptyState" | "Splitter" => (Some(fill), Some(fill)),

@@ -4309,6 +4309,79 @@ fn a_splitter_exports_as_panes_either_side_of_a_bar_that_moves_and_reports() {
     );
 }
 
+const DOCUMENTS: &str = r###"
+export component Documents {
+    state notes = "# Plan\n\nSome *soft* and **firm** words, `code` and [a link](https://example.com).\n\n- [ ] Write\n- [x] Read\n  1. nested\n\n> quoted\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n```rust\nfn main() {{}}\n```\n"
+    state toggled = 0
+    view {
+        Column {
+            padding: 20dp;
+            gap: 16dp;
+            Markdown {
+                selectable: true
+                color: #336699
+                font_size: 18dp
+                bind source <=> notes
+                on changed(e) { toggled += 1 }
+            }
+            Markdown("# Fixed\n\n- [ ] Untouchable\n") {}
+            Html("<h2>Digest</h2><p onclick=\"x()\">One <b>two</b> <a href=\"javascript:alert(1)\">bad</a> <a href=\"https://example.com\">good</a></p><script>document.title = 'ran'</script><img src=\"https://example.com/x.png\" alt=\"pic\"><custom>kept</custom>") {}
+            Button("Replace") { on click { notes = "## Swapped" } }
+            Text("{toggled} {notes}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"###;
+
+#[test]
+fn a_document_exports_as_its_source_rendered_safely_with_task_boxes_that_toggle() {
+    let page = export(DOCUMENTS, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-document",
+        "data-format=\"markdown\"",
+        "data-format=\"html\"",
+        "data-tasks",
+        "data-selectable",
+        "data-source=\"# Fixed",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["documenting(", "P.document("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const docs = [...document.querySelectorAll(\".vx-document\")];\n\
+         const q = (d, s) => [...docs[d].querySelectorAll(s)];\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{\n\
+           log.push(q(0, \"h1\").map((h) => h.textContent).join(), q(0, \"em\").length, q(0, \"strong\").length, q(0, \"p code\").length, q(0, \"a\")[0].href);\n\
+           log.push(q(0, \"li.vx-task\").length, q(0, \"ol li\").length, q(0, \"blockquote\").length, q(0, \"td\")[1].style.textAlign, q(0, \"pre code\")[0].dataset.lang);\n\
+           log.push(getComputedStyle(docs[0]).fontSize, getComputedStyle(docs[0]).color, getComputedStyle(docs[0].firstChild).userSelect);\n\
+           log.push(q(1, \"h1\")[0].textContent, q(1, \"input\")[0].disabled);\n\
+           log.push(q(2, \"h2\")[0].textContent, q(2, \"b\").length, q(2, \"script\").length, q(2, \"[onclick]\").length, q(2, \"a\").map((a) => a.getAttribute(\"href\") ?? \"none\").join(), q(2, \"img\").length, docs[2].textContent.includes(\"pic\"), docs[2].textContent.includes(\"kept\"), document.title === \"ran\");\n\
+           q(0, \"input\")[0].click();\n\
+         }});\n\
+         at(200, () => {{ log.push(said().startsWith(\"1 # Plan\"), said().includes(\"- [x] Write\"), q(0, \"input\")[0].checked); document.querySelector(\".vx-button\").click(); }});\n\
+         at(300, () => {{ log.push(q(0, \"h2\").map((h) => h.textContent).join(), q(0, \"h1\").length); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-documents", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"Plan/1/1/1/https://example.com//2/1/1/right/rust/18px/rgb(51, 102, 153)/text/Fixed/true/Digest/1/0/0/none,https://example.com/0/true/true/false/true/true/true/Swapped/0\""
+        ),
+        "{dom}"
+    );
+}
+
 const TOOLS: &str = r#"
 export component Tools {
     state used = -1

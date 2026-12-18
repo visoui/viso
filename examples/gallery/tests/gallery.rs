@@ -907,6 +907,65 @@ fn the_splitters_bars_move_and_say_where_they_stand() {
     );
 }
 
+/// The documents page renders its Markdown and HTML as headings and text,
+/// and a task box ticked in the document rewrites the source it shows.
+#[test]
+fn the_documents_render_and_a_ticked_task_rewrites_the_source() {
+    let mut script = opened("documents", 1180, 1500);
+    let app = drive(&script);
+    for title in [
+        "Release notes",
+        "What changed",
+        "Before the release",
+        "Weekly digest",
+    ] {
+        assert!(heading(&app, title), "the heading {title}");
+    }
+    assert!(shows(&app, "Small steps, every day."), "the HTML's quote");
+    assert_eq!(readout(&app, "task boxes ticked"), "0");
+    let store = app.store();
+    let root = app.root().expect("mounted");
+    let mut boxes = Vec::new();
+    every(store, root, Role::CheckBox, &mut boxes);
+    assert_eq!(boxes.len(), 3, "the three tasks");
+    let r = store.world(boxes[1]);
+    script.extend(click((r.x + r.w * 0.5, r.y + r.h * 0.5)));
+    let app = drive(&script);
+    shoot(&app, "documents");
+    assert_eq!(readout(&app, "task boxes ticked"), "1");
+    let store = app.store();
+    let mut boxes = Vec::new();
+    every(
+        store,
+        app.root().expect("mounted"),
+        Role::CheckBox,
+        &mut boxes,
+    );
+    let ticked: Vec<_> = boxes
+        .iter()
+        .map(|&b| store.semantic_state(b).and_then(|s| s.checked))
+        .collect();
+    assert_eq!(
+        ticked,
+        [Some(true), Some(true), Some(false)],
+        "laid out again from the rewritten source"
+    );
+}
+
+/// The shown nodes under `id` with `role`, in order.
+fn every(store: &NodeStore, id: NodeId, role: Role, out: &mut Vec<NodeId>) {
+    if store.hidden(id) {
+        return;
+    }
+    if store.semantics(id).is_some_and(|s| s.role == role) {
+        out.push(id);
+    }
+    let kids: Vec<NodeId> = store.arena().children(id).collect();
+    for kid in kids {
+        every(store, kid, role, out);
+    }
+}
+
 /// The tour walks its steps in a bubble beside each, and Done reports it
 /// finished.
 #[test]

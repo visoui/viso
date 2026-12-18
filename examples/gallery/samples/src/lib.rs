@@ -2,13 +2,10 @@
 //! name yet, each a small widget the pages name.
 
 mod kit;
-
-mod content;
 mod panes;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
-use content::{HtmlSample, MarkdownSample};
 use panes::{
     AdaptiveNavigationSample, AdaptiveSplitSample, DataGridSample, DockSample, FileTreeSample,
 };
@@ -17,8 +14,6 @@ kit::rust_widgets!(
     DockSample,
     DataGridSample,
     FileTreeSample,
-    MarkdownSample,
-    HtmlSample,
     AdaptiveSplitSample,
     AdaptiveNavigationSample,
 );
@@ -39,14 +34,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
     WidgetImpl {
         name: "FileTreeSample",
         new: || Box::<FileTreeSample>::default(),
-    },
-    WidgetImpl {
-        name: "MarkdownSample",
-        new: || Box::<MarkdownSample>::default(),
-    },
-    WidgetImpl {
-        name: "HtmlSample",
-        new: || Box::<HtmlSample>::default(),
     },
     WidgetImpl {
         name: "AdaptiveSplitSample",
@@ -72,8 +59,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
             .properties(&[&panes::GRID_PROPS])
             .events(&[&panes::GRID_EVENTS]),
         NativeWidget::rust("FileTreeSample").properties(&[&panes::TREE_PROPS]),
-        NativeWidget::rust("MarkdownSample").properties(&[&content::SOURCE_PROPS]),
-        NativeWidget::rust("HtmlSample").properties(&[&content::SOURCE_PROPS]),
         NativeWidget::rust("AdaptiveSplitSample"),
         NativeWidget::rust("AdaptiveNavigationSample"),
     ],
@@ -115,16 +100,6 @@ mod tests {
                 "file tree",
                 Box::<super::FileTreeSample>::default(),
                 vec![Value::str("viso")],
-            ),
-            (
-                "markdown",
-                Box::<super::MarkdownSample>::default(),
-                vec![Value::str("# Hello\n\nSome *text*.")],
-            ),
-            (
-                "html",
-                Box::<super::HtmlSample>::default(),
-                vec![Value::str("<p>Hello <b>there</b></p>")],
             ),
             (
                 "adaptive split",

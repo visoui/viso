@@ -443,6 +443,9 @@ fn mount(
                             format!("P.tourText({el}, {value}, \"{name}\")")
                         }
                         Prop::Split(name) => format!("P.split({el}, {value}, \"{name}\")"),
+                        Prop::Document(name) => {
+                            format!("P.document({el}, {value}, \"{name}\")")
+                        }
                         Prop::Skeleton(name) => {
                             format!("P.skeleton({el}, {value}, \"{name}\")")
                         }
@@ -605,6 +608,9 @@ fn mount(
                 }
                 Wire::Splitter => {
                     let _ = writeln!(out, "  splitting({el});");
+                }
+                Wire::Document => {
+                    let _ = writeln!(out, "  documenting({el});");
                 }
                 Wire::Placeholder => {
                     let _ = writeln!(out, "  placeholding({el});");
@@ -774,6 +780,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::Accordion
                     | Wire::Tour
                     | Wire::Splitter
+                    | Wire::Document
                     | Wire::Placeholder
                     | Wire::Sheet
                     | Wire::DragDrop

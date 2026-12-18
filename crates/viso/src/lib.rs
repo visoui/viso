@@ -52,6 +52,7 @@ mod footprint;
 mod headless;
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
 mod inspect;
+mod markup;
 pub mod native;
 pub mod paged;
 mod persist;
@@ -125,6 +126,17 @@ pub mod __private {
     pub use viso_ui;
     pub use viso_view;
     pub use viso_view::__link_session;
+
+    /// The standard Rust widgets' implementations: a view naming one links
+    /// them.
+    pub use crate::markup::DOCUMENTS;
+
+    /// The standard Rust widgets a development build links whatever its
+    /// view names, for a reload to name any; none in any other build.
+    #[cfg(feature = "hot-reload")]
+    pub static DEV_WIDGETS: &[viso_view::WidgetImpl] = crate::markup::DOCUMENTS;
+    #[cfg(not(feature = "hot-reload"))]
+    pub static DEV_WIDGETS: &[viso_view::WidgetImpl] = &[];
 }
 
 mod behavior;

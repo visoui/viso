@@ -105,6 +105,18 @@ impl WidgetEvents {
         routes.scope = scope.clone();
     }
 
+    /// Whether the view handles own event `event`, its place among the
+    /// widget's own events: it has a handler of it, or binds the two-way
+    /// property it writes back.
+    pub fn handles(&self, event: usize) -> bool {
+        self.0
+            .routes
+            .borrow()
+            .handlers
+            .iter()
+            .any(|&(place, _)| usize::from(place) == event)
+    }
+
     /// Runs the view's handlers of own event `event` — its place among the
     /// widget's own events as its schema declares them — with `payload`, a
     /// value of the type the schema gives it. A two-way property's change

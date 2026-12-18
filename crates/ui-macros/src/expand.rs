@@ -775,7 +775,14 @@ fn mount<'a>(
         );
         let libraries = package_libraries(behavior, packages)
             .map_err(|message| report.at(component.schema.view, message))?;
-        let widgets = package_widgets(behavior, packages)
+        let standard: BTreeSet<&str> = compiled
+            .natives
+            .widgets()
+            .iter()
+            .filter(|w| w.widget.is_rust() && w.library.path == STANDARD_WIDGETS)
+            .map(|w| w.widget.name)
+            .collect();
+        let widgets = package_widgets(behavior, packages, &standard)
             .map_err(|message| report.at(component.schema.view, message))?;
         let sessions = package_sessions(behavior, packages)
             .map_err(|message| report.at(component.schema.view, message))?;
@@ -1117,10 +1124,13 @@ fn package_sessions(
 }
 
 /// The Rust widget implementations of each of `packages` whose widgets the
-/// view's nodes name, as the crate names them: `&[::gauge::WIDGETS]`.
+/// view's nodes name, as the crate names them: `&[::gauge::WIDGETS]`, and the
+/// facade's of the `standard` ones when they name one of those, else those
+/// a development build links whatever the view names.
 fn package_widgets(
     behavior: &ViewBehavior,
     packages: &[NativePackage],
+    standard: &BTreeSet<&str>,
 ) -> Result<TokenStream, String> {
     let krate = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
     let named: BTreeSet<Box<str>> = behavior
@@ -1147,6 +1157,11 @@ fn package_widgets(
         })?;
         widgets.push(tokens);
     }
+    widgets.push(if named.iter().any(|name| standard.contains(&**name)) {
+        quote! { ::viso::__private::DOCUMENTS }
+    } else {
+        quote! { ::viso::__private::DEV_WIDGETS }
+    });
     Ok(quote! { &[#(#widgets),*] })
 }
 

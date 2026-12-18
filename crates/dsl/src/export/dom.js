@@ -1620,6 +1620,165 @@ const splitting = (bar) => {
   });
   bar.$show();
 };
+// A Markdown or HTML document: its source rendered as the element's one
+// child, built through the DOM so no markup of the source runs. Markdown
+// reads headings, paragraphs, emphasis, strong, strikethrough, inline code,
+// links, block quotes, bullet, ordered and task lists, fenced code, tables
+// and rules; a picture shows its text alternative. HTML keeps a safe subset
+// of its elements and only `href`s of the web or mail; it runs no script
+// and loads nothing. With `data-tasks` a task box toggles: it rewrites its
+// marker in the source, which is a `viso-source` of the element.
+const SAFE_URL = /^(https?:|mailto:|#|\/)/i;
+const MD_LIST = /^( *)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
+const MD_FENCE = /^ {0,3}(`{3,}|~{3,})\s*(\S*)/;
+const MD_RULE = /^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$/;
+const MD_HEAD = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
+const MD_TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const MD_TASK = /^\[([ xX])\][ \t]+/;
+const mdIndent = (l) => l.length - l.trimStart().length;
+const mdStarts = (l) => MD_FENCE.test(l) || MD_HEAD.test(l) || MD_RULE.test(l) || /^ {0,3}>/.test(l) || MD_LIST.test(l);
+const node = (tag, kids) => { const n = document.createElement(tag); if (kids) n.append(...kids); return n; };
+const MD_INLINE = /\\([\\`*_{}\[\]()#+\-.!~|>])|(`+)([\s\S]*?[^`])\2(?!`)|(\*\*|__)(?=\S)([\s\S]*?\S)\4|(\*|_)(?=\S)([\s\S]*?\S)\6|~~(?=\S)([\s\S]*?\S)~~|!\[([^\]]*)\]\([^)]*\)|\[([^\]]+)\]\(\s*([^)\s]*)[^)]*\)|<((?:https?:\/\/|mailto:)[^>\s]+)>|(?: {2,}|\\)\n/g;
+const mdInline = (text, out) => {
+  let at = 0;
+  for (const m of text.matchAll(MD_INLINE)) {
+    if (m.index > at) out.append(text.slice(at, m.index));
+    at = m.index + m[0].length;
+    if (m[1] !== undefined) out.append(m[1]);
+    else if (m[2] !== undefined) out.append(node("code", [m[3].replace(/^ (.*) $/, "$1")]));
+    else if (m[4] !== undefined) mdInline(m[5], out.appendChild(node("strong")));
+    else if (m[6] !== undefined) mdInline(m[7], out.appendChild(node("em")));
+    else if (m[8] !== undefined) mdInline(m[8], out.appendChild(node("del")));
+    else if (m[9] !== undefined) out.append(node("em", [m[9]]));
+    else if (m[10] !== undefined || m[12] !== undefined) {
+      const url = m[11] ?? m[12];
+      if (!SAFE_URL.test(url)) { mdInline(m[10] ?? url, out); continue; }
+      const a = out.appendChild(node("a"));
+      a.href = url;
+      mdInline(m[10] ?? url, a);
+    } else out.append(node("br"));
+  }
+  if (at < text.length) out.append(text.slice(at));
+  return out;
+};
+const mdCells = (line) => line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim());
+const mdList = (lines, i, out, tasks) => {
+  const first = MD_LIST.exec(lines[i]), ordered = /\d/.test(first[2]), ind = first[1].length;
+  const list = out.appendChild(node(ordered ? "ol" : "ul"));
+  if (ordered && parseInt(first[2]) !== 1) list.start = parseInt(first[2]);
+  while (i < lines.length) {
+    const m = MD_LIST.exec(lines[i]);
+    if (!m || m[1].length !== ind || /\d/.test(m[2]) !== ordered) break;
+    const pad = m[1].length + m[2].length + 1, body = [m[3]];
+    for (i++; i < lines.length; i++) {
+      const l = lines[i];
+      if (!l.trim()) {
+        if (i + 1 < lines.length && mdIndent(lines[i + 1]) > ind) { body.push(""); continue; }
+        break;
+      }
+      const next = MD_LIST.exec(l);
+      if (next && next[1].length <= ind) break;
+      if (mdIndent(l) > ind) body.push(l.slice(Math.min(pad, mdIndent(l))));
+      else if (mdStarts(l)) break;
+      else body.push(l.trim());
+    }
+    const li = list.appendChild(node("li"));
+    const task = MD_TASK.exec(body[0]);
+    if (task) {
+      body[0] = body[0].slice(task[0].length);
+      li.className = "vx-task";
+      const box = li.appendChild(node("input"));
+      box.type = "checkbox";
+      box.checked = task[1] !== " ";
+      box.dataset.task = String(tasks.count++);
+      box.disabled = !tasks.toggle;
+    }
+    mdBlocks(body, li, tasks);
+  }
+  return i;
+};
+const mdBlocks = (lines, out, tasks) => {
+  for (let i = 0; i < lines.length;) {
+    const line = lines[i];
+    let m;
+    if (!line.trim()) i++;
+    else if ((m = MD_FENCE.exec(line))) {
+      const code = [];
+      for (i++; i < lines.length && !(lines[i].trim().startsWith(m[1]) && /^[`~]+\s*$/.test(lines[i].trim())); i++) code.push(lines[i]);
+      i++;
+      const c = node("code", [code.join("\n")]);
+      if (m[2]) c.dataset.lang = m[2];
+      out.append(node("pre", [c]));
+    } else if ((m = MD_HEAD.exec(line))) {
+      out.append(mdInline(m[2], node(`h${m[1].length}`)));
+      i++;
+    } else if (MD_RULE.test(line)) {
+      out.append(node("hr"));
+      i++;
+    } else if (/^ {0,3}>/.test(line)) {
+      const quoted = [];
+      for (; i < lines.length && lines[i].trim() && (/^ {0,3}>/.test(lines[i]) || !mdStarts(lines[i])); i++) quoted.push(lines[i].replace(/^ {0,3}> ?/, ""));
+      mdBlocks(quoted, out.appendChild(node("blockquote")), tasks);
+    } else if (MD_LIST.test(line)) i = mdList(lines, i, out, tasks);
+    else if (line.includes("|") && i + 1 < lines.length && MD_TABLE_RULE.test(lines[i + 1])) {
+      const align = mdCells(lines[i + 1]).map((c) => (c.endsWith(":") ? (c.startsWith(":") ? "center" : "right") : c.startsWith(":") ? "left" : ""));
+      const row = (cells, tag) => node("tr", align.map((a, k) => {
+        const cell = mdInline(cells[k] ?? "", node(tag));
+        if (a) cell.style.textAlign = a;
+        return cell;
+      }));
+      const body = node("tbody");
+      for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) body.append(row(mdCells(lines[i]), "td"));
+      out.append(node("table", [node("thead", [row(mdCells(line), "th")]), body]));
+    } else {
+      const para = [];
+      for (; i < lines.length && lines[i].trim() && !(para.length && mdStarts(lines[i])); i++) para.push(lines[i].trim() === lines[i] ? lines[i] : lines[i].trimStart());
+      out.append(mdInline(para.join("\n").replace(/[ \t]+$/, ""), node("p")));
+    }
+  }
+  return out;
+};
+const HTML_KEEP = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "b", "strong", "i", "em", "u", "s", "del", "ins", "mark", "small", "sub", "sup", "kbd", "code", "pre", "a", "ul", "ol", "li", "blockquote", "br", "hr", "table", "thead", "tbody", "tfoot", "tr", "th", "td", "details", "summary", "span", "div"]);
+const HTML_DROP = new Set(["script", "style", "iframe", "object", "embed", "template", "noscript", "head", "title", "link", "meta", "svg", "math", "form", "input", "button", "select", "textarea"]);
+const htmlInto = (from, out) => {
+  for (const n of from.childNodes) {
+    if (n.nodeType === 3) out.append(n.data);
+    if (n.nodeType !== 1) continue;
+    const tag = n.localName;
+    if (HTML_DROP.has(tag)) continue;
+    if (tag === "img") { if (n.getAttribute("alt")) out.append(node("em", [n.getAttribute("alt")])); continue; }
+    if (!HTML_KEEP.has(tag)) { htmlInto(n, out); continue; }
+    const copy = out.appendChild(node(tag));
+    if (tag === "a" && SAFE_URL.test(n.getAttribute("href") ?? "")) copy.href = n.getAttribute("href");
+    if (tag === "details" && n.hasAttribute("open")) copy.open = true;
+    if (tag === "ol" && n.getAttribute("start")) copy.start = parseInt(n.getAttribute("start")) || 1;
+    if ((tag === "td" || tag === "th") && n.getAttribute("colspan")) copy.colSpan = parseInt(n.getAttribute("colspan")) || 1;
+    htmlInto(n, copy);
+  }
+  return out;
+};
+const documenting = (el) => {
+  if (el.$documenting) return;
+  el.$documenting = true;
+  el.$source ??= el.dataset.source ?? "";
+  el.$render = () => {
+    const body = node("div");
+    body.className = "vx-doc";
+    if (el.dataset.format === "html") htmlInto(new DOMParser().parseFromString(el.$source, "text/html").body, body);
+    else mdBlocks(el.$source.replace(/\r\n?/g, "\n").split("\n"), body, { count: 0, toggle: el.hasAttribute("data-tasks") });
+    const old = el.querySelector(":scope > .vx-doc");
+    if (old) old.replaceWith(body); else el.append(body);
+  };
+  el.addEventListener("change", (e) => {
+    const box = e.target;
+    if (!box.matches?.("input[data-task]") || !el.hasAttribute("data-tasks")) return;
+    let n = -1;
+    const want = Number(box.dataset.task);
+    el.$source = el.$source.replace(/^(\s*(?:[-*+]|\d{1,9}[.)])[ \t]+)\[([ xX])\]/gm, (all, lead) => (++n === want ? `${lead}[${box.checked ? "x" : " "}]` : all));
+    el.dispatchEvent(new CustomEvent("viso-source", { detail: el.$source }));
+  });
+  el.$render();
+};
 // A placeholder announces its first child, the skeleton, as the progress
 // it stands for, named by its label.
 const placeholding = (el) => {
@@ -2448,6 +2607,19 @@ const P = {
     el.$step = v === null ? null : Number(v);
     touring(el);
     el.$show();
+  },
+  // A document's source, whether its text is selectable, its body's size
+  // or its ink.
+  document(el, v, name) {
+    if (name === "source") {
+      const source = v === null ? "" : String(v);
+      if (el.$documenting && source === el.$source) return;
+      el.$source = source;
+      documenting(el);
+      el.$render();
+    } else if (name === "selectable") attr(el, "data-selectable", truth(v) ? "" : null);
+    else if (name === "font_size") el.style.fontSize = v === null ? "" : length(v);
+    else if (name === "color") el.style.color = v === null ? "" : color(v);
   },
   // A splitter bar's place, its axis, its least panes or its name.
   split(bar, v, name) {
@@ -3977,6 +4149,9 @@ const listen = (el, route, capture, control, fire) => {
     else if (control === CONTROL.Splitter) {
       el.addEventListener("viso-split", (e) => fire(rec([e.detail])), capture);
     }
+    // A Rust widget's change carries its whole new value: a document's
+    // source.
+    else if (control === CONTROL.Rust) el.addEventListener("viso-source", (e) => fire(e.detail), capture);
     else if (control === CONTROL.Tour) {
       touring(el);
       el.addEventListener("viso-tour", (e) => fire(rec([e.detail === null ? null : BigInt(e.detail)])), capture);

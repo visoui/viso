@@ -869,6 +869,18 @@ const SELECTED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "
 const CHOICE_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "ChoiceChanged")];
 const OPENED_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "ChoiceChanged")];
 const SPLIT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "SplitChanged")];
+
+/// A `Markdown` or `Html` document: its `source`, which a task box it
+/// toggles writes back, whether its text is `selectable`, and its body's
+/// `font_size` and `color`, the theme's by default.
+const DOCUMENT: &[WidgetProperty] = &[
+    two_way("source", "String").primary(),
+    prop("selectable", "Bool"),
+    prop("font_size", "MixedLength"),
+    prop("color", "Color"),
+];
+/// A Rust widget's change event carries its new value: the whole source.
+const DOCUMENT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("changed", "String")];
 const TOUR_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("changed", "ChoiceChanged"),
     WidgetEvent::signal("ended"),
@@ -1086,6 +1098,13 @@ pub const STANDARD: &[NativeWidget] = &[
         WidgetNode::Leaf,
         &[TEXT, LINK, TEXT_STYLE, LAYOUT, TRANSFORM, FOCUS],
     ),
+    // Built in Rust: the facade implements them.
+    NativeWidget::rust("Markdown")
+        .properties(&[DOCUMENT])
+        .events(&[DOCUMENT_EVENTS]),
+    NativeWidget::rust("Html")
+        .properties(&[DOCUMENT])
+        .events(&[DOCUMENT_EVENTS]),
     layout(
         "TextInput",
         WidgetNode::Leaf,

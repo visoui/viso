@@ -135,6 +135,8 @@ pub(super) enum Wire {
     /// Makes the element a tour: its steps show their bubbles one at a
     /// time, whose buttons and keys report the step to show.
     Tour,
+    /// Makes the element a document: the page script renders its source.
+    Document,
     /// Makes the element a splitter's bar: the pointer and the keys move it
     /// between the panes either side, which it sizes, and its splitter
     /// reports where it stands.
@@ -271,6 +273,8 @@ pub(super) enum Prop {
     TourText(&'static str),
     /// A splitter bar's `at`, `axis`, `label`, `min_lead` or `min_trail`.
     Split(&'static str),
+    /// A document's `source`, `selectable`, `font_size` or `color`.
+    Document(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
     Skeleton(&'static str),
     /// A placeholder's `loading` or `label`.
@@ -840,6 +844,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 }
                 return None;
             }
+            (_, ControlKind::Rust) if document_format(node).is_some() => {}
             (NodeKind::Component, _) | (_, ControlKind::Router | ControlKind::Rust) => {
                 self.need(
                     Need::Unsupported,
@@ -3080,9 +3085,60 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.markup = Some(markup);
     }
 
-    /// Writes a tour step as what it holds with its bubble before it: a
-    /// popover dialog named by the step's title, saying its text, with the
-    /// count its tour fills in and Skip, Back and Next buttons.
+    /// Writes a standard `Markdown` or `Html` document: its source, which
+    /// the page script renders as the element's content, how it looks, and
+    /// its `changed` handlers, which make its task boxes toggle.
+    fn document(
+        &mut self,
+        control: &Control,
+        format: &'static str,
+        el: &mut Element,
+        decls: &mut Vec<(&'static str, String)>,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-document".to_owned());
+        el.attr("data-format", format);
+        wires.push(Wire::Document);
+        let Some(rust) = control.rust.as_deref() else {
+            return;
+        };
+        for &(place, entry) in &rust.properties {
+            let Some(&name) = DOCUMENT_PROPERTIES.get(usize::from(place)) else {
+                continue;
+            };
+            let Some(Fixed::Value(value)) =
+                self.bind(wires, Some(entry), Prop::Document(name), "the document", at)
+            else {
+                continue;
+            };
+            match name {
+                "source" => el.attr("data-source", &text_of(&value)),
+                "selectable" if value.as_int().is_some_and(|n| n != 0) => {
+                    el.attr("data-selectable", "");
+                }
+                "font_size" => decls.push(("font-size", css_length(Some(&value)))),
+                "color" => {
+                    if let Some(color) = value.as_int() {
+                        decls.push(("color", css::color(color)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &(place, handler) in &rust.events {
+            if place == 0 {
+                el.attr("data-tasks", "");
+                wires.push(Wire::On {
+                    route: EventRoute::Changed,
+                    handler,
+                    capture: false,
+                    kind: ControlKind::Rust,
+                });
+            }
+        }
+    }
+
     fn split_bar(
         &mut self,
         control: &Control,
@@ -3141,6 +3197,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         }
     }
 
+    /// Writes a tour step as what it holds with its bubble before it: a
+    /// popover dialog named by the step's title, saying its text, with the
+    /// count its tour fills in and Skip, Back and Next buttons.
     fn tour_step(
         &mut self,
         control: &Control,
@@ -4147,6 +4206,9 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             (_, "vx-pattern") => Showing::Pattern,
             _ => Showing::Mask,
         };
+        if let Some(format) = document_format(node) {
+            self.document(control, format, el, decls, wires, at);
+        }
         match control.kind {
             ControlKind::Label | ControlKind::Button => {
                 match self.bind(
@@ -6695,6 +6757,22 @@ fn corner_radius(value: &Value) -> String {
     match parts.as_slice() {
         [] => "0".to_owned(),
         _ => format!("calc({})", parts.join(" + ")),
+    }
+}
+
+/// The own properties of the standard documents, by place.
+const DOCUMENT_PROPERTIES: [&str; 4] = ["source", "selectable", "font_size", "color"];
+
+/// What a standard document's source reads as: `markdown` or `html`; none
+/// for any other node.
+fn document_format(node: &UiNode) -> Option<&'static str> {
+    if node.control != ControlKind::Rust {
+        return None;
+    }
+    match node.type_name.as_str() {
+        "Markdown" => Some("markdown"),
+        "Html" => Some("html"),
+        _ => None,
     }
 }
 

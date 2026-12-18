@@ -150,6 +150,7 @@ pub mod system_fonts
 pub mod time
 pub mod ui
 pub mod widgets
+pub static DOCUMENTS: &[WidgetImpl] = &[ WidgetImpl
 pub struct Alias
 pub struct Alias :: pub name: String
 pub struct Alias :: pub to: String
