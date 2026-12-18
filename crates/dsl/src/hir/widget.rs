@@ -48,6 +48,11 @@ pub(crate) const PRELUDE_RECORDS: &[&str] = &[
     "Span",
     "Locale",
     "KeyChord",
+    "TimelineEntry",
+    "ToolbarTool",
+    "NavigationDestination",
+    "TreeEntry",
+    "GridColumn",
 ];
 
 /// The type a binding of a property whose schema type is `name` is checked

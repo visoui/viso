@@ -171,6 +171,19 @@ fn a_bare_record_variant_stands_for_an_item_of_the_list_expected() {
 }
 
 #[test]
+fn the_records_a_widgets_list_holds_leave_out_their_names() {
+    let source = view(
+        "DataGrid([[\"a\"]]) { columns: [{ title: \"A\", width: 90dp, align: end }] }\n\
+         FileTree([{ key: 1, label: \"src\", folder: true }])\n\
+         Timeline { events: [{ title: \"Shipped\" }] }\n\
+         Toolbar { tools: [{ label: \"Cut\" }] }",
+    );
+    assert_eq!(codes(&source), Vec::<&str>::new());
+    let wrong = view("DataGrid([[\"a\"]]) { columns: [{ title: 1 }] }");
+    assert_eq!(codes(&wrong), ["E2103"], "a field is checked as declared");
+}
+
+#[test]
 fn a_comparison_names_a_variant_or_compares_values_that_agree() {
     let source = "enum Tray { closed; emoji }\nfn emoji() -> List<String> { [] }\n\
                   fn f(t: Tray) -> Bool { t == emoji }\nfn g(t: Tray) -> Bool { t != \"a\" }\n\
