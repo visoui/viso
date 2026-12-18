@@ -423,7 +423,7 @@ fn a_verification_code_is_checked_as_its_last_cell_fills() {
 #[test]
 fn the_sharing_popover_opens_below_its_button_and_done_closes_it() {
     let card = "Shared with 3 people";
-    let mut script = opened("menus", 1180, 1400);
+    let mut script = opened("menus", 1180, 1800);
     assert!(!shows(&drive(&script), card), "closed at first");
     then_click(&mut script, "Sharing");
     let app = drive(&script);
@@ -617,7 +617,7 @@ fn the_radial_menu_opens_round_the_press_and_picks_a_wedge() {
 /// picks; a command's own shortcut runs it with the palette closed.
 #[test]
 fn the_command_palette_finds_and_runs_a_command() {
-    let mut script = opened("menus", 1180, 1400);
+    let mut script = opened("menus", 1180, 1800);
     assert!(!shows(&drive(&script), "View: Toggle Ruler"), "closed");
     then_click(&mut script, "Open the palette");
     let app = drive(&script);
@@ -713,7 +713,7 @@ fn value_of(app: &DrivenApp<Gallery>, label: &str) -> String {
 /// and Backspace clears it back to the default.
 #[test]
 fn the_shortcut_editor_rebinds_the_command_palette() {
-    let mut script = opened("menus", 1180, 1600);
+    let mut script = opened("menus", 1180, 2000);
     assert_eq!(readout(&drive(&script), "palette shortcut"), "set");
     then_press(&mut script, "Palette shortcut");
     script.extend(chord(KeyCode::J, false));
