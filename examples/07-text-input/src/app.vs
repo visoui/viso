@@ -2,12 +2,14 @@
 // record, each field's problem is a pure function of the record read by a
 // computed value, and the submit is enabled only once the form is complete
 // and valid. A problem shows under its field and is announced politely.
+// The birthday is optional: a DatePicker bound to an `Option<Date>`.
 
 @derive(Eq)
 record Signup {
     name: String = ""
     email: String = ""
     password: String = ""
+    born: Option<Date> = None
 }
 
 fn email_issue(form: Signup) -> String {
@@ -70,6 +72,10 @@ export component SignupForm {
                 label: "Password"
                 issue: password_issue(form)
                 TextInput { width: fill; secure: true; invalid: password_issue(form) != ""; semantics.label: "Password"; bind value <=> form.password; on submitted { submit() } }
+            }
+            Labelled {
+                label: "Birthday (optional)"
+                DatePicker { width: fill; label: "Birthday"; placeholder: "Pick a day"; bind value <=> form.born }
             }
             Button("Create account") { enabled: valid; on click { submit() } }
             if sent != "" {

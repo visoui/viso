@@ -1,7 +1,10 @@
 // Lists: `for ... key` builds a row per item, keyed so that adding or
 // removing one adds or removes just its row, the others kept as they are.
 // A VirtualList over ten thousand items mounts only the rows in view and
-// a few either side, reusing them as it scrolls.
+// a few either side, reusing them as it scrolls. Removing a name asks
+// first, in a line: `viso::dialog::confirm` awaited by a task.
+
+import viso::dialog::confirm
 
 const COUNT: I64 = 10000
 
@@ -31,6 +34,9 @@ export component Lists {
         draft = ""
     }
 
+    // The platform's own confirmation, answered true or false.
+    task ask(asked: ConfirmDialog) -> Bool { await confirm(asked) }
+
     action remove(name: String) {
         let mut out: List<String> = []
         for n in names { if n != name { out.push(n) } }
@@ -55,7 +61,13 @@ export component Lists {
                     gap: 8dp
                     align: center
                     Text(name) { width: fill }
-                    Button("Remove") { semantics.label: "Remove " + name; on click { remove(name) } }
+                    Button("Remove") {
+                        semantics.label: "Remove " + name
+                        on click {
+                            let asked = ConfirmDialog { title: "Remove {name}?", action: "Remove", destructive: true }
+                            start ask(asked) { success(yes) { if yes { remove(name) } } }
+                        }
+                    }
                 }
             }
             Text("Rows {first} to {last} of {COUNT} are in view.") { font_size: 12sp; color: theme.colors.muted }

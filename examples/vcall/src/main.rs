@@ -230,6 +230,61 @@ mod tests {
         assert!(shows(&drive(&script), "No chats found"));
     }
 
+    /// Whether a shown row (a button) is labelled `label`.
+    fn has_row(app: &DrivenApp<super::Vcall>, label: &str) -> bool {
+        let mut all = Vec::new();
+        find_all(app.store(), app.root().expect("mounted"), label, &mut all);
+        all.iter().any(|&n| {
+            app.store()
+                .semantics(n)
+                .is_some_and(|s| s.role == viso::ui::Role::Button)
+        })
+    }
+
+    /// A secondary click at `at`, and frames for the menu it opens.
+    fn secondary_click(script: &mut Vec<RawEvent>, at: (f32, f32)) {
+        script.extend([
+            mouse(at, PointerButtons::NONE, PointerPhase::Moved),
+            mouse(at, PointerButtons::SECONDARY, PointerPhase::Down),
+            redraw(),
+            mouse(at, PointerButtons::NONE, PointerPhase::Up),
+        ]);
+        script.extend(settle());
+    }
+
+    #[test]
+    fn a_chat_row_s_menu_pins_it_and_deletes_it_after_asking() {
+        let mut script = settle();
+        let app = drive(&script);
+        let (alice, ben) = (center_of(&app, "Alice Chen"), center_of(&app, "Ben Carter"));
+        assert!(ben.1 > alice.1, "Ben lists below Alice");
+        secondary_click(&mut script, ben);
+        let app = drive(&script);
+        for item in ["Pin", "Mute", "Mark as Read", "Delete Chat"] {
+            assert!(shows(&app, item), "the menu offers `{item}`");
+        }
+        then_click(&mut script, "Pin");
+        let app = drive(&script);
+        assert!(!shows(&app, "Mute"), "the pick closes the menu");
+        assert!(
+            center_of(&app, "Ben Carter").1 < center_of(&app, "Alice Chen").1,
+            "pinned, Ben lists above Alice"
+        );
+
+        secondary_click(&mut script, center_of(&app, "Alice Chen"));
+        then_click(&mut script, "Delete Chat");
+        let app = drive(&script);
+        assert!(shows(&app, "Delete this chat?"), "it asks first");
+        assert!(
+            has_row(&app, "Alice Chen"),
+            "and keeps the chat until answered"
+        );
+        then_click(&mut script, "Delete Chat");
+        let app = drive(&script);
+        assert!(!shows(&app, "Delete this chat?"));
+        assert!(!has_row(&app, "Alice Chen"), "her chat's row is gone");
+    }
+
     #[test]
     fn on_a_narrow_window_a_chat_opens_over_the_list_and_the_tabs() {
         let mut script = sized(400, 820);

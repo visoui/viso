@@ -1,8 +1,10 @@
 // The conversations: a searchable list, pinned ones first, each row with
-// its avatar, latest message, when it came and how many are unread.
+// its avatar, latest message, when it came and how many are unread. A
+// secondary click or a long press on a row opens its menu: pin, mute, mark
+// as read or delete it.
 
 import viso::i18n::tr
-import model::{Chat, Message, MessageKind, Person, When, ME, last_of, person_name, matches, when_of, time_of, date_of, day_of, weekday_key}
+import model::{Chat, ChatAct, Message, MessageKind, Person, When, ME, last_of, person_name, matches, when_of, time_of, date_of, day_of, weekday_key}
 import kit::{ACCENT, ALERT, PICKED, Pressable, IconButton, PaneHeader}
 
 // When `stamp` was, as the list reads it.
@@ -128,67 +130,83 @@ component ChatRow {
     input selected: Bool
     input hidden: Bool
     event opened(id: I64)
+    event acted(id: I64, act: ChatAct)
 
     view {
-        Column {
+        ContextMenu {
             width: fill
-            background: if selected { PICKED } else if chat.pinned { theme.colors.surface } else { #00000000 }
-            Row {
-                styles: [Pressable]
+            Column {
                 width: fill
-                gap: 12dp
-                padding: { start: 14dp, end: 14dp, top: 11dp, bottom: 11dp }
-                align: center
-                focusable: true
-                cursor: pointer
-                semantics.role: button
-                semantics.label: chat.title
-                on click { emit opened(chat.id) }
-                Stack {
-                    ChatAvatar { chat: chat; people: people }
-                    if chat.unread > 0 {
-                        Badge {
-                            count: if chat.muted { None } else { Some(chat.unread as I32) }
-                            tint: ALERT
-                            stack.align: top_end
-                            margin: { top: -5dp, end: -6dp }
-                        }
-                    }
-                }
-                Column {
+                background: if selected { PICKED } else if chat.pinned { theme.colors.surface } else { #00000000 }
+                Row {
+                    styles: [Pressable]
                     width: fill
-                    gap: 5dp
-                    Row {
-                        width: fill
-                        gap: 6dp
-                        align: center
-                        Text(chat.title) {
-                            width: fill
-                            font_size: 13sp
-                            font_weight: regular
-                            max_lines: 1
-                            overflow: ellipsis
-                        }
-                        match last {
-                            Some(m) => { Stamp { stamp: m.stamp } }
-                            None => {}
+                    gap: 12dp
+                    padding: { start: 14dp, end: 14dp, top: 11dp, bottom: 11dp }
+                    align: center
+                    focusable: true
+                    cursor: pointer
+                    semantics.role: button
+                    semantics.label: chat.title
+                    on click { emit opened(chat.id) }
+                    Stack {
+                        ChatAvatar { chat: chat; people: people }
+                        if chat.unread > 0 {
+                            Badge {
+                                count: if chat.muted { None } else { Some(chat.unread as I32) }
+                                tint: ALERT
+                                stack.align: top_end
+                                margin: { top: -5dp, end: -6dp }
+                            }
                         }
                     }
-                    Row {
+                    Column {
                         width: fill
-                        gap: 6dp
-                        align: center
-                        Preview { chat: chat; last: last; people: people; hidden: hidden }
-                        if chat.muted {
-                            Svg(asset("icons/bell_off.svg")) {
-                                width: 14dp
-                                height: 14dp
-                                tint: theme.colors.muted
+                        gap: 5dp
+                        Row {
+                            width: fill
+                            gap: 6dp
+                            align: center
+                            Text(chat.title) {
+                                width: fill
+                                font_size: 13sp
+                                font_weight: regular
+                                max_lines: 1
+                                overflow: ellipsis
+                            }
+                            match last {
+                                Some(m) => { Stamp { stamp: m.stamp } }
+                                None => {}
+                            }
+                        }
+                        Row {
+                            width: fill
+                            gap: 6dp
+                            align: center
+                            Preview { chat: chat; last: last; people: people; hidden: hidden }
+                            if chat.muted {
+                                Svg(asset("icons/bell_off.svg")) {
+                                    width: 14dp
+                                    height: 14dp
+                                    tint: theme.colors.muted
+                                }
                             }
                         }
                     }
                 }
             }
+            MenuItem(if chat.pinned { tr("chats.unpin") } else { tr("chats.pin") }) {
+                on triggered { emit acted(chat.id, ChatAct::pin) }
+            }
+            MenuItem(if chat.muted { tr("chats.unmute") } else { tr("chats.mute") }) {
+                on triggered { emit acted(chat.id, ChatAct::mute) }
+            }
+            MenuItem(tr("chats.mark_read")) {
+                enabled: chat.unread > 0
+                on triggered { emit acted(chat.id, ChatAct::read) }
+            }
+            Separator {}
+            MenuItem(tr("chats.delete")) { on triggered { emit acted(chat.id, ChatAct::remove) } }
         }
     }
 }
@@ -205,6 +223,7 @@ export component ChatList {
     input query: String = ""
     event query_changed(value: String)
     event opened(id: I64)
+    event acted(id: I64, act: ChatAct)
     event writing()
 
     computed shown: List<Chat> = filtered(chats, query, people, messages)
@@ -272,6 +291,7 @@ export component ChatList {
                             selected: chat.id == selected
                             hidden: hidden
                             on opened({ id }) { emit opened(id) }
+                            on acted({ id, act }) { emit acted(id, act) }
                         }
                     }
                 }

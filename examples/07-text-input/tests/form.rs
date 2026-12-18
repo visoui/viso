@@ -41,6 +41,14 @@ fn the_submit_waits_for_a_valid_form() {
 }
 
 #[test]
+fn the_birthday_is_an_optional_date_field() {
+    let app = app();
+    let field = app.labelled("Birthday").expect("the date field");
+    assert_eq!(field.value.as_deref(), None, "no day yet: {field:?}");
+    assert!(app.says("Birthday (optional)"));
+}
+
+#[test]
 fn a_short_password_is_named() {
     let mut app = app();
     fill(&mut app, "Password", "short");

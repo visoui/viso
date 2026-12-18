@@ -11,6 +11,8 @@ fn planned_courses() -> List<Course> {
 }
 
 // One cell of the plan: the recipe planned there, or a button to plan one.
+// A secondary click or a long press on a planned one opens its menu: open
+// it, swap it for another or clear the cell.
 component MealCell {
     input recipe: Option<Recipe>
     input course: Course
@@ -19,38 +21,52 @@ component MealCell {
     event cleared()
 
     view {
-        Column {
+        ContextMenu {
             width: fill
-            min_height: 64dp
-            padding: 8dp
-            gap: 4dp
-            corner_radius: 10dp
-            background: match recipe {
-                Some(_) => course_color(course)
-                None => theme.colors.background
-            }
-            border: { width: 1dp, color: theme.colors.outline }
-            match recipe {
-                Some(found) => {
-                    Text(found.title) {
-                        font_size: 13sp
-                        font_weight: semibold
-                        color: #ffffff
-                        max_lines: 2
-                        overflow: ellipsis
-                        soft_wrap: true
+            Column {
+                width: fill
+                min_height: 64dp
+                padding: 8dp
+                gap: 4dp
+                corner_radius: 10dp
+                background: match recipe {
+                    Some(_) => course_color(course)
+                    None => theme.colors.background
+                }
+                border: { width: 1dp, color: theme.colors.outline }
+                match recipe {
+                    Some(found) => {
+                        Text(found.title) {
+                            font_size: 13sp
+                            font_weight: semibold
+                            color: #ffffff
+                            max_lines: 2
+                            overflow: ellipsis
+                            soft_wrap: true
+                        }
+                        Row {
+                            gap: 4dp
+                            Button(tr("planner.open")) { on click { emit opened(found.id) } }
+                            Button(tr("planner.clear")) { on click { emit cleared() } }
+                        }
                     }
-                    Row {
-                        gap: 4dp
-                        Button(tr("planner.open")) { on click { emit opened(found.id) } }
-                        Button(tr("planner.clear")) { on click { emit cleared() } }
+                    None => {
+                        Button(tr("planner.pick")) {
+                            width: fill
+                            on click { emit picked() }
+                        }
                     }
                 }
+            }
+            match recipe {
+                Some(found) => {
+                    MenuItem(tr("planner.open")) { on triggered { emit opened(found.id) } }
+                    MenuItem(tr("planner.swap")) { on triggered { emit picked() } }
+                    Separator {}
+                    MenuItem(tr("planner.clear")) { on triggered { emit cleared() } }
+                }
                 None => {
-                    Button(tr("planner.pick")) {
-                        width: fill
-                        on click { emit picked() }
-                    }
+                    MenuItem(tr("planner.pick")) { on triggered { emit picked() } }
                 }
             }
         }

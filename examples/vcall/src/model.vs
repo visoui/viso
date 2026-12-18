@@ -13,6 +13,15 @@ export enum Tab {
     me
 }
 
+// What a chat row's menu does to its conversation.
+@derive(Eq)
+export enum ChatAct {
+    pin
+    mute
+    read
+    remove
+}
+
 @derive(Eq)
 export enum MessageKind {
     text

@@ -21,6 +21,11 @@ fn a_row_is_added_and_removed_by_its_key() {
     assert!(app.says("Edsger"));
     assert!(app.labelled("Remove Edsger").is_some());
     assert!(app.click("Remove Grace"));
+    app.settle(20);
+    assert!(app.says("Remove Grace?"), "it asks first");
+    assert!(app.says("Grace"), "and keeps the name until it is answered");
+    assert!(app.click("Remove"));
+    app.settle(30);
     assert!(!app.says("Grace"));
     assert!(app.says("Ada") && app.says("Alan") && app.says("Edsger"));
 }

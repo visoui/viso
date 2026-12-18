@@ -6,7 +6,8 @@
 
 import viso::i18n::{tr, MessageKey}
 import viso::time
-import model::{Tab, Chat, Message, MessageKind, Person, Moment, Comment, ME, NOW, ordered, find_chat, find_person, chat_with, unread_total, messages_of, person_name}
+import viso::dialog::confirm
+import model::{Tab, Chat, ChatAct, Message, MessageKind, Person, Moment, Comment, ME, NOW, ordered, find_chat, find_person, chat_with, unread_total, messages_of, person_name}
 import data::{people, chats, messages, moments, reply}
 import chats::{ChatList}
 import chat::{ChatPane}
@@ -158,6 +159,9 @@ export component Vcall {
         chat
     }
 
+    // Deleting a chat asks first, the way the platform asks.
+    task ask(asked: ConfirmDialog) -> Bool { await confirm(asked) }
+
     // A notice shows for three seconds.
     task linger() -> I64 {
         await time::sleep(3s)
@@ -182,6 +186,42 @@ export component Vcall {
             if chat.id == id { out.push({ unread: 0, ..chat }) } else { out.push(chat) }
         }
         threads = out
+    }
+
+    // What a chat row's menu picked for chat `id`.
+    action act_on(id: I64, act: ChatAct) {
+        if act == ChatAct::remove {
+            let asked = ConfirmDialog {
+                title: tr("chats.delete_title")
+                message: tr("chats.delete_detail")
+                action: tr("chats.delete")
+                destructive: true
+            }
+            start ask(asked) { success(yes) { if yes { remove_chat(id) } } }
+            return
+        }
+        let mut out: List<Chat> = []
+        for chat in threads {
+            if chat.id != id {
+                out.push(chat)
+            } else if act == ChatAct::pin {
+                out.push({ pinned: !chat.pinned, ..chat })
+            } else if act == ChatAct::mute {
+                out.push({ muted: !chat.muted, ..chat })
+            } else {
+                out.push({ unread: 0, ..chat })
+            }
+        }
+        threads = out
+    }
+
+    action remove_chat(id: I64) {
+        threads.retain(|chat| chat.id != id)
+        log.retain(|m| m.chat != id)
+        if opened == id {
+            opened = 0
+            chat_page = 0
+        }
     }
 
     // The conversation with `person`, opened; a new one when there is none.
@@ -329,6 +369,7 @@ export component Vcall {
                                             hidden: !preview
                                             bind query <=> query
                                             on opened({ id }) { open(id) }
+                                            on acted({ id, act }) { act_on(id, act) }
                                             on writing { show(tr("notice.soon")) }
                                         }
                                     }
@@ -363,6 +404,7 @@ export component Vcall {
                                         hidden: !preview
                                         bind query <=> query
                                         on opened({ id }) { open(id) }
+                                        on acted({ id, act }) { act_on(id, act) }
                                         on writing { show(tr("notice.soon")) }
                                     }
                                     match find_chat(threads, opened) {
