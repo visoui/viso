@@ -131,6 +131,7 @@ impl Command :: pub fn title(&self) -> &str
 impl CommandPalette :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> CommandPaletteHandle
 impl CommandPalette :: pub fn handle(mut self, handle: CommandPaletteHandle) -> Self
 impl CommandPalette :: pub fn label(mut self, text: impl Into<String>) -> Self
+impl CommandPalette :: pub fn on_close(mut self, f: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
 impl CommandPalette :: pub fn placeholder(mut self, text: impl Into<String>) -> Self
 impl CommandPalette :: pub fn style(mut self, style: CommandPaletteStyle) -> Self
 impl CommandPaletteHandle :: pub fn close(self, ev: &mut EventCx<'_>)
@@ -138,6 +139,7 @@ impl CommandPaletteHandle :: pub fn highlighted(self, cx: &impl Controls) -> Opt
 impl CommandPaletteHandle :: pub fn is_open(self, cx: &impl Controls) -> bool
 impl CommandPaletteHandle :: pub fn listed(self, cx: &impl Controls) -> Vec<Arc<str>>
 impl CommandPaletteHandle :: pub fn open(self, ev: &mut EventCx<'_>)
+impl CommandPaletteHandle :: pub fn show(self, cx: &mut StructureCx<'_>, open: bool)
 impl Commands :: pub fn add(&self, command: Command)
 impl Commands :: pub fn command_for(&self, shortcut: Shortcut) -> Option<Arc<str>>
 impl Commands :: pub fn conflicts(&self) -> Vec<Conflict>
@@ -968,6 +970,7 @@ pub struct CommandPaletteStyle :: pub panel: BoxStyle
 pub struct CommandPaletteStyle :: pub quiet: Rgba
 pub struct CommandPaletteStyle :: pub row_height: f32
 pub struct CommandPaletteStyle :: pub rows: usize
+pub struct CommandPaletteStyle :: pub scrim: Option<Rgba>
 pub struct CommandPaletteStyle :: pub shadow: Option<Shadow>
 pub struct CommandPaletteStyle :: pub text: Rgba
 pub struct CommandPaletteStyle :: pub top: f32

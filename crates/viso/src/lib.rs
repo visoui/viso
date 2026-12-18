@@ -41,6 +41,7 @@ pub mod alloc;
 mod app_menu;
 mod assets;
 pub use assets::ImageLoader;
+mod command_palette;
 pub mod cursor;
 mod data_grid;
 pub mod dialog;
@@ -136,6 +137,7 @@ pub mod __private {
         crate::markup::HTML,
         crate::file_tree::FILE_TREE,
         crate::data_grid::DATA_GRID,
+        crate::command_palette::COMMAND_PALETTE,
     ];
 
     /// The standard Rust widgets a development build links whatever its

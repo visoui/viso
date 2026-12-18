@@ -9362,6 +9362,16 @@ impl<'a> BuildCx<'a> {
         floater
     }
 
+    /// Make an already-declared node a dialog: a layer over the whole
+    /// surface whose own box takes the pointer, hidden until
+    /// [`NodeStore::show_dialog`] shows it.
+    pub fn dialog(&mut self, handle: Handle) -> Handle {
+        self.store.set_layer(handle.id, true);
+        self.store.set_hittable(handle.id, true);
+        self.store.set_hidden(handle.id, true);
+        handle
+    }
+
     /// Make an already-declared node a sheet of `spec`, dimming with `scrim`
     /// as it shows: a layer over the whole surface whose first child is the
     /// panel, put away until presented (see [`NodeStore::set_sheet`]).

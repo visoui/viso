@@ -252,6 +252,11 @@ impl SearchFieldHandle {
             parts.clear(ev);
         }
     }
+
+    /// The built field's parts, for a control built around it.
+    pub(crate) fn parts(self, cx: &impl Controls) -> Option<SearchParts> {
+        cx.control::<SearchFieldParts>(self.0).map(|p| p.0.clone())
+    }
 }
 
 /// What a built control's handlers and its [`SearchFieldHandle`] share.

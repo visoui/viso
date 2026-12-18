@@ -594,6 +594,8 @@ pub enum StoreRequest {
     Swipe(NodeId, Option<crate::row_gesture::SwipeEdge>),
     /// Present a sheet, or put it away.
     Sheet(NodeId, bool),
+    /// Show a dialog layer and trap the focus in it, or hide it.
+    Dialog(NodeId, bool),
     /// Bring a sheet to rest at a detent.
     Detent(NodeId, usize),
     /// Hold a stepper's half down, or let go of its hold.
@@ -676,6 +678,7 @@ impl StoreRequest {
             StoreRequest::Viewer(id, to) => store.move_viewer(id, to),
             StoreRequest::Swipe(id, edge) => store.open_swipe_row(id, edge),
             StoreRequest::Sheet(id, open) => store.present_sheet(id, open),
+            StoreRequest::Dialog(id, open) => store.show_dialog(id, open),
             StoreRequest::Detent(id, detent) => store.set_sheet_detent(id, detent),
             StoreRequest::HoldStep(id, half) => store.hold_step(id, half),
             StoreRequest::Slide(id, slide) => store.slide(id, slide),
@@ -1337,6 +1340,12 @@ impl<'a> EventCx<'a> {
     /// Present sheet `id`, or put it away ([`NodeStore::present_sheet`]).
     pub fn present_sheet(&mut self, id: NodeId, open: bool) {
         self.store_requests.push(StoreRequest::Sheet(id, open));
+    }
+
+    /// Show dialog layer `id` and trap the focus in it, or hide it and give
+    /// the focus back ([`NodeStore::show_dialog`]).
+    pub fn show_dialog(&mut self, id: NodeId, open: bool) {
+        self.store_requests.push(StoreRequest::Dialog(id, open));
     }
 
     /// Bring sheet `id` to rest at detent `detent`

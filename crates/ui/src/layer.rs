@@ -239,6 +239,13 @@ impl NodeStore {
         }
     }
 
+    /// Shows layer `id` and traps the focus in it, or hides it and lets the
+    /// focus go back, as a dialog opens and closes.
+    pub fn show_dialog(&mut self, id: NodeId, open: bool) {
+        self.set_hidden(id, !open);
+        self.trap_focus(id, open);
+    }
+
     /// Confines Tab to node `id`'s subtree while `trap` holds, as
     /// [`trap_focus`](Self::trap_focus) does, for a scope that stays shown
     /// when it lets go: the focus stays where it is then. `restore` says

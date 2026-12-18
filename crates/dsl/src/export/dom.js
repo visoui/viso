@@ -1758,6 +1758,229 @@ const gridding = (el) => {
   });
   el.$render();
 };
+// A command palette: a layer over the window, its panel near the top, a
+// field over the commands its query matches — a fuzzy match on the
+// category and title, letters in order, word starts and runs of them
+// scoring higher, the letters matched lit — or, with no query, every one,
+// those run lately first. Up and Down move the highlight, Enter or a click
+// runs it; Escape or a press outside closes it, the focus going back. A
+// command's chord runs it anywhere on the page, as a window key shortcut
+// does. Running one reports a `viso-palette-run` of its id, and closing
+// itself a `viso-palette-open` of false.
+const PALETTE_ROWS = 8;
+const CHORD_KEYS = ["", "Enter", "Escape", "Tab", "Backspace", "Delete", " ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"];
+// A `KeyChord` as `data-chord` spells it, or null.
+const chordOf = (v) => {
+  if (!v || !v.f) return null;
+  const [key, ...flags] = v.f;
+  let out = "";
+  ["primary", "shift", "alt", "control"].forEach((n, i) => { if (truth(flags[i] ?? null)) out += n + "+"; });
+  if (typeof key === "bigint") return CHORD_KEYS[Number(key)] ? out + CHORD_KEYS[Number(key)] : null;
+  if (!key || !key.f) return null;
+  const n = Number(key.f[0]);
+  if (key.t === 15) return out + "F" + n;
+  if (key.t !== 0) return null;
+  const c = String.fromCodePoint(n);
+  if (/^[a-z]$/i.test(c)) return out + "Key" + c.toUpperCase();
+  if (/^[0-9]$/.test(c)) return out + "Digit" + c;
+  return out + c;
+};
+const lower1 = (c) => [...c.toLowerCase()][0] ?? c;
+const ALNUM = /[\p{L}\p{N}]/u;
+// How well `query` (lower-case characters, no spaces) matches `text`, as
+// the Rust palette scores it, with the characters matched; null for none.
+const fuzzy = (query, text) => {
+  const chars = [...text], low = chars.map(lower1);
+  const m = query.length, n = chars.length, NONE = -1e9, GAP = 1;
+  if (!m || m > n) return null;
+  const upper = (c) => c !== c.toLowerCase() && c === c.toUpperCase();
+  const lowerCase = (c) => c !== c.toUpperCase() && c === c.toLowerCase();
+  const starts = (j) => j === 0 || !ALNUM.test(low[j - 1]) || (upper(chars[j]) && lowerCase(chars[j - 1]));
+  const best = new Array(m * n).fill(NONE), from = new Array(m * n).fill(-1);
+  for (let i = 0; i < m; i++) {
+    let run = [NONE, -1];
+    for (let j = 0; j < n; j++) {
+      if (i > 0 && j >= 2) {
+        const k = j - 2, prev = best[(i - 1) * n + k];
+        if (prev > NONE && prev + k * GAP > run[0]) run = [prev + k * GAP, k];
+      }
+      if (low[j] !== query[i]) continue;
+      const gain = 1 + (starts(j) ? 8 : 0);
+      let score = null;
+      if (i === 0) score = [gain - Math.min(j, 10), -1];
+      else {
+        const prev = best[(i - 1) * n + Math.max(j - 1, 0)];
+        if (j > 0 && prev > NONE) score = [prev + gain + 6, j - 1];
+        if (run[0] > NONE) {
+          const through = run[0] - (j - 1) * GAP + gain;
+          if (!score || through > score[0]) score = [through, run[1]];
+        }
+      }
+      if (score) [best[i * n + j], from[i * n + j]] = score;
+    }
+  }
+  let end = -1, top = NONE;
+  for (let j = 0; j < n; j++) if (best[(m - 1) * n + j] > top) [end, top] = [j, best[(m - 1) * n + j]];
+  if (end < 0) return null;
+  const hits = new Array(m);
+  for (let i = m - 1, j = end; i >= 0; i--) {
+    hits[i] = j;
+    if (i > 0) j = from[i * n + j];
+  }
+  return { score: top * 4 - Math.trunc(Math.min(n - m, 40) / 4), hits };
+};
+let paletteIds = 0;
+const paletting = (el) => {
+  if (el.$paletting) return;
+  el.$paletting = true;
+  el.$commands = [];
+  el.$recent = [];
+  el.$found = [];
+  el.$lit = -1;
+  el.$open = false;
+  const id = `vx-palette-${++paletteIds}`;
+  const layer = node("div");
+  layer.className = "vx-palette-layer";
+  layer.hidden = true;
+  const panel = node("div");
+  panel.className = "vx-palette";
+  panel.setAttribute("role", "dialog");
+  const field = node("input");
+  field.type = "search";
+  field.className = "vx-palette-field";
+  field.placeholder = "Type a command";
+  field.autocomplete = "off";
+  field.spellcheck = false;
+  field.setAttribute("role", "combobox");
+  field.setAttribute("aria-autocomplete", "list");
+  field.setAttribute("aria-expanded", "true");
+  field.setAttribute("aria-controls", id);
+  const list = node("div");
+  list.className = "vx-palette-list";
+  list.id = id;
+  list.setAttribute("role", "listbox");
+  panel.append(field, list);
+  layer.append(panel);
+  const keys = [];
+  el.replaceChildren(layer);
+  el.$name = (name) => {
+    for (const n of [panel, field, list]) attr(n, "aria-label", name || "Commands");
+  };
+  el.$name(null);
+  const report = (name, detail) => el.dispatchEvent(new CustomEvent(name, { detail }));
+  const run = (c) => {
+    el.$recent = [c.id, ...el.$recent.filter((r) => r !== c.id)];
+    report("viso-palette-run", c.id);
+  };
+  el.$light = (row) => {
+    el.$lit = row;
+    list.querySelectorAll(".vx-palette-row").forEach((r, i) => r.setAttribute("aria-selected", String(i === row)));
+    attr(field, "aria-activedescendant", row < 0 ? null : `${id}-${row}`);
+  };
+  el.$refill = () => {
+    const query = [...field.value].filter((c) => !/\s/.test(c)).map(lower1);
+    const found = [];
+    el.$commands.forEach((c, i) => {
+      if (!c.enabled) return;
+      const m = query.length ? fuzzy(query, c.shown) : { score: 0, hits: [] };
+      if (!m) return;
+      const recent = el.$recent.indexOf(c.id);
+      found.push({ c, i, recent: recent < 0 ? Infinity : recent, ...m });
+    });
+    found.sort((a, b) => (query.length ? b.score - a.score : 0) || a.recent - b.recent || a.i - b.i);
+    el.$found = found.slice(0, PALETTE_ROWS);
+    list.replaceChildren(...el.$found.map(({ c, hits }, r) => {
+      const row = node("div");
+      row.className = "vx-palette-row";
+      row.id = `${id}-${r}`;
+      row.setAttribute("role", "option");
+      row.dataset.row = String(r);
+      const title = node("span");
+      title.className = "vx-palette-title";
+      const lit = new Set(hits);
+      [...c.shown].forEach((ch, at) => {
+        if (!lit.has(at)) return title.append(ch);
+        const hit = node("span");
+        hit.className = "vx-palette-hit";
+        hit.textContent = ch;
+        title.append(hit);
+      });
+      row.append(title);
+      if (c.chord) {
+        const k = node("span");
+        k.className = "vx-palette-keys";
+        k.textContent = chordText(c.chord);
+        row.append(k);
+        row.setAttribute("aria-keyshortcuts", c.chord);
+      }
+      return row;
+    }));
+    el.$light(el.$found.length ? 0 : -1);
+  };
+  el.$show = (open) => {
+    if (el.$open === open) return;
+    el.$open = open;
+    layer.hidden = !open;
+    if (open) {
+      el.$back = document.activeElement;
+      field.value = "";
+      el.$refill();
+      field.focus();
+    } else if (el.$back?.isConnected) el.$back.focus();
+  };
+  const close = () => {
+    if (!el.$open) return;
+    el.$show(false);
+    report("viso-palette-open", bool(false));
+  };
+  const pick = (row) => {
+    const c = el.$found[row]?.c;
+    if (!c) return;
+    close();
+    run(c);
+  };
+  // The chords that run the commands, the window's to hear.
+  el.$keys = () => {
+    for (const k of keys.splice(0)) k.remove();
+    for (const c of el.$commands) {
+      if (!c.enabled || !c.chord) continue;
+      const k = node("span");
+      k.hidden = true;
+      k.dataset.chord = c.chord;
+      k.dataset.scope = "window";
+      el.append(k);
+      keys.push(k);
+      shortcut(k, () => run(c));
+    }
+  };
+  field.addEventListener("input", () => el.$refill());
+  field.addEventListener("keydown", (e) => {
+    const shown = el.$found.length;
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && shown) {
+      const step = e.key === "ArrowDown" ? 1 : shown - 1;
+      el.$light(el.$lit < 0 ? 0 : (el.$lit + step) % shown);
+    } else if (e.key === "Enter") {
+      if (el.$lit >= 0) pick(el.$lit);
+    } else if (e.key === "Escape") {
+      if (!e.repeat) close();
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  list.addEventListener("pointermove", (e) => {
+    const row = e.target.closest?.(".vx-palette-row");
+    if (row && Number(row.dataset.row) !== el.$lit) el.$light(Number(row.dataset.row));
+  });
+  list.addEventListener("click", (e) => {
+    const row = e.target.closest?.(".vx-palette-row");
+    if (row) pick(Number(row.dataset.row));
+  });
+  layer.addEventListener("pointerdown", (e) => {
+    if (e.target !== layer) return;
+    e.preventDefault();
+    close();
+  });
+};
 // A file tree: its entries, flat, laid out as the rows its open folders
 // show, each indented by its depth and a folder's chevron opening or
 // closing it. A press selects a row (Shift a range and the primary modifier
@@ -3310,6 +3533,22 @@ const P = {
       el.$selected = (v ?? []).map(Number).filter((r) => r >= 0 && r < len).sort((a, b) => a - b);
     } else if (name === "label") attr(el, "aria-label", v === null || v === "" ? null : String(v));
     el.$render();
+  },
+  // One of a command palette's: its commands, whether it shows, what its
+  // empty field shows, or its name.
+  palette(el, v, name) {
+    paletting(el);
+    if (name === "commands") {
+      el.$commands = (v ?? []).map((c) => {
+        const [id, title, category, chord, enabled] = c.f;
+        const cat = text(category);
+        return { id: text(id), shown: cat ? `${cat}: ${text(title)}` : text(title), chord: chordOf(chord), enabled: truth(enabled ?? 1n) };
+      });
+      el.$keys();
+      if (el.$open) el.$refill();
+    } else if (name === "open") el.$show(truth(v));
+    else if (name === "placeholder") el.querySelector(".vx-palette-field").placeholder = text(v) || "Type a command";
+    else if (name === "label") el.$name(v === null ? null : text(v));
   },
   // One of a file tree's: its entries, the keys selected, the folders open,
   // whether several can be selected, or its name.
@@ -4928,6 +5167,7 @@ const listen = (el, route, capture, control, fire) => {
       el.addEventListener("viso-source", (e) => fire(e.detail), capture);
       el.addEventListener("viso-tree-open", (e) => fire(e.detail), capture);
       el.addEventListener("viso-grid-sort", (e) => fire(e.detail), capture);
+      el.addEventListener("viso-palette-open", (e) => fire(e.detail), capture);
     }
     else if (control === CONTROL.Tour) {
       touring(el);
@@ -5040,6 +5280,7 @@ const listen = (el, route, capture, control, fire) => {
   } else if (route === 10 && control === CONTROL.Rust) {
     el.addEventListener("viso-tree-activate", (e) => fire(e.detail), capture);
     el.addEventListener("viso-grid-activate", (e) => fire(e.detail), capture);
+    el.addEventListener("viso-palette-run", (e) => fire(e.detail), capture);
   } else if (route === 10 && control === CONTROL.SearchField) {
     searching(el);
     el.addEventListener("viso-submit", () => fire(null), capture);

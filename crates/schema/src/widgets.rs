@@ -935,6 +935,19 @@ const DATA_GRID_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("sorted", "GridSort"),
     WidgetEvent::new("activated", "GridCell"),
 ];
+/// A command palette's own: its commands, whether it shows, written back
+/// as it closes itself; what its empty field shows; its name.
+const COMMAND_PALETTE: &[WidgetProperty] = &[
+    prop("commands", "List<PaletteCommand>"),
+    two_way("open", "Bool"),
+    prop("placeholder", "String").localizable(),
+    prop("label", "String").localizable(),
+];
+/// Whether it shows, as it closes itself; the id of the command run.
+const COMMAND_PALETTE_EVENTS: &[WidgetEvent] = &[
+    WidgetEvent::new("open_changed", "Bool"),
+    WidgetEvent::new("triggered", "String"),
+];
 /// Each carries its new value: the keys selected, the folders open, the
 /// file opened, the folder whose entries are asked for.
 const FILE_TREE_EVENTS: &[WidgetEvent] = &[
@@ -1173,6 +1186,9 @@ pub const STANDARD: &[NativeWidget] = &[
     NativeWidget::rust("DataGrid")
         .properties(&[DATA_GRID])
         .events(&[DATA_GRID_EVENTS]),
+    NativeWidget::rust("CommandPalette")
+        .properties(&[COMMAND_PALETTE])
+        .events(&[COMMAND_PALETTE_EVENTS]),
     layout(
         "TextInput",
         WidgetNode::Leaf,

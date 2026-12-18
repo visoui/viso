@@ -1140,9 +1140,8 @@ impl<'a, 'l> Lowering<'a, 'l> {
             "ProgressBar" | "ProgressRing" | "Spinner" | "Badge" | "Chip" | "Stepper"
             | "ColorPicker" | "ComboBox" | "Select" | "MultiSelect" | "SearchField"
             | "CodeField" | "Calendar" | "DatePicker" | "TimePicker" | "WheelPicker"
-            | "RangeCalendar" | "DateRangePicker" | "LevelMeter" | "NeedleMeter" => {
-                (Some(LengthIr::Fit), Some(LengthIr::Fit))
-            }
+            | "RangeCalendar" | "DateRangePicker" | "LevelMeter" | "NeedleMeter"
+            | "CommandPalette" => (Some(LengthIr::Fit), Some(LengthIr::Fit)),
             "Avatar" => (
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
                 Some(LengthIr::Fixed(AVATAR_SIDE)),

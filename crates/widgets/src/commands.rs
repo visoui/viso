@@ -23,9 +23,8 @@
 //! narrows them as the user types by a fuzzy match on the category and
 //! title — letters in order, runs of them and word starts scoring higher —
 //! its matched letters lit; Up and Down move the highlight, Enter or a click
-//! runs it, Escape closes the palette and the focus goes back. The palette
-//! is a [`modal`]: put it where its box covers the window, over the content
-//! in a stack.
+//! runs it, Escape or a press outside closes the palette and the focus goes
+//! back. The palette is a dialog layer over the window wherever it is built.
 //!
 //! ```
 //! use viso_widgets::{Commands, Shortcut, command};
@@ -45,15 +44,17 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use viso_ui::part_writes::PartWrites;
+use viso_ui::search_field::SearchParts;
 use viso_ui::text_style::{SpanStyle, TextSpan};
 use viso_ui::{
-    Align, Axis, BoxStyle, BuildCx, ColorToken, Component, Controls, EventCx, FlexStyle, Inset,
-    InteractionStyle, Justify, Key, KeyEvent, LeafStyle, Length, Modifiers, NodeId, PointerButtons,
-    PointerPhase, Rgba, Role, Semantics, Shadow, ShortcutScope, Sizing, StateId, StateValue,
-    TextRequest, primary_is_logo,
+    Align, Axis, BoxStyle, BuildCx, ColorToken, Component, Controls, DispatchPhase, EventCx,
+    FlexStyle, Inset, InteractionStyle, Justify, Key, KeyEvent, LeafStyle, Length, Modifiers,
+    NodeId, PointerButtons, PointerPhase, Rgba, Role, Semantics, Shadow, ShortcutScope, Sizing,
+    StateId, StateValue, StructureCx, TextRequest, primary_is_logo,
 };
 
-use crate::controls::{ModalHandle, SearchFieldHandle, modal, search_field};
+use crate::controls::{SearchFieldHandle, search_field};
 use crate::{Shortcut, label};
 
 type Run = Rc<RefCell<dyn FnMut(&mut EventCx<'_>)>>;
@@ -910,6 +911,9 @@ pub struct CommandPaletteStyle {
     /// The letters the query matched.
     pub hit: Rgba,
     pub shadow: Option<Shadow>,
+    /// What dims the window behind it, if anything (nothing by default: it
+    /// floats over the content, as an editor's palette does).
+    pub scrim: Option<Rgba>,
 }
 
 impl Default for CommandPaletteStyle {
@@ -933,6 +937,7 @@ impl Default for CommandPaletteStyle {
             quiet: ColorToken::Muted.rgba(),
             hit: ColorToken::Primary.rgba(),
             shadow: Some(Shadow::FLOATING),
+            scrim: None,
         }
     }
 }
@@ -947,14 +952,22 @@ impl CommandPaletteHandle {
     /// Open the palette with an empty query, every command listed.
     pub fn open(self, ev: &mut EventCx<'_>) {
         if let Some(p) = ev.control::<PaletteState>(self.0) {
-            p.open(ev);
+            p.show(ev, true);
         }
     }
 
     /// Close the palette, running nothing.
     pub fn close(self, ev: &mut EventCx<'_>) {
         if let Some(p) = ev.control::<PaletteState>(self.0) {
-            p.close(ev);
+            p.show(ev, false);
+        }
+    }
+
+    /// Open or close the palette from a structure pass, as a view showing
+    /// a value does: [`open`](Self::open) and [`close`](Self::close) at once.
+    pub fn show(self, cx: &mut StructureCx<'_>, open: bool) {
+        if let Some(p) = cx.states.control::<PaletteState>(self.0) {
+            p.show(cx, open);
         }
     }
 
@@ -991,6 +1004,7 @@ pub struct CommandPalette {
     placeholder: String,
     label: String,
     handle: Option<CommandPaletteHandle>,
+    on_close: Option<Run>,
 }
 
 /// A palette of `commands`' enabled commands.
@@ -1001,6 +1015,7 @@ pub fn command_palette(commands: &Commands) -> CommandPalette {
         placeholder: "Type a command".into(),
         label: "Commands".into(),
         handle: None,
+        on_close: None,
     }
 }
 
@@ -1029,6 +1044,14 @@ impl CommandPalette {
         self
     }
 
+    /// Run `f` when the palette closes itself — on Escape, a press outside
+    /// its panel, or a command picked, before the command runs — not when
+    /// its handle closes it.
+    pub fn on_close(mut self, f: impl FnMut(&mut EventCx<'_>) + 'static) -> Self {
+        self.on_close = Some(Rc::new(RefCell::new(f)));
+        self
+    }
+
     /// Build it into `cx` and return its handle.
     pub fn build(mut self, cx: &mut BuildCx<'_>) -> CommandPaletteHandle {
         let handle = *self.handle.get_or_insert_with(|| cx.handle());
@@ -1048,7 +1071,6 @@ struct PaletteRow {
 /// What the palette's content builds and its build reads back.
 #[derive(Default)]
 struct Built {
-    field: Option<NodeId>,
     list: Option<NodeId>,
     rows: Vec<PaletteRow>,
 }
@@ -1056,49 +1078,56 @@ struct Built {
 /// What a built palette's handlers and handle share.
 struct PaletteState {
     commands: Commands,
-    modal: ModalHandle,
-    field: SearchFieldHandle,
-    /// The field's focusable node, found once built.
-    field_node: Cell<Option<NodeId>>,
+    /// The layer over the window it shows in.
+    layer: NodeId,
+    field: Option<SearchParts>,
     list: NodeId,
     rows: Vec<PaletteRow>,
     title_look: TextRequest,
     keys_look: TextRequest,
     hit: Rgba,
+    on_close: Option<Run>,
     open: Cell<bool>,
     lit: Cell<Option<usize>>,
     matches: RefCell<Vec<CommandMatch>>,
 }
 
 impl PaletteState {
-    fn open(&self, ev: &mut EventCx<'_>) {
-        if self.open.replace(true) {
+    /// Show it with an empty query, every command listed, the focus in its
+    /// field; or put it away, the focus going back.
+    fn show(&self, w: &mut dyn PartWrites, open: bool) {
+        if self.open.replace(open) == open {
             return;
         }
-        self.modal.open(ev);
-        self.field.set_text(ev, "");
-        self.refill(ev, "");
-        if let Some(field) = self.field_node.get() {
-            ev.request_focus(field);
+        w.show_dialog(self.layer, open);
+        if open {
+            if let Some(field) = &self.field {
+                field.set_text(w, "");
+            }
+            self.refill(w, "");
         }
     }
 
-    fn close(&self, ev: &mut EventCx<'_>) {
-        if !self.open.replace(false) {
+    /// Close it as the user asked, telling `on_close`.
+    fn close_itself(&self, ev: &mut EventCx<'_>) {
+        if !self.open.get() {
             return;
         }
-        self.modal.close(ev);
+        self.show(ev, false);
+        if let Some(f) = &self.on_close {
+            (f.borrow_mut())(ev);
+        }
     }
 
     /// List the commands `query` matches.
-    fn refill(&self, ev: &mut EventCx<'_>, query: &str) {
+    fn refill(&self, w: &mut dyn PartWrites, query: &str) {
         let found = self.commands.search(query);
         for (r, row) in self.rows.iter().enumerate() {
             let Some(m) = found.get(r) else {
-                ev.set_hidden(row.node, true);
+                w.set_hidden(row.node, true);
                 continue;
             };
-            ev.set_hidden(row.node, false);
+            w.set_hidden(row.node, false);
             let mut title = self.title_look.clone();
             title.text = m.text.clone();
             title.spans = m
@@ -1115,33 +1144,33 @@ impl PaletteState {
                     }
                 })
                 .collect();
-            ev.set_text(row.title, title);
+            w.set_text(row.title, title);
             let mut keys = self.keys_look.clone();
             let bound = self.commands.shortcuts(&m.id);
             keys.text = bound.first().map(|s| s.text()).unwrap_or_default();
             let shortcut = keys.text.clone();
-            ev.set_text(row.keys, keys);
+            w.set_text(row.keys, keys);
             let mut semantics = Semantics::role(Role::ListOption).with_label(m.text.clone());
             if !shortcut.is_empty() {
                 semantics.hint = Some(shortcut);
             }
-            ev.set_semantics(row.node, semantics);
+            w.set_semantics(row.node, semantics);
         }
         let shown = found.len().min(self.rows.len());
         *self.matches.borrow_mut() = found;
-        self.light(ev, (shown > 0).then_some(0));
+        self.light(w, (shown > 0).then_some(0));
     }
 
-    fn light(&self, ev: &mut EventCx<'_>, row: Option<usize>) {
+    fn light(&self, w: &mut dyn PartWrites, row: Option<usize>) {
         let was = self.lit.replace(row);
-        if let Some(w) = was.filter(|_| was != row) {
-            ev.set(self.rows[w].lit, StateValue::Bool(false));
+        if let Some(at) = was.filter(|_| was != row) {
+            w.set(self.rows[at].lit, StateValue::Bool(false));
         }
         if let Some(r) = row {
-            ev.set(self.rows[r].lit, StateValue::Bool(true));
-            ev.set_active_descendant(self.list, Some(self.rows[r].node));
+            w.set(self.rows[r].lit, StateValue::Bool(true));
+            w.set_active_descendant(self.list, Some(self.rows[r].node));
         } else {
-            ev.set_active_descendant(self.list, None);
+            w.set_active_descendant(self.list, None);
         }
     }
 
@@ -1149,7 +1178,7 @@ impl PaletteState {
         let Some(id) = self.matches.borrow().get(row).map(|m| Arc::clone(&m.id)) else {
             return;
         };
-        self.close(ev);
+        self.close_itself(ev);
         self.commands.run(ev, &id);
     }
 
@@ -1177,7 +1206,7 @@ impl PaletteState {
                     self.pick(ev, l);
                 }
             }
-            Key::Escape => self.close(ev),
+            Key::Escape if !k.repeat => self.close_itself(ev),
             _ => return,
         }
         ev.stop_propagation();
@@ -1188,41 +1217,47 @@ impl Component for CommandPalette {
     fn build(&self, cx: &mut BuildCx<'_>) {
         let st = self.style;
         let field: SearchFieldHandle = cx.handle();
-        let modal_handle: ModalHandle = cx.handle();
         let parts: Rc<RefCell<Built>> = Rc::default();
-        let shared: Rc<std::cell::OnceCell<Rc<PaletteState>>> = Rc::default();
-        let (placeholder, name) = (self.placeholder.clone(), self.label.clone());
-        let (built, s) = (Rc::clone(&parts), Rc::clone(&shared));
-        let dismissed = Rc::clone(&shared);
-        modal()
-            .handle(modal_handle)
-            .on_dismiss(move |_| {
-                if let Some(p) = dismissed.get() {
-                    p.open.set(false);
+        let shared: Shared = Rc::default();
+        let (placeholder, name) = (self.placeholder.as_str(), self.label.as_str());
+        // A layer over the window, the panel centred across it near its top.
+        let layer = cx.flex(
+            FlexStyle {
+                axis: Axis::Row,
+                justify: Justify::Center,
+                align: Align::Start,
+                padding: Inset {
+                    top: st.top,
+                    ..Inset::default()
+                },
+                size: Sizing::fill(),
+                style: st.scrim.map_or(BoxStyle::NONE, BoxStyle::solid),
+                ..FlexStyle::default()
+            },
+            |cx| panel(cx, st, (placeholder, name), field, &shared, &parts),
+        );
+        cx.dialog(layer);
+        // A press outside the panel closes it, and the rest of the press
+        // stays with the layer, reaching nothing it uncovers.
+        let outside = Rc::clone(&shared);
+        cx.on_pointer(layer, move |ev| {
+            if ev.phase() != DispatchPhase::Target {
+                return;
+            }
+            let Some(p) = ev.pointer().copied() else {
+                return;
+            };
+            ev.stop_propagation();
+            if p.phase == PointerPhase::Down {
+                if let Some(node) = ev.node() {
+                    ev.capture_pointer(node);
                 }
-            })
-            .content(move |cx| {
-                // Centred across the window, near its top.
-                cx.flex(
-                    FlexStyle {
-                        axis: Axis::Row,
-                        justify: Justify::Center,
-                        padding: Inset {
-                            top: st.top,
-                            ..Inset::default()
-                        },
-                        size: Sizing {
-                            width: Length::fill(),
-                            height: Length::Fit,
-                        },
-                        ..FlexStyle::default()
-                    },
-                    |cx| panel(cx, st, (&placeholder, &name), field, &s, &built),
-                );
-            })
-            .build(cx);
+                if let Some(state) = outside.get() {
+                    state.close_itself(ev);
+                }
+            }
+        });
         let Built {
-            field: Some(field_box),
             list: Some(list),
             rows,
         } = parts.take()
@@ -1231,34 +1266,22 @@ impl Component for CommandPalette {
         };
         let state = Rc::new(PaletteState {
             commands: self.commands.clone(),
-            modal: modal_handle,
-            field,
-            field_node: Cell::new(None),
+            layer: layer.id(),
+            field: field.parts(cx),
             list,
             rows,
             title_look: title_label(&st).request(),
             keys_look: keys_label(&st).request(),
             hit: st.hit,
+            on_close: self.on_close.clone(),
             open: Cell::new(false),
             lit: Cell::new(None),
             matches: RefCell::default(),
         });
-        if cx.is_reactive() {
-            let found = cx.structure(|s| {
-                let mut stack = vec![field_box];
-                while let Some(n) = stack.pop() {
-                    if s.store.focusable(n) {
-                        return Some(n);
-                    }
-                    let kids: Vec<NodeId> = s.store.arena().children(n).collect();
-                    stack.extend(kids.into_iter().rev());
-                }
-                None
-            });
-            state.field_node.set(found);
-            if let Some(handle) = self.handle {
-                cx.bind_control(handle.0, list, Rc::clone(&state));
-            }
+        if cx.is_reactive()
+            && let Some(handle) = self.handle
+        {
+            cx.bind_control(handle.0, list, Rc::clone(&state));
         }
         let _ = shared.set(state);
     }
@@ -1304,23 +1327,21 @@ fn panel(
         },
         |cx| {
             let changed = Rc::clone(s);
-            let field_box = cx.flex(FlexStyle::default(), |cx| {
-                search_field()
-                    .placeholder(placeholder)
-                    .label(name)
-                    .max_suggestions(0)
-                    .size(Sizing {
-                        width: Length::fill(),
-                        height: Length::Fit,
-                    })
-                    .handle(field)
-                    .on_change(move |ev, query| {
-                        if let Some(p) = changed.get() {
-                            p.refill(ev, query);
-                        }
-                    })
-                    .build(cx);
-            });
+            search_field()
+                .placeholder(placeholder)
+                .label(name)
+                .max_suggestions(0)
+                .size(Sizing {
+                    width: Length::fill(),
+                    height: Length::Fit,
+                })
+                .handle(field)
+                .on_change(move |ev, query| {
+                    if let Some(p) = changed.get() {
+                        p.refill(ev, query);
+                    }
+                })
+                .build(cx);
             let list = cx.flex(
                 FlexStyle {
                     axis: Axis::Column,
@@ -1339,14 +1360,15 @@ fn panel(
             let mut semantics = Semantics::role(Role::ListBox);
             semantics.label = Some(name.to_owned());
             cx.semantics(list, semantics);
-            let mut b = built.borrow_mut();
-            b.field = Some(field_box.id());
-            b.list = Some(list.id());
+            built.borrow_mut().list = Some(list.id());
         },
     );
     if let Some(shadow) = st.shadow {
         cx.shadow(panel, shadow);
     }
+    let mut semantics = Semantics::role(Role::Dialog);
+    semantics.label = Some(name.to_owned());
+    cx.semantics(panel, semantics);
     let s = Rc::clone(s);
     cx.on_key(panel, move |ev| {
         if let Some(p) = s.get() {

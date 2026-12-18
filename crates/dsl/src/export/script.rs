@@ -449,6 +449,7 @@ fn mount(
                         Prop::Nav(name) => format!("P.nav({el}, {value}, \"{name}\")"),
                         Prop::Tree(name) => format!("P.tree({el}, {value}, \"{name}\")"),
                         Prop::Grid(name) => format!("P.grid({el}, {value}, \"{name}\")"),
+                        Prop::Palette(name) => format!("P.palette({el}, {value}, \"{name}\")"),
                         Prop::Dock(name) => format!("P.dock({el}, {value}, \"{name}\")"),
                         Prop::DockTitle => format!("P.dockTitle({el}, {value})"),
                         Prop::Document(name) => {
@@ -635,6 +636,12 @@ fn mount(
                         let _ = writeln!(out, "  P.grid({el}, {js}, \"{name}\");");
                     }
                 }
+                Wire::Palette(fixed) => {
+                    let _ = writeln!(out, "  paletting({el});");
+                    for (name, js) in fixed {
+                        let _ = writeln!(out, "  P.palette({el}, {js}, \"{name}\");");
+                    }
+                }
                 Wire::Dock(fixed) => {
                     let _ = writeln!(out, "  docking({el});");
                     for (name, js) in fixed {
@@ -816,6 +823,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::Navigation
                     | Wire::Tree(_)
                     | Wire::Grid(_)
+                    | Wire::Palette(_)
                     | Wire::Dock(_)
                     | Wire::Document
                     | Wire::Placeholder

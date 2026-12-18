@@ -22,6 +22,9 @@ pub trait PartWrites {
     fn set(&mut self, id: StateId, value: StateValue);
     /// Hides or shows node `id` and its subtree.
     fn set_hidden(&mut self, id: NodeId, hidden: bool);
+    /// Shows dialog layer `id` and traps the focus in it, or hides it and
+    /// gives the focus back.
+    fn show_dialog(&mut self, id: NodeId, open: bool);
     /// Shows `request` on text node `id`.
     fn set_text(&mut self, id: NodeId, request: TextRequest);
     /// Gives node `id` `semantics`.
@@ -53,6 +56,10 @@ impl PartWrites for EventCx<'_> {
 
     fn set_hidden(&mut self, id: NodeId, hidden: bool) {
         EventCx::set_hidden(self, id, hidden);
+    }
+
+    fn show_dialog(&mut self, id: NodeId, open: bool) {
+        EventCx::show_dialog(self, id, open);
     }
 
     fn set_text(&mut self, id: NodeId, request: TextRequest) {
@@ -100,6 +107,10 @@ impl PartWrites for StructureCx<'_> {
 
     fn set_hidden(&mut self, id: NodeId, hidden: bool) {
         self.store.set_hidden(id, hidden);
+    }
+
+    fn show_dialog(&mut self, id: NodeId, open: bool) {
+        self.store.show_dialog(id, open);
     }
 
     fn set_text(&mut self, id: NodeId, request: TextRequest) {

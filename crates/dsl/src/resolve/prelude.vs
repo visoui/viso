@@ -383,6 +383,16 @@ export record GridColumn {
 export record GridSort { column: U32; descending: Bool = false }
 // A cell of a `DataGrid`: its row among the grid's rows, and its column.
 export record GridCell { row: I64; column: I64 }
+// A command of a `CommandPalette`: the id its `triggered` carries, its
+// title, the category shown before it, the chord that runs it anywhere in
+// the window, and whether it can run (a disabled one is not listed).
+export record PaletteCommand {
+    id: String
+    title: String
+    category: String = ""
+    shortcut: Option<KeyChord> = None
+    enabled: Bool = true
+}
 // An entry of a `FileTree`: its key, what its row shows, the folder it
 // stands in (`None` for a root), whether it is a folder, and, for a folder
 // with no entries yet, whether they come only when it first opens (`load`).

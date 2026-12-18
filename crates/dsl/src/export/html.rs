@@ -149,6 +149,9 @@ pub(super) enum Wire {
     Tree(Vec<(&'static str, String)>),
     /// Makes the element a data grid, showing first what the view fixes.
     Grid(Vec<(&'static str, String)>),
+    /// Makes the element a command palette, showing first what the view
+    /// fixes.
+    Palette(Vec<(&'static str, String)>),
     /// Makes the element a dock, showing first the layout the view fixes:
     /// its panels in splits and tab groups that tabs and bars rearrange.
     Dock(Vec<(&'static str, String)>),
@@ -300,6 +303,9 @@ pub(super) enum Prop {
     /// One of a data grid's: its rows, its columns, the rows selected, or
     /// its name.
     Grid(&'static str),
+    /// One of a command palette's: its commands, whether it shows, what its
+    /// empty field shows, or its name.
+    Palette(&'static str),
     /// A dock's `layout` or `label`.
     Dock(&'static str),
     /// A dock panel's title.
@@ -3220,6 +3226,29 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         wires.push(Wire::Grid(fixed));
     }
 
+    /// Writes a command palette: the page script lays a layer over the
+    /// window holding its field and the commands the query matches, and
+    /// reports the command run and the palette closing itself.
+    fn command_palette(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-command-palette".to_owned());
+        let routes = [EventRoute::Changed, EventRoute::Submitted];
+        let fixed = self.rust_parts(
+            control,
+            wires,
+            at,
+            &PALETTE_PROPERTIES,
+            Prop::Palette,
+            &routes,
+        );
+        wires.push(Wire::Palette(fixed));
+    }
+
     /// A standard Rust widget's own properties, named `names` in the
     /// schema's order and shown as `prop` says: those the view fixes as
     /// script, the rest wired; and its events, each at its place, heard on
@@ -4443,6 +4472,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         if standard_rust(node) {
             match node.type_name.as_str() {
                 "FileTree" => self.file_tree(control, el, wires, at),
+                "CommandPalette" => self.command_palette(control, el, wires, at),
                 _ => self.data_grid(control, el, wires, at),
             }
         }
@@ -7036,10 +7066,17 @@ const TREE_PROPERTIES: [&str; 5] = ["entries", "selected", "open", "multi", "lab
 /// A data grid's own properties, in the schema's order.
 const GRID_PROPERTIES: [&str; 4] = ["rows", "columns", "selected", "label"];
 
-/// Whether `node` is the standard file tree or data grid, which the page
-/// script builds.
+/// A command palette's own properties, in the schema's order.
+const PALETTE_PROPERTIES: [&str; 4] = ["commands", "open", "placeholder", "label"];
+
+/// Whether `node` is the standard file tree, data grid or command palette,
+/// which the page script builds.
 fn standard_rust(node: &UiNode) -> bool {
-    node.control == ControlKind::Rust && matches!(node.type_name.as_str(), "FileTree" | "DataGrid")
+    node.control == ControlKind::Rust
+        && matches!(
+            node.type_name.as_str(),
+            "FileTree" | "DataGrid" | "CommandPalette"
+        )
 }
 
 /// What a standard document's source reads as: `markdown` or `html`; none

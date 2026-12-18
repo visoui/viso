@@ -568,6 +568,63 @@ fn the_menus_open_and_report_what_was_picked() {
     assert!(last_picked(&drive(&script)).ends_with("Save"));
 }
 
+/// The command palette opens over the page from its button or Ctrl+K
+/// (⌘K), narrows its commands as the query is typed and runs the one Enter
+/// picks; a command's own shortcut runs it with the palette closed.
+#[test]
+fn the_command_palette_finds_and_runs_a_command() {
+    let mut script = opened("menus", 1180, 1400);
+    assert!(!shows(&drive(&script), "View: Toggle Ruler"), "closed");
+    then_click(&mut script, "Open the palette");
+    let app = drive(&script);
+    assert!(shows(&app, "View: Toggle Sidebar") && shows(&app, "Share: Share by Mail"));
+    assert!(
+        !shows(&app, "File: Delete"),
+        "a disabled command is not listed"
+    );
+    script.push(RawEvent::Text(RawText {
+        window: WIN,
+        text: "rul".to_owned(),
+    }));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "command-palette");
+    assert!(shows(&app, "View: Toggle Ruler") && !shows(&app, "Edit: Copy"));
+    script.extend(key(KeyCode::Enter));
+    let app = drive(&script);
+    assert_eq!(last_picked(&app), "palette: view.ruler");
+    assert_eq!(readout(&app, "ruler"), "shown");
+    assert!(!shows(&app, "View: Toggle Ruler"), "closed by the pick");
+    // Its own shortcut runs a command anywhere in the window.
+    let apple = viso::platform::primary_is_logo();
+    let chord = |code: KeyCode, shift: bool| {
+        let modifiers = Modifiers {
+            logo: apple,
+            control: !apple,
+            shift,
+            ..Modifiers::default()
+        };
+        let raw = |pressed| {
+            RawEvent::Key(RawKey {
+                window: WIN,
+                code,
+                logical: code.us_char(),
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+        };
+        [raw(true), raw(false)]
+    };
+    script.extend(chord(KeyCode::B, true));
+    script.extend(settle());
+    let app = drive(&script);
+    assert_eq!(readout(&app, "sidebar"), "hidden");
+    script.extend(chord(KeyCode::K, false));
+    script.extend(settle());
+    assert!(shows(&drive(&script), "Edit: Cut"), "Ctrl+K opens it");
+}
+
 /// The country select opens its list, and the option pressed is what the
 /// page reads.
 #[test]

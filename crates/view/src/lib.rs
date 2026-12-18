@@ -92,7 +92,7 @@ pub use regions::{
     HALF_OPEN, ItemKey, ItemTemplate, LocalTemplate, MAX_RANGE_ITEMS, RegionKind, RegionNode,
     RegionTemplate, SlotTemplate, StarterTemplate, ViewRegions, mount_regions,
 };
-pub use route::{EventRoute, PAYLOAD_ENUMS, PAYLOAD_RECORDS};
+pub use route::{EventRoute, PAYLOAD_ENUMS, PAYLOAD_RECORDS, chord_keys};
 pub use scope::Scope;
 pub use session::{
     __link_session, DrawSheet, MountCx, Proved, SessionHost, SessionRestore, SessionSwap,

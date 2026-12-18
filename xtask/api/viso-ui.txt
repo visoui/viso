@@ -1070,6 +1070,7 @@ impl NodeStore :: pub fn shift_above(&self, id: NodeId) -> Vec2
 impl NodeStore :: pub fn shimmer(&self, id: NodeId) -> Option<Shimmer>
 impl NodeStore :: pub fn shortcut(&self, id: NodeId) -> Option<ShortcutScope>
 impl NodeStore :: pub fn show_color(&mut self, id: NodeId, hsv: Hsv, alpha: f32)
+impl NodeStore :: pub fn show_dialog(&mut self, id: NodeId, open: bool)
 impl NodeStore :: pub fn show_slider(&mut self, id: NodeId, low: f32, high: f32)
 impl NodeStore :: pub fn show_stepper(&mut self, id: NodeId, lower: bool, upper: bool)
 impl NodeStore :: pub fn show_video_frame( &mut self, resource: ResourceId, texture: TextureId, texels: (u32, u32), ) -> Option<TextureId>
@@ -1748,6 +1749,7 @@ impl<'a> BuildCx<'a> :: pub fn component(&mut self, component: &(impl Component 
 impl<'a> BuildCx<'a> :: pub fn computed<T: crate::StateKind>( &mut self, mut derive: impl FnMut(&mut crate::ComputeCx<'_>) -> T + 'static, ) -> crate::State<T>
 impl<'a> BuildCx<'a> :: pub fn count_clicks(&mut self, handle: Handle) -> Handle
 impl<'a> BuildCx<'a> :: pub fn cursor(&mut self, handle: Handle, cursor: crate::cursor::CursorIcon) -> Handle
+impl<'a> BuildCx<'a> :: pub fn dialog(&mut self, handle: Handle) -> Handle
 impl<'a> BuildCx<'a> :: pub fn drag_axis(&mut self, handle: Handle, axis: Option<crate::layout::Axis>) -> Handle
 impl<'a> BuildCx<'a> :: pub fn drag_preview(&mut self, source: Handle, preview: Handle) -> Handle
 impl<'a> BuildCx<'a> :: pub fn drag_source(&mut self, handle: Handle, data: crate::drag_drop::DragData) -> Handle
@@ -1930,6 +1932,7 @@ impl<'a> EventCx<'a> :: pub fn set_sheet_detent(&mut self, id: NodeId, detent: u
 impl<'a> EventCx<'a> :: pub fn set_text(&mut self, id: NodeId, request: crate::content::TextRequest)
 impl<'a> EventCx<'a> :: pub fn set_window_title(&mut self, title: impl Into<String>)
 impl<'a> EventCx<'a> :: pub fn sheet_detent(&self) -> Option<usize>
+impl<'a> EventCx<'a> :: pub fn show_dialog(&mut self, id: NodeId, open: bool)
 impl<'a> EventCx<'a> :: pub fn show_slider(&mut self, id: NodeId, low: f32, high: f32)
 impl<'a> EventCx<'a> :: pub fn size(&self) -> Option<Vec2>
 impl<'a> EventCx<'a> :: pub fn slide(&mut self, id: NodeId, slide: crate::slider::Slide)
@@ -4590,6 +4593,7 @@ pub trait PartWrites :: fn set_active_descendant(&mut self, id: NodeId, active: 
 pub trait PartWrites :: fn set_hidden(&mut self, id: NodeId, hidden: bool)
 pub trait PartWrites :: fn set_semantics(&mut self, id: NodeId, semantics: Semantics)
 pub trait PartWrites :: fn set_text(&mut self, id: NodeId, request: TextRequest)
+pub trait PartWrites :: fn show_dialog(&mut self, id: NodeId, open: bool)
 pub trait StateKind: Clone + 'static
 pub trait StateRead
 pub trait StateRead :: fn read(&mut self, id: StateId) -> Option<StateValue>

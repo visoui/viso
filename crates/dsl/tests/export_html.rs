@@ -4580,6 +4580,75 @@ fn a_data_grid_exports_as_rows_that_sort_select_and_activate() {
     );
 }
 
+const COMMANDS: &str = r#"
+export component Commands {
+    state open = false
+    state ran = "none"
+    state runs = 0
+    view {
+        Column {
+            Button("Commands") { on click { open = true } }
+            Text("{ran} {runs} {open}") { width: 200dp; height: 20dp; }
+            CommandPalette {
+                bind open <=> open
+                label: "Editor commands"
+                placeholder: "Search commands"
+                commands: [
+                    PaletteCommand { id: "file.save", title: "Save", category: "File", shortcut: Some(KeyChord { key: Key::function(2) }) },
+                    PaletteCommand { id: "file.save_all", title: "Save All", category: "File" },
+                    PaletteCommand { id: "view.zoom", title: "Zoom In", category: "View" },
+                    PaletteCommand { id: "file.close", title: "Close", category: "File", enabled: false, shortcut: Some(KeyChord { key: Key::function(3) }) },
+                ]
+                on triggered(id) { ran = id; runs += 1 }
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_command_palette_exports_as_a_layer_that_finds_and_runs_commands() {
+    let page = export(COMMANDS, false).unwrap();
+    assert!(page.index.contains("vx-command-palette"), "{}", page.index);
+    let script = page.script.clone().unwrap();
+    for want in ["paletting(", "P.palette("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const palette = document.querySelector(\".vx-command-palette\");\n\
+         const layer = palette.querySelector(\".vx-palette-layer\");\n\
+         const field = palette.querySelector(\".vx-palette-field\");\n\
+         const rows = () => [...palette.querySelectorAll(\".vx-palette-row\")].map((r) => r.firstChild.textContent + (r.getAttribute(\"aria-selected\") === \"true\" ? \"*\" : \"\") + (r.children[1] ? \"[\" + r.children[1].textContent + \"]\" : \"\")).join(\",\");\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const press = (to, key) => to.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key, code: key, bubbles: true, cancelable: true }}));\n\
+         const button = document.querySelector(\".vx-button\");\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(layer.hidden, said()); button.click(); }});\n\
+         at(200, () => {{ log.push(rows(), document.activeElement === field, field.placeholder, said()); field.value = \"all\"; field.dispatchEvent(new Event(\"input\")); }});\n\
+         at(300, () => {{ log.push(rows(), palette.querySelector(\".vx-palette-hit\").textContent); press(field, \"Enter\"); }});\n\
+         at(400, () => {{ log.push(said(), layer.hidden); button.click(); }});\n\
+         at(500, () => {{ log.push(rows()); press(field, \"ArrowDown\"); log.push(rows()); press(field, \"Escape\"); }});\n\
+         at(600, () => {{ log.push(said(), layer.hidden); button.click(); }});\n\
+         at(700, () => {{ layer.dispatchEvent(new PointerEvent(\"pointerdown\", {{ bubbles: true, cancelable: true }})); }});\n\
+         at(800, () => {{ log.push(said(), layer.hidden); press(document.body, \"F2\"); }});\n\
+         at(900, () => {{ log.push(said()); press(document.body, \"F3\"); }});\n\
+         at(1000, () => {{ log.push(said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-command-palette", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"true/none 0 false/File: Save*[F2],File: Save All,View: Zoom In/true/Search commands/none 0 true/File: Save All*/A/file.save_all 1 false/true/File: Save All*,File: Save[F2],View: Zoom In/File: Save All,File: Save*[F2],View: Zoom In/file.save_all 1 false/true/file.save_all 1 false/true/file.save 2 false/file.save 2 false\""
+        ),
+        "{dom}"
+    );
+}
+
 const EDITOR: &str = r#"
 export component Editor {
     state layout: DockLayout = DockLayout::split {

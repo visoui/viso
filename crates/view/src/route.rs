@@ -499,6 +499,85 @@ pub(crate) fn chord_text(chord: &Value) -> Option<String> {
     Some(viso_ui::menu::shortcut_text(held, &name))
 }
 
+/// The key and modifiers of the prelude `KeyChord` `chord`, as a press
+/// [`chord_hears`] hears holds them: a letter or digit key, a US-layout
+/// symbol's unshifted key, a named or function key; `primary` being Command
+/// on Apple platforms and Control elsewhere. `None` for no chord, or a key
+/// no single key types.
+pub fn chord_keys(chord: &Value) -> Option<(Key, Modifiers)> {
+    let [want, primary, shift, alt, control] = chord.fields()? else {
+        return None;
+    };
+    let flag = |v: &Value| v.as_int().is_some_and(|v| v != 0);
+    let apple = viso_ui::primary_is_logo();
+    let primary = flag(primary);
+    let held = Modifiers {
+        shift: flag(shift),
+        control: flag(control) || (primary && !apple),
+        alt: flag(alt),
+        logo: primary && apple,
+    };
+    let key = match want {
+        Value::Agg(agg) if agg.tag == 0 => {
+            let c = agg.fields.first().and_then(Value::as_int)?;
+            char_key(char::from_u32(u32::try_from(c).ok()?)?.to_ascii_lowercase())?
+        }
+        Value::Agg(agg) if agg.tag == 15 => {
+            let n = agg.fields.first().and_then(Value::as_int)?;
+            *FUNCTION_KEYS.get(usize::try_from(n.checked_sub(1)?).ok()?)?
+        }
+        unit => match unit.as_int()? {
+            1 => Key::Enter,
+            2 => Key::Escape,
+            3 => Key::Tab,
+            4 => Key::Backspace,
+            5 => Key::Delete,
+            6 => Key::Space,
+            7 => Key::Up,
+            8 => Key::Down,
+            9 => Key::Left,
+            10 => Key::Right,
+            11 => Key::Home,
+            12 => Key::End,
+            13 => Key::PageUp,
+            14 => Key::PageDown,
+            _ => return None,
+        },
+    };
+    Some((key, held))
+}
+
+/// The key that types `c` unshifted on a US layout.
+fn char_key(c: char) -> Option<Key> {
+    if c.is_ascii_lowercase() {
+        return Some(LETTERS[usize::from(c as u8 - b'a')]);
+    }
+    Some(match c {
+        '0' => Key::Digit0,
+        '1' => Key::Digit1,
+        '2' => Key::Digit2,
+        '3' => Key::Digit3,
+        '4' => Key::Digit4,
+        '5' => Key::Digit5,
+        '6' => Key::Digit6,
+        '7' => Key::Digit7,
+        '8' => Key::Digit8,
+        '9' => Key::Digit9,
+        '`' => Key::Backquote,
+        '-' => Key::Minus,
+        '=' => Key::Equal,
+        '[' => Key::BracketLeft,
+        ']' => Key::BracketRight,
+        '\\' => Key::Backslash,
+        ';' => Key::Semicolon,
+        '\'' => Key::Quote,
+        ',' => Key::Comma,
+        '.' => Key::Period,
+        '/' => Key::Slash,
+        _ => return None,
+    })
+}
+
 /// The prelude `Key` of a physical key: a letter, digit or US-layout symbol is
 /// `char`, upper-case under shift for a letter.
 fn key(key: Key, shift: bool) -> Value {
@@ -537,36 +616,66 @@ fn key(key: Key, shift: bool) -> Value {
     }
 }
 
+/// The function keys, F1 to F24.
+const FUNCTION_KEYS: [Key; 24] = [
+    Key::F1,
+    Key::F2,
+    Key::F3,
+    Key::F4,
+    Key::F5,
+    Key::F6,
+    Key::F7,
+    Key::F8,
+    Key::F9,
+    Key::F10,
+    Key::F11,
+    Key::F12,
+    Key::F13,
+    Key::F14,
+    Key::F15,
+    Key::F16,
+    Key::F17,
+    Key::F18,
+    Key::F19,
+    Key::F20,
+    Key::F21,
+    Key::F22,
+    Key::F23,
+    Key::F24,
+];
+
+/// The letter keys, `a` to `z`.
+const LETTERS: [Key; 26] = [
+    Key::A,
+    Key::B,
+    Key::C,
+    Key::D,
+    Key::E,
+    Key::F,
+    Key::G,
+    Key::H,
+    Key::I,
+    Key::J,
+    Key::K,
+    Key::L,
+    Key::M,
+    Key::N,
+    Key::O,
+    Key::P,
+    Key::Q,
+    Key::R,
+    Key::S,
+    Key::T,
+    Key::U,
+    Key::V,
+    Key::W,
+    Key::X,
+    Key::Y,
+    Key::Z,
+];
+
 /// The lower-case letter a letter key names.
 fn letter(key: Key) -> Option<char> {
-    const LETTERS: [Key; 26] = [
-        Key::A,
-        Key::B,
-        Key::C,
-        Key::D,
-        Key::E,
-        Key::F,
-        Key::G,
-        Key::H,
-        Key::I,
-        Key::J,
-        Key::K,
-        Key::L,
-        Key::M,
-        Key::N,
-        Key::O,
-        Key::P,
-        Key::Q,
-        Key::R,
-        Key::S,
-        Key::T,
-        Key::U,
-        Key::V,
-        Key::W,
-        Key::X,
-        Key::Y,
-        Key::Z,
-    ];
     let index = LETTERS.iter().position(|&k| k == key)?;
     char::from_u32(u32::from(b'a') + index as u32)
 }
@@ -603,32 +712,6 @@ fn symbol(key: Key) -> Option<char> {
 
 /// The number of a function key.
 fn function_number(key: Key) -> Option<i64> {
-    const FUNCTION_KEYS: [Key; 24] = [
-        Key::F1,
-        Key::F2,
-        Key::F3,
-        Key::F4,
-        Key::F5,
-        Key::F6,
-        Key::F7,
-        Key::F8,
-        Key::F9,
-        Key::F10,
-        Key::F11,
-        Key::F12,
-        Key::F13,
-        Key::F14,
-        Key::F15,
-        Key::F16,
-        Key::F17,
-        Key::F18,
-        Key::F19,
-        Key::F20,
-        Key::F21,
-        Key::F22,
-        Key::F23,
-        Key::F24,
-    ];
     let index = FUNCTION_KEYS.iter().position(|&k| k == key)?;
     Some(index as i64 + 1)
 }

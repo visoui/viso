@@ -275,6 +275,9 @@ class Store {
   gridding(el) {
     gridding(el);
   }
+  paletting(el) {
+    paletting(el);
+  }
   docking(el) {
     docking(el);
   }
@@ -411,6 +414,7 @@ export const show = {
   nav: P.nav,
   tree: P.tree,
   grid: P.grid,
+  palette: P.palette,
   document: P.document,
   skeleton: P.skeleton,
   loading: P.loading,

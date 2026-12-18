@@ -794,6 +794,9 @@ impl Jsx<'_> {
                         Prop::Grid(name) => {
                             refs.push(format!("st.effect(() => show.grid(el, {v}, \"{name}\"));"))
                         }
+                        Prop::Palette(name) => refs.push(format!(
+                            "st.effect(() => show.palette(el, {v}, \"{name}\"));"
+                        )),
                         Prop::Dock(name) => {
                             refs.push(format!("st.effect(() => show.dock(el, {v}, \"{name}\"));"))
                         }
@@ -1000,6 +1003,12 @@ impl Jsx<'_> {
                     refs.push("st.gridding(el);".to_owned());
                     for (name, js) in fixed {
                         refs.push(format!("show.grid(el, {js}, \"{name}\");"));
+                    }
+                }
+                Wire::Palette(fixed) => {
+                    refs.push("st.paletting(el);".to_owned());
+                    for (name, js) in fixed {
+                        refs.push(format!("show.palette(el, {js}, \"{name}\");"));
                     }
                 }
                 Wire::Dock(fixed) => {

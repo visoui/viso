@@ -633,6 +633,16 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-tool-more > svg { width: 16px; height: 16px; }
 .vx-popover.vx-tool-panel { flex-direction: column; padding: 4px; background: var(--colors-surface, #fff); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
 .vx-popover.vx-tool-panel:popover-open { display: flex; }
+.vx-palette-layer { position: fixed; inset: 0; z-index: 1000; display: flex; justify-content: center; align-items: flex-start; padding-top: 48px; }
+.vx-palette-layer[hidden] { display: none; }
+.vx-palette { width: min(480px, calc(100vw - 32px)); box-sizing: border-box; padding: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--colors-surface, #fff); color: var(--colors-on-surface, inherit); border-radius: 10px; box-shadow: 0 8px 32px rgb(0 0 0 / 0.22); }
+.vx-palette-field { font: inherit; color: inherit; padding: 6px 10px; border: none; border-radius: 6px; background: color-mix(in srgb, currentColor 7%, transparent); outline: none; }
+.vx-palette-list { display: flex; flex-direction: column; }
+.vx-palette-row { display: flex; align-items: center; gap: 12px; height: 30px; padding: 0 10px; border-radius: 6px; cursor: default; white-space: nowrap; }
+.vx-palette-row[aria-selected=true] { background: color-mix(in srgb, var(--colors-primary, #36c) 14%, transparent); }
+.vx-palette-title { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.vx-palette-hit { color: var(--colors-primary, #36c); }
+.vx-palette-keys { font-size: 0.9em; color: var(--colors-muted, #888); }
 .vx-data-grid { outline: none; }
 .vx-grid-body { overflow: auto; min-height: 0; min-width: 0; }
 .vx-grid-row { display: grid; width: max-content; min-width: 100%; box-sizing: border-box; }
