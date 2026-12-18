@@ -1,5 +1,6 @@
 // Menus: off an anchor, at the pointer, along a menu bar, a popover of
-// richer content, and a command palette. Each item reports its pick; the
+// richer content, a command palette and the editor of its shortcut. Each
+// item reports its pick; the
 // popover is a `Popup` whose first child, a button, opens the card after
 // it; the palette is a layer over the window, outside the page's scroll.
 
@@ -13,6 +14,7 @@ export component MenusPage {
     state sidebar = true
     state status_bar = false
     state palette = false
+    state palette_chord: Option<KeyChord> = Some(KeyChord { key: Key::char('k'), primary: true })
 
     view {
         Stack {
@@ -195,7 +197,7 @@ export component MenusPage {
                 }
                 Sample {
                     title: "Command palette"
-                    caption: "A CommandPalette lists its commands over the window and narrows them as you type, by a fuzzy match on the category and title, the letters matched lit and those run lately first. Up and Down move the highlight, Enter or a click runs it, Escape or a press outside closes it. A command's shortcut runs it anywhere in the window, and triggered reports the id of the one run. Here Ctrl+K (⌘K) opens it too."
+                    caption: "A CommandPalette lists its commands over the window and narrows them as you type, by a fuzzy match on the category and title, the letters matched lit and those run lately first. Up and Down move the highlight, Enter or a click runs it, Escape or a press outside closes it. A command's shortcut runs it anywhere in the window, and triggered reports the id of the one run. The shortcut set below opens it too."
                     Row {
                         gap: 10dp
                         align: center
@@ -207,9 +209,28 @@ export component MenusPage {
                         Readout { label: "ruler"; value: if ruler { "shown" } else { "hidden" } }
                     }
                     KeyShortcut {
-                        chord: KeyChord { key: Key::char('k'), primary: true }
+                        chord: palette_chord ?? KeyChord { key: Key::char('k'), primary: true }
                         scope: ShortcutScope::window
                         on triggered { palette = true }
+                    }
+                }
+                Sample {
+                    title: "Shortcut editor"
+                    caption: "A HotkeyEditor records a key chord: press it, then the keys — a modifier alone does not count. Escape keeps the old chord; Backspace or Delete clears it. This one sets the shortcut that opens the command palette; cleared, Ctrl+K (⌘K) does."
+                    Row {
+                        gap: 10dp
+                        align: center
+                        HotkeyEditor {
+                            label: "Palette shortcut"
+                            bind chord <=> palette_chord
+                        }
+                        Readout {
+                            label: "palette shortcut"
+                            value: match palette_chord {
+                                Some(_) => "set"
+                                None => "default"
+                            }
+                        }
                     }
                 }
                 Note {

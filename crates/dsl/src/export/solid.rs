@@ -797,6 +797,9 @@ impl Jsx<'_> {
                         Prop::Palette(name) => refs.push(format!(
                             "st.effect(() => show.palette(el, {v}, \"{name}\"));"
                         )),
+                        Prop::Kit(set, name) => refs.push(format!(
+                            "st.effect(() => show.kit(el, {v}, \"{set}\", \"{name}\"));"
+                        )),
                         Prop::Dock(name) => {
                             refs.push(format!("st.effect(() => show.dock(el, {v}, \"{name}\"));"))
                         }
@@ -1009,6 +1012,12 @@ impl Jsx<'_> {
                     refs.push("st.paletting(el);".to_owned());
                     for (name, js) in fixed {
                         refs.push(format!("show.palette(el, {js}, \"{name}\");"));
+                    }
+                }
+                Wire::Kit(set, fixed) => {
+                    refs.push(format!("st.kit(el, \"{set}\");"));
+                    for (name, js) in fixed {
+                        refs.push(format!("show.kit(el, {js}, \"{set}\", \"{name}\");"));
                     }
                 }
                 Wire::Dock(fixed) => {

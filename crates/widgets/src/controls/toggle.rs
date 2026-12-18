@@ -85,6 +85,8 @@ pub struct Toggle {
     on_change: SharedChange,
     /// The bool cell it shows and writes, when bound.
     cell: Option<StateId>,
+    /// Whether its label only names it, its caption not shown.
+    unshown: bool,
 }
 
 /// Construct a [`Toggle`] with the given caption, off, and no handler yet. Chain
@@ -97,6 +99,7 @@ pub fn toggle(label: impl Into<String>) -> Toggle {
         style: ToggleStyle::default(),
         on_change: Rc::new(RefCell::new(None)),
         cell: None,
+        unshown: false,
     }
 }
 
@@ -139,6 +142,13 @@ impl Toggle {
         self.style.color = color;
         self
     }
+
+    /// Show no caption, the label only naming the toggle: for a row whose
+    /// name stands beside it already.
+    pub(crate) fn caption_hidden(mut self) -> Self {
+        self.unshown = true;
+        self
+    }
 }
 
 impl Component for Toggle {
@@ -146,6 +156,7 @@ impl Component for Toggle {
         Check {
             shape: CheckShape::Switch,
             caption: &self.label,
+            shown: !self.unshown,
             checked: self.on,
             size: self.style.size,
             color: self.style.color,

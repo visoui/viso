@@ -4649,6 +4649,114 @@ fn a_command_palette_exports_as_a_layer_that_finds_and_runs_commands() {
     );
 }
 
+const STANDARD_KIT: &str = r#"
+export component Kit {
+    state chord: Option<KeyChord> = None
+    state food: Option<I64> = None
+    state team: List<I64> = [1]
+    state props: List<InspectorProperty> = [
+        InspectorProperty { key: "wrap", name: "Wrap", value: PropertyValue::flag(false), group: "Text" },
+        InspectorProperty { key: "size", name: "Size", value: PropertyValue::number { value: 12.0, min: 8.0, max: 72.0 }, group: "Text" },
+        InspectorProperty { key: "align", name: "Align", value: PropertyValue::choice { options: ["Start", "End"] } },
+    ]
+    state edited = "none"
+    state played: F32 = 0.0
+    state level: F32 = 0.0
+    computed described: String = match chord {
+        Some(k) => if k.shift { "shifted" } else { "plain" }
+        None => "none"
+    }
+    computed wrapped: String = match props[0].value {
+        PropertyValue::flag(on) => if on { "wrapped" } else { "unwrapped" }
+        _ => "?"
+    }
+    computed quarter: String = if played > 0.45 && played < 0.55 { "half" } else if played > 0.99 { "all" } else { "{played}" }
+    view {
+        Column {
+            width: 800dp
+            HotkeyEditor { label: "Shortcut"; bind chord <=> chord }
+            Text("chord {described}") { width: 200dp; height: 20dp }
+            Button("Clear chord") { on click { chord = None } }
+            TreeSelect {
+                label: "Food"
+                entries: [
+                    TreeEntry { key: 1, label: "Fruit", folder: true },
+                    TreeEntry { key: 2, label: "Apple", parent: Some(1) },
+                    TreeEntry { key: 4, label: "Veg", folder: true },
+                    TreeEntry { key: 5, label: "Leek", parent: Some(4) },
+                ]
+                bind selected <=> food
+            }
+            Text("food {food ?? -1}") { width: 200dp; height: 20dp }
+            Button("Leek") { on click { food = Some(5) } }
+            Transfer(["Ada", "Grace", "Linus"]) { left_title: "People"; right_title: "Team"; bind right <=> team }
+            Text("team {team.len()} {team[0]}") { width: 200dp; height: 20dp }
+            PropertyInspector { width: 360dp; bind properties <=> props; on edited(e) { edited = e.key } }
+            Text("edited {edited} {wrapped}") { width: 200dp; height: 20dp }
+            Waveform([0.1, -0.5, 0.9, -0.3]) { width: 400dp; label: "Message"; seekable: true; bind played <=> played }
+            Text("played {quarter}") { width: 200dp; height: 20dp }
+            VoiceWave(level) { label: "Listening" }
+            Button("Louder") { on click { level = 0.9 } }
+            Button("Half") { on click { played = 0.5 } }
+        }
+    }
+}
+"#;
+
+#[test]
+fn the_standard_kit_widgets_export_as_page_built_controls() {
+    let page = export(STANDARD_KIT, false).unwrap();
+    for want in [
+        "vx-hotkey",
+        "vx-tree-select",
+        "vx-transfer",
+        "vx-inspector",
+        "vx-wave",
+        "vx-voice",
+    ] {
+        assert!(page.index.contains(want), "{want}: {}", page.index);
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["kit(", "P.kit("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const one = (c) => document.querySelector(c);\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].map((t) => t.textContent).join(\";\");\n\
+         const button = (name) => [...document.querySelectorAll(\".vx-button\")].find((b) => b.textContent === name);\n\
+         const press = (to, key, code, more) => to.dispatchEvent(new KeyboardEvent(\"keydown\", {{ key, code, bubbles: true, cancelable: true, ...more }}));\n\
+         const hotkey = one(\".vx-hotkey\"), select = one(\".vx-tree-select\"), field = one(\".vx-tree-select-field\");\n\
+         const rows = () => [...select.querySelectorAll(\".vx-tree-row\")].map((r) => r.textContent + (r.getAttribute(\"aria-expanded\") === \"true\" ? \"+\" : \"\")).join(\",\");\n\
+         const row = (name) => [...document.querySelectorAll(\".vx-tree-row, .vx-transfer-row\")].find((r) => r.textContent === name);\n\
+         const sides = () => [...document.querySelectorAll(\".vx-transfer-rows\")].map((l) => l.textContent).join(\"|\");\n\
+         const wave = one(\".vx-wave\"), voice = one(\".vx-voice\");\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(said(), hotkey.textContent, hotkey.getAttribute(\"aria-label\")); hotkey.click(); log.push(hotkey.textContent); press(hotkey, \"Shift\", \"ShiftLeft\", {{ shiftKey: true }}); log.push(hotkey.textContent); press(hotkey, \"K\", \"KeyK\", {{ shiftKey: true }}); }});\n\
+         at(200, () => {{ log.push(said(), hotkey.textContent === (/Mac/.test(navigator.platform) ? \"⇧K\" : \"Shift+K\")); button(\"Clear chord\").click(); }});\n\
+         at(300, () => {{ log.push(said(), hotkey.textContent, field.textContent); field.click(); log.push(rows()); row(\"Fruit\").click(); log.push(rows()); row(\"Apple\").click(); }});\n\
+         at(400, () => {{ log.push(said(), field.textContent, one(\".vx-tree-select-panel\").matches(\":popover-open\")); button(\"Leek\").click(); }});\n\
+         at(500, () => {{ log.push(field.textContent, sides()); row(\"Ada\").click(); one(\".vx-transfer-move\").click(); }});\n\
+         at(600, () => {{ log.push(said(), sides()); window.wrap = one(\".vx-inspector input[type=checkbox]\"); log.push(document.querySelectorAll(\".vx-inspector-group\").length, one(\".vx-inspector select\").value); wrap.click(); }});\n\
+         at(700, () => {{ log.push(said(), wrap === one(\".vx-inspector input[type=checkbox]\"), wave.getAttribute(\"role\"), wave.querySelectorAll(\"rect\").length > 0); press(wave, \"End\", \"End\"); }});\n\
+         at(800, () => {{ log.push(said(), wave.getAttribute(\"aria-valuenow\")); button(\"Half\").click(); }});\n\
+         at(900, () => {{ log.push(said(), wave.getAttribute(\"aria-valuenow\"), voice.children.length, voice.firstChild.offsetHeight); button(\"Louder\").click(); }});\n\
+         at(1300, () => {{ log.push(voice.$level > 0.8, voice.clientHeight); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-kit", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"chord none;food -1;team 1 1;edited none unwrapped;played 0/None/Shortcut/Type a shortcut…/Type a shortcut…/chord shifted;food -1;team 1 1;edited none unwrapped;played 0/true/chord none;food -1;team 1 1;edited none unwrapped;played 0/None/Choose…/Fruit,Veg/Fruit+,Apple,Veg/chord none;food 2;team 1 1;edited none unwrapped;played 0/Fruit / Apple/false/Veg / Leek/AdaLinus|Grace/chord none;food 5;team 2 0;edited none unwrapped;played 0/Linus|AdaGrace/1/0/chord none;food 5;team 2 0;edited wrap wrapped;played 0/true/slider/true/chord none;food 5;team 2 0;edited wrap wrapped;played all/1/chord none;food 5;team 2 0;edited wrap wrapped;played half/0.5/5/7/true/28\""
+        ),
+        "{dom}"
+    );
+}
+
 const EDITOR: &str = r#"
 export component Editor {
     state layout: DockLayout = DockLayout::split {

@@ -370,6 +370,9 @@ const AVATAR_INITIALS: f32 = 0.4;
 /// A QR code's side unless sized, in dp.
 const QR_SIDE: f32 = 160.0;
 
+/// A `Waveform`'s height unless it is given one.
+const WAVE_HEIGHT: f32 = 32.0;
+
 /// A lowered view: its template, every node type name it wrote that neither a
 /// registered widget nor a component of the library declares (each with the
 /// span of its type path), and every component node that does not mount. A
@@ -1141,15 +1144,17 @@ impl<'a, 'l> Lowering<'a, 'l> {
             | "ColorPicker" | "ComboBox" | "Select" | "MultiSelect" | "SearchField"
             | "CodeField" | "Calendar" | "DatePicker" | "TimePicker" | "WheelPicker"
             | "RangeCalendar" | "DateRangePicker" | "LevelMeter" | "NeedleMeter"
-            | "CommandPalette" => (Some(LengthIr::Fit), Some(LengthIr::Fit)),
+            | "CommandPalette" | "HotkeyEditor" | "TreeSelect" | "Transfer" | "VoiceWave" => {
+                (Some(LengthIr::Fit), Some(LengthIr::Fit))
+            }
             "Avatar" => (
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
                 Some(LengthIr::Fixed(AVATAR_SIDE)),
             ),
             "Separator" => (Some(fill), Some(LengthIr::Fixed(1.0))),
-            "MenuBar" | "TagField" | "Banner" | "Toolbar" | "Accordion" | "Markdown" | "Html" => {
-                (Some(fill), Some(LengthIr::Fit))
-            }
+            "Waveform" => (Some(fill), Some(LengthIr::Fixed(WAVE_HEIGHT))),
+            "MenuBar" | "TagField" | "Banner" | "Toolbar" | "Accordion" | "Markdown" | "Html"
+            | "PropertyInspector" => (Some(fill), Some(LengthIr::Fit)),
             "EmptyState" | "Splitter" | "AdaptiveSplit" | "AdaptiveNavigation" | "FileTree"
             | "DataGrid" | "Dock" | "DockPanel" => (Some(fill), Some(fill)),
             "Icon" => (

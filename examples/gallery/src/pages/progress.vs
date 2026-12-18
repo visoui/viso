@@ -1,10 +1,16 @@
 // Progress: bars and rings that show how far work has come, spinners that
-// say it is happening, skeletons that hold a layout's place, and a timeline
-// of the steps an order goes through.
+// say it is happening, skeletons that hold a layout's place, a timeline
+// of the steps an order goes through, and a recording's waveform beside a
+// voice heard.
 
 import gallery::Route
 import viso::time
 import kit::{Page, Sample, Readout, Note, Filled, Outlined, percent}
+
+// A voice message's samples, loud in the middle.
+fn message() -> List<F32> {
+    [0.05, -0.1, 0.2, -0.3, 0.15, -0.4, 0.55, -0.35, 0.6, -0.7, 0.45, -0.8, 0.9, -0.65, 0.7, -0.5, 0.85, -0.95, 0.6, -0.45, 0.75, -0.6, 0.5, -0.4, 0.3, -0.55, 0.35, -0.25, 0.4, -0.2, 0.15, -0.3, 0.25, -0.1, 0.12, -0.05]
+}
 
 // Where step `at` of an order stands while it is at step `stage`.
 fn stage_state(at: U32, stage: U32) -> TimelineState {
@@ -17,6 +23,8 @@ export component ProgressPage {
     state loading = true
     state pulse = false
     state stage: U32 = 2
+    state played: F32 = 0.3
+    state heard: F32 = 0.0
 
     // How the skeletons move: a band of light sweeping them, or a fade.
     computed shimmer: ShimmerLook = if pulse { ShimmerLook::pulse } else { ShimmerLook::wave }
@@ -154,6 +162,33 @@ export component ProgressPage {
                     Skeleton { look: shimmer; width: 96dp; height: 64dp }
                     Skeleton { look: shimmer; width: 160dp; height: 12dp }
                     Skeleton { shape: circle; look: shimmer; width: 24dp; height: 24dp }
+                }
+            }
+            Sample {
+                title: "Waveform and voice"
+                caption: "A Waveform draws a recording's envelope as bars, the part played lit; seekable, a press or a drag seeks and the arrow keys step, writing played back. A VoiceWave's bars swell with the level of a voice heard and ripple while it speaks, settling to dots in silence."
+                Row {
+                    width: fill
+                    gap: 12dp
+                    align: center
+                    Waveform(message()) {
+                        width: fill
+                        height: 40dp
+                        label: "Voice message"
+                        seekable: true
+                        bind played <=> played
+                    }
+                    Readout { label: "played"; value: percent(played as F64) }
+                }
+                Row {
+                    gap: 12dp
+                    align: center
+                    VoiceWave(heard) { bars: 7; label: "Listening" }
+                    Slider {
+                        width: 220dp
+                        semantics.label: "Voice level"
+                        bind value <=> heard
+                    }
                 }
             }
         }

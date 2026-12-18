@@ -1,6 +1,6 @@
 // A form: each field's issue a computed value, the submit disabled until
 // the form is complete and valid, errors in live regions, and the submit a
-// task the page waits on.
+// task the page waits on; and a property inspector editing a card.
 
 import gallery::Route
 import viso::time
@@ -71,10 +71,63 @@ export component FormsPage {
     state form: Signup = Signup {}
     state phase: Phase = editing
     state tries = 0
+    state card: List<InspectorProperty> = [
+        InspectorProperty {
+            key: "title",
+            name: "Title",
+            value: PropertyValue::text("Hello"),
+            group: "Text"
+        },
+        InspectorProperty {
+            key: "size",
+            name: "Size",
+            value: PropertyValue::number { value: 18.0, min: 10.0, max: 40.0 },
+            group: "Text"
+        },
+        InspectorProperty {
+            key: "bold",
+            name: "Bold",
+            value: PropertyValue::flag(false),
+            group: "Text"
+        },
+        InspectorProperty {
+            key: "align",
+            name: "Align",
+            value: PropertyValue::choice { options: ["Start", "Center", "End"] },
+            group: "Layout"
+        },
+        InspectorProperty {
+            key: "ink",
+            name: "Color",
+            value: PropertyValue::color(#3b6cf0),
+            group: "Layout"
+        },
+    ]
+    state last_edit = "none"
 
     computed complete: Bool = form.name != "" && form.email != "" && form.password != "" && form.confirm != "" && form.terms
     computed valid: Bool = complete && name_issue(form) == "" && email_issue(form) == "" && password_issue(form) == "" && confirm_issue(form) == ""
     computed sending: Bool = phase == Phase::sending
+    computed card_title: String = match card[0].value {
+        PropertyValue::text(t) => t
+        _ => ""
+    }
+    computed card_size: F64 = match card[1].value {
+        PropertyValue::number { value, .. } => value
+        _ => 18.0
+    }
+    computed card_bold: Bool = match card[2].value {
+        PropertyValue::flag(on) => on
+        _ => false
+    }
+    computed card_align: U32 = match card[3].value {
+        PropertyValue::choice { chosen, .. } => chosen
+        _ => 0
+    }
+    computed card_ink: Color = match card[4].value {
+        PropertyValue::color(c) => c
+        _ => #3b6cf0
+    }
 
     // Sending the form takes a moment; the first try fails, so the error
     // path shows too.
@@ -195,7 +248,10 @@ export component FormsPage {
                                     Text("Team")
                                 }
                             }
-                            CheckBox("I accept the terms") { enabled: !sending; bind checked <=> form.terms }
+                            CheckBox("I accept the terms") {
+                                enabled: !sending
+                                bind checked <=> form.terms
+                            }
                             Wrap {
                                 gap: 12dp
                                 row_gap: 12dp
@@ -227,7 +283,44 @@ export component FormsPage {
                     Readout { label: "complete"; value: if complete { "yes" } else { "no" } }
                     Readout { label: "valid"; value: if valid { "yes" } else { "no" } }
                 }
-                Note { text: "The first submit fails on purpose, to show the error path; the second succeeds." }
+                Note {
+                    text: "The first submit fails on purpose, to show the error path; the second succeeds."
+                }
+            }
+            Sample {
+                title: "Property inspector"
+                caption: "A PropertyInspector edits named properties in groups, each by the control its kind takes: a switch, a number field within its range, a text field, a select, a colour picker. Bound, it writes the properties back as each is edited, and edited reports the edit alone."
+                Wrap {
+                    width: fill
+                    gap: 16dp
+                    row_gap: 16dp
+                    PropertyInspector {
+                        width: 340dp
+                        name_width: 72dp
+                        bind properties <=> card
+                        on edited(e) { last_edit = e.key }
+                    }
+                    Column {
+                        width: 240dp
+                        height: 120dp
+                        justify: center
+                        align: match card_align {
+                            1 => center
+                            2 => end
+                            _ => start
+                        }
+                        padding: 16dp
+                        corner_radius: 10dp
+                        background: theme.colors.surface
+                        border: { width: 1dp, color: theme.colors.outline }
+                        Text(card_title) {
+                            font_size: card_size as F32 * 1sp
+                            font_weight: if card_bold { bold } else { regular }
+                            color: card_ink
+                        }
+                    }
+                }
+                Readout { label: "last edit"; value: last_edit }
             }
         }
     }

@@ -547,6 +547,24 @@ pub fn chord_keys(chord: &Value) -> Option<(Key, Modifiers)> {
     Some((key, held))
 }
 
+/// The prelude `KeyChord` of `key` held with `modifiers`, as
+/// [`chord_keys`] reads it back: Command on Apple platforms and Control
+/// elsewhere is `primary`; the Windows key off Apple platforms has no place.
+pub fn chord_value(key: Key, modifiers: Modifiers) -> Value {
+    let apple = viso_ui::primary_is_logo();
+    record([
+        self::key(key, false),
+        Value::bool(if apple {
+            modifiers.logo
+        } else {
+            modifiers.control
+        }),
+        Value::bool(modifiers.shift),
+        Value::bool(modifiers.alt),
+        Value::bool(apple && modifiers.control),
+    ])
+}
+
 /// The key that types `c` unshifted on a US layout.
 fn char_key(c: char) -> Option<Key> {
     if c.is_ascii_lowercase() {

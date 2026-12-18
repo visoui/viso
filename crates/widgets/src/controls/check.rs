@@ -35,6 +35,8 @@ pub(crate) const INK: Rgba = ColorToken::Foreground.rgba();
 pub(crate) struct Check<'a> {
     pub shape: CheckShape,
     pub caption: &'a str,
+    /// Whether the caption shows beside the mark; hidden, it only names it.
+    pub shown: bool,
     pub checked: bool,
     pub size: Sizing,
     pub color: Rgba,
@@ -75,7 +77,12 @@ impl Check<'_> {
             style: BoxStyle::NONE,
         });
         let caption = Mnemonic::of(self.caption);
-        cx.text_request(node, caption.label().color(self.color).request());
+        let request = if self.shown {
+            caption.label().color(self.color).request()
+        } else {
+            Mnemonic::of("").label().color(self.color).request()
+        };
+        cx.text_request(node, request);
         cx.check_mark(
             node,
             CheckMark {

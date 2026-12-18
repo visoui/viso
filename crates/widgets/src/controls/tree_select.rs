@@ -333,6 +333,7 @@ impl Component for TreeSelect {
         let name = self.label.clone();
         let roots = Rc::clone(&self.roots);
         let p = Rc::clone(&picker);
+        let named = first.clone();
         popup()
             .handle(handle)
             .anchor(move |cx| {
@@ -345,7 +346,9 @@ impl Component for TreeSelect {
                 );
                 cx.semantics(
                     flat.node,
-                    Semantics::role(Role::Button).with_label(name.as_str()),
+                    Semantics::role(Role::Button)
+                        .with_label(name.as_str())
+                        .with_value(named.as_str()),
                 );
                 c.set(Some((flat.node.id(), flat.text)));
             })

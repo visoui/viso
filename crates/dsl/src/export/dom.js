@@ -1981,6 +1981,637 @@ const paletting = (el) => {
     close();
   });
 };
+// The standard Rust widgets the page script builds whole, by the set the
+// export names each by: `make` builds its element once, `set` shows one of
+// its own properties.
+const KITS = {};
+const kit = (el, set) => {
+  if (el.$kit) return;
+  el.$kit = KITS[set];
+  el.$kit.make(el);
+};
+const tell = (el, name, detail) => el.dispatchEvent(new CustomEvent(name, { detail }));
+// A hotkey editor: a button showing its chord the way the platform writes
+// it, or None. A press, Enter or Space starts recording; the next key
+// pressed (a modifier alone does not count) becomes its chord, a
+// `viso-hotkey` of the `KeyChord`. Escape while recording keeps the old
+// chord, Backspace or Delete clears it, a `viso-hotkey` of null; the focus
+// leaving stops recording.
+const PUNCTUATION = { Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/" };
+const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", "OS", "AltGraph"]);
+// The `Key` of `e` as a US layout types it unshifted, or null.
+const keyOfCode = (e) => {
+  const c = e.code;
+  if (/^Key[A-Z]$/.test(c)) return { t: 0, f: [BigInt(c.charCodeAt(3) + 32)] };
+  if (/^Digit[0-9]$/.test(c)) return { t: 0, f: [BigInt(c.charCodeAt(5))] };
+  if (c in PUNCTUATION) return { t: 0, f: [BigInt(PUNCTUATION[c].codePointAt(0))] };
+  const at = CHORD_KEYS.indexOf(e.key);
+  if (at > 0) return BigInt(at);
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.key)) return { t: 15, f: [BigInt(e.key.slice(1))] };
+  return null;
+};
+KITS.hotkey = {
+  make(el) {
+    el.$chord = null;
+    el.$recording = false;
+    el.$name = "Shortcut";
+    el.setAttribute("role", "button");
+    el.tabIndex = 0;
+    el.$show = () => {
+      const spelled = el.$chord ? chordOf(el.$chord) : null;
+      const shown = el.$recording ? "Type a shortcut…" : spelled ? chordText(spelled) : "None";
+      el.textContent = shown;
+      el.toggleAttribute("data-recording", el.$recording);
+      el.setAttribute("aria-label", el.$name);
+      el.setAttribute("aria-description", shown);
+    };
+    const record = (on) => {
+      if (el.$recording === on) return;
+      el.$recording = on;
+      el.$show();
+    };
+    el.addEventListener("click", () => {
+      record(true);
+      el.focus();
+    });
+    el.addEventListener("blur", () => record(false));
+    el.addEventListener("keydown", (e) => {
+      if (!el.$recording) {
+        if ((e.key === "Enter" || e.key === " ") && !e.repeat) {
+          e.preventDefault();
+          record(true);
+        }
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat || MODIFIER_KEYS.has(e.key)) return;
+      const bare = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+      if (bare && e.key === "Escape") return record(false);
+      if (bare && (e.key === "Backspace" || e.key === "Delete")) {
+        el.$chord = null;
+        record(false);
+        return tell(el, "viso-hotkey", null);
+      }
+      const key = keyOfCode(e);
+      if (key === null) return;
+      const primary = apple ? e.metaKey : e.ctrlKey;
+      el.$chord = rec([key, bool(primary), bool(e.shiftKey), bool(e.altKey), bool(apple && e.ctrlKey)]);
+      record(false);
+      tell(el, "viso-hotkey", el.$chord);
+    });
+    el.$show();
+  },
+  set(el, v, name) {
+    if (name === "chord") el.$chord = v;
+    else if (name === "label") el.$name = text(v) || "Shortcut";
+    el.$show();
+  },
+};
+// A tree select: a field naming the leaf chosen by its path ("Fruit /
+// Apple"), or its placeholder, and a panel below it of the tree's rows,
+// its entries flat as a file tree's. A press, Enter, Space or Down opens
+// the panel, the folders down to the leaf chosen open; a folder row folds
+// or shows its children, a leaf row chooses itself, closes the panel and
+// reports a `viso-tree-choose` of its key. Up and Down walk the rows that
+// show, Right opens a folder or steps in, Left shuts one or steps out,
+// Home and End go to the ends; Escape, Tab or a press outside close it.
+KITS.treeSelect = {
+  make(el) {
+    el.$entries = [];
+    el.$chosen = null;
+    el.$placeholder = "Choose…";
+    el.$name = null;
+    const open = new Set();
+    let cursor = null, rows = [];
+    const id = (k) => String(k);
+    const field = node("button");
+    field.type = "button";
+    field.className = "vx-tree-select-field";
+    field.setAttribute("aria-haspopup", "tree");
+    field.setAttribute("aria-expanded", "false");
+    const panel = node("div");
+    panel.className = "vx-tree-select-panel vx-popover";
+    panel.popover = "manual";
+    panel.setAttribute("role", "tree");
+    el.replaceChildren(field, panel);
+    const byKey = () => new Map(el.$entries.map((e) => [id(e.f[0]), e]));
+    const folder = (e) => truth(e?.f[3] ?? null);
+    const parentOf = (e) => (e.f[2] === null || e.f[2] === undefined ? null : id(e.f[2]));
+    // The key of the folder `k` is in, or null.
+    const up = (all, k) => { const e = all.get(k); return e ? parentOf(e) : null; };
+    const shown = () => panel.matches(":popover-open");
+    el.$show = () => {
+      const all = byKey(), names = [];
+      for (let k = el.$chosen, seen = 0; all.has(k) && seen < all.size; seen++, k = up(all, k)) names.unshift(text(all.get(k).f[1]));
+      field.textContent = names.length ? names.join(" / ") : el.$placeholder;
+      field.classList.toggle("vx-tree-select-none", !names.length);
+      attr(field, "aria-label", el.$name);
+      attr(panel, "aria-label", el.$name);
+    };
+    const render = () => {
+      const all = byKey(), kids = new Map(), roots = [];
+      for (const e of el.$entries) {
+        const p = parentOf(e);
+        if (p === null) roots.push(e);
+        else if (folder(all.get(p))) (kids.get(p) ?? kids.set(p, []).get(p)).push(e);
+      }
+      const out = [], stack = roots.map((e) => [e, 0]).reverse();
+      while (stack.length) {
+        const [e, depth] = stack.pop();
+        out.push([e, depth]);
+        const k = id(e.f[0]);
+        if (folder(e) && open.has(k)) stack.push(...(kids.get(k) ?? []).map((c) => [c, depth + 1]).reverse());
+      }
+      rows = out.map(([e]) => id(e.f[0]));
+      if (!rows.includes(cursor)) cursor = rows[0] ?? null;
+      panel.replaceChildren(...out.map(([e, depth]) => {
+        const k = id(e.f[0]), dir = folder(e);
+        const row = node("div");
+        row.className = "vx-tree-row";
+        row.setAttribute("role", "treeitem");
+        row.tabIndex = k === cursor ? 0 : -1;
+        row.dataset.key = k;
+        row.setAttribute("aria-level", String(depth + 1));
+        row.style.paddingInlineStart = `${depth * 16 + 4}px`;
+        if (dir) row.setAttribute("aria-expanded", String(open.has(k)));
+        else row.setAttribute("aria-selected", String(k === el.$chosen));
+        const mark = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        mark.setAttribute("class", "vx-tree-chevron");
+        mark.setAttribute("viewBox", "0 0 16 16");
+        mark.setAttribute("aria-hidden", "true");
+        if (dir) P.icon(mark, open.has(k) ? 5 : 7);
+        const words = node("span");
+        words.textContent = text(e.f[1]);
+        row.append(mark, words);
+        return row;
+      }));
+    };
+    const focusCursor = () => panel.querySelector(`[data-key="${CSS.escape(cursor ?? "")}"]`)?.focus();
+    const place = () => {
+      if (!shown()) return;
+      const a = field.getBoundingClientRect();
+      panel.style.minWidth = a.width + "px";
+      const { x, y } = against(a, panel.getBoundingClientRect(), 1, 4, getComputedStyle(el).direction === "rtl");
+      panel.style.left = x + "px";
+      panel.style.top = y + "px";
+    };
+    const show = (on, focus) => {
+      if (on === shown()) return;
+      field.setAttribute("aria-expanded", String(on));
+      if (!on) {
+        panel.hidePopover();
+        if (focus) field.focus();
+        return;
+      }
+      const all = byKey();
+      for (let k = up(all, el.$chosen), seen = 0; k !== null && seen < all.size; seen++, k = up(all, k)) open.add(k);
+      cursor = all.has(el.$chosen) ? el.$chosen : null;
+      render();
+      panel.showPopover();
+      place();
+      focusCursor();
+    };
+    const fold = (k, on) => {
+      if (on) open.add(k);
+      else open.delete(k);
+      cursor = k;
+      render();
+      focusCursor();
+    };
+    const take = (k) => {
+      const e = byKey().get(k);
+      if (!e) return;
+      if (folder(e)) return fold(k, !open.has(k));
+      el.$chosen = k;
+      el.$show();
+      show(false, true);
+      tell(el, "viso-tree-choose", BigInt(k));
+    };
+    field.addEventListener("click", () => show(!shown(), true));
+    field.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" && !shown()) {
+        e.preventDefault();
+        show(true);
+      }
+    });
+    panel.addEventListener("click", (e) => {
+      const row = e.target.closest?.(".vx-tree-row");
+      if (row) take(row.dataset.key);
+    });
+    panel.addEventListener("keydown", (e) => {
+      const at = rows.indexOf(cursor), all = byKey(), now = all.get(cursor);
+      const go = (to) => {
+        cursor = rows[Math.min(Math.max(to, 0), rows.length - 1)] ?? null;
+        render();
+        focusCursor();
+      };
+      if (e.key === "Escape" || e.key === "Tab") show(false, true);
+      else if (e.key === "ArrowDown") go(at + 1);
+      else if (e.key === "ArrowUp") go(at - 1);
+      else if (e.key === "Home") go(0);
+      else if (e.key === "End") go(rows.length - 1);
+      else if (e.key === "ArrowRight" && folder(now)) {
+        if (!open.has(cursor)) fold(cursor, true);
+        else if (up(all, rows[at + 1]) === cursor) go(at + 1);
+      } else if (e.key === "ArrowLeft" && now) {
+        if (folder(now) && open.has(cursor)) fold(cursor, false);
+        else if (parentOf(now) !== null) go(rows.indexOf(parentOf(now)));
+      } else if ((e.key === "Enter" || e.key === " ") && cursor !== null) take(cursor);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (shown() && !el.contains(e.target)) show(false);
+    }, true);
+    addEventListener("scroll", place, true);
+    el.$render = () => { if (shown()) render(); };
+    el.$show();
+  },
+  set(el, v, name) {
+    if (name === "entries") el.$entries = v ?? [];
+    else if (name === "selected") el.$chosen = v === null ? null : String(v);
+    else if (name === "placeholder") el.$placeholder = text(v) || "Choose…";
+    else if (name === "label") el.$name = v === null || v === "" ? null : text(v);
+    el.$show();
+    el.$render();
+  },
+};
+// A transfer: two lists side by side, each a column of rows under its
+// title, and between them a button moving the rows marked across to the
+// right and one moving them back. A press, Enter or Space marks or clears
+// a row; Up and Down walk a list. Each move reports a `viso-transfer` of
+// the places of the items on the right, in order.
+KITS.transfer = {
+  make(el) {
+    el.$items = [];
+    el.$right = new Set();
+    el.$marked = new Set();
+    el.$titles = ["Available", "Chosen"];
+    const side = (right) => {
+      const list = node("div");
+      list.className = "vx-transfer-list";
+      list.setAttribute("role", "listbox");
+      list.setAttribute("aria-multiselectable", "true");
+      const title = node("div");
+      title.className = "vx-transfer-title";
+      const rows = node("div");
+      rows.className = "vx-transfer-rows";
+      list.append(title, rows);
+      list.$right = right;
+      return list;
+    };
+    const lists = [side(false), side(true)];
+    const moves = node("div");
+    moves.className = "vx-transfer-moves";
+    const across = node("button"), back = node("button");
+    across.type = back.type = "button";
+    across.className = back.className = "vx-transfer-move";
+    across.textContent = "›";
+    back.textContent = "‹";
+    moves.append(across, back);
+    el.replaceChildren(lists[0], moves, lists[1]);
+    el.$render = () => {
+      lists.forEach((list, s) => {
+        const [title, rows] = list.children;
+        title.textContent = el.$titles[s];
+        list.setAttribute("aria-label", el.$titles[s]);
+        const focus = document.activeElement?.closest?.(".vx-transfer-row");
+        const kept = focus && rows.contains(focus) ? focus.dataset.at : null;
+        rows.replaceChildren(...el.$items.flatMap((item, i) => {
+          if (el.$right.has(i) !== list.$right) return [];
+          const row = node("div");
+          row.className = "vx-transfer-row";
+          row.setAttribute("role", "option");
+          row.tabIndex = -1;
+          row.dataset.at = String(i);
+          row.setAttribute("aria-selected", String(el.$marked.has(i)));
+          row.textContent = item;
+          return [row];
+        }));
+        const first = rows.querySelector(kept === null ? ".vx-transfer-row" : `[data-at="${kept}"]`) ?? rows.firstElementChild;
+        if (first) first.tabIndex = 0;
+        if (kept !== null) first?.focus();
+      });
+      const marked = (right) => [...el.$marked].some((i) => el.$right.has(i) === right);
+      across.disabled = !marked(false);
+      back.disabled = !marked(true);
+      across.setAttribute("aria-label", "Move to the right");
+      back.setAttribute("aria-label", "Move to the left");
+    };
+    const move = (right) => {
+      const going = [...el.$marked].filter((i) => el.$right.has(i) !== right);
+      if (!going.length) return;
+      for (const i of going) {
+        if (right) el.$right.add(i);
+        else el.$right.delete(i);
+        el.$marked.delete(i);
+      }
+      el.$render();
+      tell(el, "viso-transfer", [...el.$right].sort((a, b) => a - b).map(BigInt));
+    };
+    across.addEventListener("click", () => move(true));
+    back.addEventListener("click", () => move(false));
+    const mark = (row) => {
+      const i = Number(row.dataset.at);
+      if (el.$marked.has(i)) el.$marked.delete(i);
+      else el.$marked.add(i);
+      row.focus();
+      el.$render();
+    };
+    for (const list of lists) {
+      list.addEventListener("click", (e) => {
+        const row = e.target.closest?.(".vx-transfer-row");
+        if (row) mark(row);
+      });
+      list.addEventListener("keydown", (e) => {
+        const row = e.target.closest?.(".vx-transfer-row");
+        if (!row) return;
+        const all = [...list.querySelectorAll(".vx-transfer-row")], at = all.indexOf(row);
+        const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[e.key];
+        if (e.key === "Enter" || e.key === " ") mark(row);
+        else if (to !== undefined) {
+          const next = all[Math.min(Math.max(to, 0), all.length - 1)];
+          row.tabIndex = -1;
+          next.tabIndex = 0;
+          next.focus();
+        } else return;
+        e.preventDefault();
+      });
+    }
+    el.$render();
+  },
+  set(el, v, name) {
+    if (name === "items") {
+      el.$items = (v ?? []).map(text);
+      const len = el.$items.length;
+      el.$right = new Set([...el.$right].filter((i) => i < len));
+      el.$marked = new Set([...el.$marked].filter((i) => i < len));
+    } else if (name === "right") {
+      el.$right = new Set((v ?? []).map(Number).filter((i) => i >= 0 && i < el.$items.length));
+    } else if (name === "left_title") el.$titles[0] = text(v) || "Available";
+    else if (name === "right_title") el.$titles[1] = text(v) || "Chosen";
+    el.$render();
+  },
+};
+// A property inspector: its properties in groups under their headings,
+// each row a name beside the editor its value takes — a switch for a flag,
+// a number field within its range by its step, a text field, a select of
+// its choices, a colour input. Each edit reports a `viso-properties` of
+// every property, the one edited holding its new value, and a
+// `viso-property-edit` of the edit alone; the properties written back
+// equal, it is not built again, so an editor keeps the focus.
+const hexOf = (v) => "#" + (Number(BigInt.asUintN(32, v ?? 0n)) >>> 8).toString(16).padStart(6, "0");
+KITS.inspector = {
+  make(el) {
+    el.$props = [];
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-label", "Properties");
+    const edit = (i, value) => {
+      const p = el.$props[i];
+      el.$props = el.$props.map((q, j) => (j === i ? { ...q, f: [q.f[0], q.f[1], value, q.f[3]] } : q));
+      tell(el, "viso-properties", el.$props);
+      tell(el, "viso-property-edit", rec([p.f[0], value]));
+    };
+    const editor = (i, name, v) => {
+      const [first, ...rest] = v.f;
+      let input;
+      if (v.t === 0) {
+        input = node("input");
+        input.type = "checkbox";
+        input.setAttribute("role", "switch");
+        input.className = "vx-switch";
+        input.checked = truth(first);
+        input.addEventListener("change", () => edit(i, { t: 0, f: [bool(input.checked)] }));
+      } else if (v.t === 1) {
+        const [min, max, step] = rest.map(Number);
+        input = node("input");
+        input.type = "number";
+        Object.assign(input, { min, max, step, value: String(Number(first)) });
+        input.addEventListener("change", () => {
+          const n = Number(input.value);
+          if (!Number.isFinite(n)) return;
+          const kept = Math.min(Math.max(n, min), max);
+          if (kept !== n) input.value = String(kept);
+          edit(i, { t: 1, f: [kept, min, max, step] });
+        });
+      } else if (v.t === 2) {
+        input = node("input");
+        input.type = "text";
+        input.value = text(first);
+        input.addEventListener("input", () => edit(i, { t: 2, f: [input.value] }));
+      } else if (v.t === 3) {
+        input = node("select");
+        (first ?? []).forEach((o, at) => input.append(Object.assign(node("option"), { value: String(at), textContent: text(o) })));
+        input.selectedIndex = Number(rest[0] ?? 0n);
+        input.addEventListener("change", () => edit(i, { t: 3, f: [first, BigInt(input.selectedIndex)] }));
+      } else {
+        input = node("input");
+        input.type = "color";
+        input.value = hexOf(first);
+        const alpha = BigInt.asUintN(8, first ?? 255n);
+        input.addEventListener("input", () => {
+          const rgb = BigInt(parseInt(input.value.slice(1), 16) || 0);
+          edit(i, { t: 4, f: [(rgb << 8n) | alpha] });
+        });
+      }
+      input.classList.add("vx-inspector-editor");
+      input.setAttribute("aria-label", name);
+      return input;
+    };
+    el.$render = () => {
+      const out = [];
+      let group = "";
+      el.$props.forEach((p, i) => {
+        const [, name, value, g] = p.f;
+        if (text(g) !== group) {
+          group = text(g);
+          if (group) {
+            const h = node("div");
+            h.className = "vx-inspector-group";
+            h.setAttribute("role", "heading");
+            h.setAttribute("aria-level", "3");
+            h.textContent = group;
+            out.push(h);
+          }
+        }
+        const row = node("div");
+        row.className = "vx-inspector-row";
+        const label = node("span");
+        label.className = "vx-inspector-name";
+        label.textContent = text(name);
+        row.append(label, editor(i, text(name), value));
+        out.push(row);
+      });
+      el.replaceChildren(...out);
+    };
+  },
+  set(el, v, name) {
+    if (name === "name_width") return el.style.setProperty("--vx-inspector-names", (v === null ? 120 : Number(v)) + "px");
+    if (name !== "properties") return;
+    const next = v ?? [];
+    if (el.$built && $.eq(next, el.$props)) return;
+    el.$built = true;
+    el.$props = next;
+    el.$render();
+  },
+};
+// A waveform: the envelope of its samples as bars `bar` wide and `gap`
+// apart (none wide: a filled envelope), the part played lit. Seekable, it
+// is a slider: a press or a drag seeks to the point under the pointer,
+// Left and Right step by a twentieth, Page Up and Page Down by a fifth,
+// Home and End go to the ends, each a `viso-seek` of the part played.
+const SVG = "http://www.w3.org/2000/svg";
+KITS.wave = {
+  make(el) {
+    el.$samples = [];
+    el.$played = 0;
+    el.$bar = 2;
+    el.$gap = 2;
+    el.$name = "Waveform";
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("class", "vx-wave-bars");
+    svg.setAttribute("aria-hidden", "true");
+    el.replaceChildren(svg);
+    let bars = [];
+    const light = () => {
+      const lit = el.$played * bars.length;
+      bars.forEach((b, i) => b.setAttribute("class", i + 0.5 < lit ? "vx-wave-played" : "vx-wave-track"));
+      const seekable = el.hasAttribute("data-seekable");
+      attr(el, "role", seekable ? "slider" : "img");
+      attr(el, "tabindex", seekable ? "0" : null);
+      attr(el, "aria-label", el.$name);
+      for (const [a, n] of [["aria-valuemin", 0], ["aria-valuemax", 1], ["aria-valuenow", el.$played]]) attr(el, a, seekable ? String(n) : null);
+      attr(el, "aria-valuetext", seekable ? Math.round(el.$played * 100) + "%" : null);
+    };
+    el.$draw = () => {
+      const w = el.clientWidth, h = el.clientHeight, s = el.$samples, n = s.length;
+      const bar = el.$bar, pitch = bar > 0 ? bar + Math.max(el.$gap, 0) : 1;
+      const columns = Math.max(Math.floor(w / pitch), 0);
+      svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+      const rtl = getComputedStyle(el).direction === "rtl", mid = h / 2;
+      bars = [];
+      for (let c = 0; n && c < columns; c++) {
+        const from = Math.floor((c * n) / columns), to = Math.min(Math.max(Math.floor(((c + 1) * n) / columns), from + 1), n);
+        let lo = Infinity, hi = -Infinity;
+        for (let i = from; i < to; i++) {
+          const v = Math.min(Math.max(Number(s[i]) || 0, -1), 1);
+          lo = Math.min(lo, v);
+          hi = Math.max(hi, v);
+        }
+        const x = (rtl ? columns - 1 - c : c) * pitch;
+        const r = document.createElementNS(SVG, "rect");
+        if (bar > 0) {
+          const tall = Math.min(Math.max(Math.max(Math.abs(lo), Math.abs(hi)) * h, bar), h);
+          Object.entries({ x, y: mid - tall / 2, width: bar, height: tall, rx: bar / 2 }).forEach(([k, v]) => r.setAttribute(k, String(v)));
+        } else {
+          const top = mid - hi * mid, bottom = mid - lo * mid;
+          Object.entries({ x, y: top, width: 1, height: Math.max(bottom - top, 1) }).forEach(([k, v]) => r.setAttribute(k, String(v)));
+        }
+        bars.push(r);
+      }
+      svg.replaceChildren(...bars);
+      light();
+    };
+    el.$light = light;
+    const seek = (f) => {
+      const to = Math.min(Math.max(f, 0), 1);
+      if (to === el.$played) return;
+      el.$played = to;
+      light();
+      tell(el, "viso-seek", to);
+    };
+    const at = (e) => {
+      const r = el.getBoundingClientRect(), f = (e.clientX - r.left) / Math.max(r.width, 1);
+      return getComputedStyle(el).direction === "rtl" ? 1 - f : f;
+    };
+    el.addEventListener("pointerdown", (e) => {
+      if (!el.hasAttribute("data-seekable") || e.button !== 0) return;
+      el.setPointerCapture?.(e.pointerId);
+      el.focus();
+      seek(at(e));
+    });
+    el.addEventListener("pointermove", (e) => {
+      if (el.hasPointerCapture?.(e.pointerId)) seek(at(e));
+    });
+    el.addEventListener("keydown", (e) => {
+      if (!el.hasAttribute("data-seekable")) return;
+      const rtl = getComputedStyle(el).direction === "rtl" ? -1 : 1;
+      const by = { ArrowRight: 0.05 * rtl, ArrowLeft: -0.05 * rtl, ArrowUp: 0.05, ArrowDown: -0.05, PageUp: 0.2, PageDown: -0.2 }[e.key];
+      if (by !== undefined) seek(el.$played + by);
+      else if (e.key === "Home") seek(0);
+      else if (e.key === "End") seek(1);
+      else return;
+      e.preventDefault();
+    });
+    new ResizeObserver(() => el.$draw()).observe(el);
+  },
+  set(el, v, name) {
+    if (name === "samples") el.$samples = v ?? [];
+    else if (name === "played") {
+      el.$played = Math.min(Math.max(Number(v ?? 0), 0), 1) || 0;
+      return el.$light();
+    } else if (name === "seekable") attr(el, "data-seekable", truth(v) ? "" : null);
+    else if (name === "bar") el.$bar = Math.max(Number(v ?? 2), 0);
+    else if (name === "gap") el.$gap = Math.max(Number(v ?? 2), 0);
+    else if (name === "tint") return (el.style.color = v === null ? "" : color(v));
+    else if (name === "label") el.$name = text(v) || "Waveform";
+    el.$draw();
+  },
+};
+// A voice wave: a row of rounded bars swelling with the level of a voice
+// heard and rippling while it speaks, settling to dots in silence; still
+// where the reader asks for less motion.
+const VOICE_RISE = 0.05, VOICE_FALL = 0.18, SILENT = 1e-3;
+KITS.voice = {
+  make(el) {
+    el.$level = 0;
+    el.$shown = 0;
+    el.$time = 0;
+    el.setAttribute("role", "img");
+    el.setAttribute("aria-label", "Voice");
+    let last = null, frame = 0;
+    const still = matchMedia("(prefers-reduced-motion: reduce)");
+    el.$paint = () => {
+      const bars = [...el.children], n = bars.length, h = el.clientHeight;
+      bars.forEach((b, i) => {
+        const w = b.offsetWidth || 1;
+        const shape = 0.35 + 0.65 * Math.sin(((i + 0.5) / n) * Math.PI);
+        const ripple = 0.65 + 0.35 * Math.sin(el.$time * (7 + (i % 3)) + i * 2.399);
+        b.style.height = Math.min(Math.max(el.$shown * shape * ripple * h, w), h) + "px";
+      });
+    };
+    const tick = (now) => {
+      frame = 0;
+      const dt = last === null ? 0 : Math.min((now - last) / 1000, 0.1);
+      last = now;
+      const gap = el.$level - el.$shown, tau = gap > 0 ? VOICE_RISE : VOICE_FALL;
+      el.$shown = Math.abs(gap) < SILENT ? el.$level : el.$shown + gap * (1 - Math.exp(-dt / tau));
+      if (!still.matches) el.$time += dt;
+      el.$paint();
+      if (el.isConnected && (el.$level > SILENT || el.$shown > SILENT)) frame = requestAnimationFrame(tick);
+      else last = null;
+    };
+    el.$kick = () => {
+      if (!frame) frame = requestAnimationFrame(tick);
+    };
+    el.$bars = (n) => {
+      el.replaceChildren(...Array.from({ length: Math.max(n, 1) }, () => Object.assign(node("span"), { className: "vx-voice-bar" })));
+      el.style.setProperty("--vx-voice-bars", String(Math.max(n, 1)));
+      el.$paint();
+    };
+    el.$bars(5);
+  },
+  set(el, v, name) {
+    if (name === "level") {
+      el.$level = Math.min(Math.max(Number(v ?? 0), 0), 1) || 0;
+      el.$kick();
+    } else if (name === "bars") el.$bars(Number(v ?? 5n));
+    else if (name === "tint") el.style.color = v === null ? "" : color(v);
+    else if (name === "label") el.setAttribute("aria-label", text(v) || "Voice");
+  },
+};
 // A file tree: its entries, flat, laid out as the rows its open folders
 // show, each indented by its depth and a folder's chevron opening or
 // closing it. A press selects a row (Shift a range and the primary modifier
@@ -3549,6 +4180,12 @@ const P = {
     } else if (name === "open") el.$show(truth(v));
     else if (name === "placeholder") el.querySelector(".vx-palette-field").placeholder = text(v) || "Type a command";
     else if (name === "label") el.$name(v === null ? null : text(v));
+  },
+  // One of the own properties of a standard Rust widget the page script
+  // builds whole, `set` naming which.
+  kit(el, v, set, name) {
+    kit(el, set);
+    el.$kit.set(el, v, name);
   },
   // One of a file tree's: its entries, the keys selected, the folders open,
   // whether several can be selected, or its name.
@@ -5168,6 +5805,10 @@ const listen = (el, route, capture, control, fire) => {
       el.addEventListener("viso-tree-open", (e) => fire(e.detail), capture);
       el.addEventListener("viso-grid-sort", (e) => fire(e.detail), capture);
       el.addEventListener("viso-palette-open", (e) => fire(e.detail), capture);
+      el.addEventListener("viso-hotkey", (e) => fire(e.detail), capture);
+      el.addEventListener("viso-transfer", (e) => fire(e.detail), capture);
+      el.addEventListener("viso-properties", (e) => fire(e.detail), capture);
+      el.addEventListener("viso-seek", (e) => fire(e.detail), capture);
     }
     else if (control === CONTROL.Tour) {
       touring(el);
@@ -5281,6 +5922,7 @@ const listen = (el, route, capture, control, fire) => {
     el.addEventListener("viso-tree-activate", (e) => fire(e.detail), capture);
     el.addEventListener("viso-grid-activate", (e) => fire(e.detail), capture);
     el.addEventListener("viso-palette-run", (e) => fire(e.detail), capture);
+    el.addEventListener("viso-property-edit", (e) => fire(e.detail), capture);
   } else if (route === 10 && control === CONTROL.SearchField) {
     searching(el);
     el.addEventListener("viso-submit", () => fire(null), capture);
@@ -5303,6 +5945,7 @@ const listen = (el, route, capture, control, fire) => {
   } else if (route === 11 && control === CONTROL.Rust) {
     el.addEventListener("viso-tree-select", (e) => fire(e.detail), capture);
     el.addEventListener("viso-grid-select", (e) => fire(e.detail), capture);
+    el.addEventListener("viso-tree-choose", (e) => fire(e.detail), capture);
   } else if (route === 20 && control === CONTROL.Rust) {
     el.addEventListener("viso-tree-load", (e) => fire(e.detail), capture);
   } else if (route === 11 && control === CONTROL.AdaptiveNavigation) {

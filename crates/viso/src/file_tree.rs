@@ -160,7 +160,7 @@ fn entry(value: &Value) -> Option<Entry> {
 /// the order they come. A key given twice names the later entry; an entry
 /// whose folder is missing, or is a file, is left out. Walks with its own
 /// stack, so a deep tree does not recurse.
-fn roots(entries: &Value) -> Vec<TreeNode> {
+pub(crate) fn roots(entries: &Value) -> Vec<TreeNode> {
     let Value::List(entries) = entries else {
         return Vec::new();
     };

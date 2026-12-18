@@ -152,6 +152,9 @@ pub(super) enum Wire {
     /// Makes the element a command palette, showing first what the view
     /// fixes.
     Palette(Vec<(&'static str, String)>),
+    /// Makes the element the standard Rust widget the script's set names (a
+    /// hotkey editor, a tree select, …), showing first what the view fixes.
+    Kit(&'static str, Vec<(&'static str, String)>),
     /// Makes the element a dock, showing first the layout the view fixes:
     /// its panels in splits and tab groups that tabs and bars rearrange.
     Dock(Vec<(&'static str, String)>),
@@ -306,6 +309,9 @@ pub(super) enum Prop {
     /// One of a command palette's: its commands, whether it shows, what its
     /// empty field shows, or its name.
     Palette(&'static str),
+    /// One of the own properties of the standard Rust widget the script's
+    /// set (the first) names.
+    Kit(&'static str, &'static str),
     /// A dock's `layout` or `label`.
     Dock(&'static str),
     /// A dock panel's title.
@@ -3249,6 +3255,29 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         wires.push(Wire::Palette(fixed));
     }
 
+    /// Writes one of the standard Rust widgets the page script builds whole
+    /// from its properties, `kit` saying which.
+    fn kit(
+        &mut self,
+        kit: &'static Kit,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push(kit.class.to_owned());
+        let set = kit.set;
+        let fixed = self.rust_parts(
+            control,
+            wires,
+            at,
+            kit.properties,
+            |name| Prop::Kit(set, name),
+            kit.routes,
+        );
+        wires.push(Wire::Kit(set, fixed));
+    }
+
     /// A standard Rust widget's own properties, named `names` in the
     /// schema's order and shown as `prop` says: those the view fixes as
     /// script, the rest wired; and its events, each at its place, heard on
@@ -3259,7 +3288,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         wires: &mut Vec<Wire>,
         at: TextRange,
         names: &[&'static str],
-        prop: fn(&'static str) -> Prop,
+        prop: impl Fn(&'static str) -> Prop,
         routes: &[EventRoute],
     ) -> Vec<(&'static str, String)> {
         let Some(rust) = control.rust.as_deref() else {
@@ -4473,7 +4502,12 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             match node.type_name.as_str() {
                 "FileTree" => self.file_tree(control, el, wires, at),
                 "CommandPalette" => self.command_palette(control, el, wires, at),
-                _ => self.data_grid(control, el, wires, at),
+                "DataGrid" => self.data_grid(control, el, wires, at),
+                _ => {
+                    if let Some(kit) = kit_of(node) {
+                        self.kit(kit, control, el, wires, at);
+                    }
+                }
             }
         }
         match control.kind {
@@ -7069,14 +7103,86 @@ const GRID_PROPERTIES: [&str; 4] = ["rows", "columns", "selected", "label"];
 /// A command palette's own properties, in the schema's order.
 const PALETTE_PROPERTIES: [&str; 4] = ["commands", "open", "placeholder", "label"];
 
-/// Whether `node` is the standard file tree, data grid or command palette,
-/// which the page script builds.
+/// One of the standard Rust widgets the page script builds whole from its
+/// properties.
+struct Kit {
+    /// Its type's name.
+    name: &'static str,
+    /// The page script's name for it, which `kit` makes and `P.kit` shows.
+    set: &'static str,
+    /// Its element's class.
+    class: &'static str,
+    /// Its own properties, in the schema's order.
+    properties: &'static [&'static str],
+    /// The route each of its events, in the schema's order, is heard on.
+    routes: &'static [EventRoute],
+}
+
+/// The standard Rust widgets the page script builds whole.
+const KITS: [Kit; 6] = [
+    Kit {
+        name: "HotkeyEditor",
+        set: "hotkey",
+        class: "vx-hotkey",
+        properties: &["chord", "label"],
+        routes: &[EventRoute::Changed],
+    },
+    Kit {
+        name: "TreeSelect",
+        set: "treeSelect",
+        class: "vx-tree-select",
+        properties: &["entries", "selected", "placeholder", "label"],
+        routes: &[EventRoute::SelectedChanged],
+    },
+    Kit {
+        name: "Transfer",
+        set: "transfer",
+        class: "vx-transfer",
+        properties: &["items", "right", "left_title", "right_title"],
+        routes: &[EventRoute::Changed],
+    },
+    Kit {
+        name: "PropertyInspector",
+        set: "inspector",
+        class: "vx-inspector",
+        properties: &["properties", "name_width"],
+        routes: &[EventRoute::Changed, EventRoute::Submitted],
+    },
+    Kit {
+        name: "Waveform",
+        set: "wave",
+        class: "vx-wave",
+        properties: &[
+            "samples", "played", "seekable", "bar", "gap", "tint", "label",
+        ],
+        routes: &[EventRoute::Changed],
+    },
+    Kit {
+        name: "VoiceWave",
+        set: "voice",
+        class: "vx-voice",
+        properties: &["level", "bars", "tint", "label"],
+        routes: &[],
+    },
+];
+
+/// The standard Rust widget `node` is that the page script builds whole
+/// from its properties, if it is one.
+fn kit_of(node: &UiNode) -> Option<&'static Kit> {
+    if node.control != ControlKind::Rust {
+        return None;
+    }
+    KITS.iter().find(|kit| kit.name == node.type_name)
+}
+
+/// Whether `node` is a standard Rust widget the page script builds: a file
+/// tree, a data grid, a command palette or one of the [`KITS`].
 fn standard_rust(node: &UiNode) -> bool {
     node.control == ControlKind::Rust
-        && matches!(
+        && (matches!(
             node.type_name.as_str(),
             "FileTree" | "DataGrid" | "CommandPalette"
-        )
+        ) || kit_of(node).is_some())
 }
 
 /// What a standard document's source reads as: `markdown` or `html`; none

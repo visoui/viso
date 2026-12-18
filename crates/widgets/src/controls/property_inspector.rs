@@ -3,10 +3,11 @@
 //!
 //! Each row is a name beside its editor: a toggle for a flag, a number field
 //! for a number (within its range, by its step), a text field for text, a
-//! select for one of several choices, a color picker for a color. Groups have
-//! headings. Every edit fires `on_change` with the property's key and its new
-//! [`PropertyValue`]; the editors keep their own state, so an edit repaints
-//! its own control alone. Each editor is labelled by its row's name.
+//! select for one of several choices, a swatch for a color that opens a color
+//! picker in a popover. Groups have headings. Every edit fires `on_change`
+//! with the property's key and its new [`PropertyValue`]; the editors keep
+//! their own state, so an edit repaints its own control alone. Each editor is
+//! labelled by its row's name.
 //!
 //! ```
 //! use viso_widgets::{property_inspector, PropertyValue};
@@ -32,17 +33,18 @@
 //! inspector.build(&mut cx);
 //! ```
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use viso_ui::{
     Align, Axis, BoxStyle, BuildCx, ColorToken, Component, EventCx, FlexStyle, Inset, Justify,
-    Length, Rgba, Role, Semantics, Sizing,
+    LeafStyle, Length, NodeId, Rgba, Role, Semantics, Sizing, StateValue,
 };
 
 use super::color_picker::color_picker;
 use super::number_field::number_field;
-use super::pressable::stack;
+use super::popup::{PopupHandle, popover};
+use super::pressable::{action, on_press_keys, outlined, stack};
 use super::select::{select, select_option};
 use super::text_input::text_input;
 use super::toggle::toggle;
@@ -53,7 +55,7 @@ type OnChange = Rc<RefCell<Option<Box<dyn FnMut(&mut EventCx<'_>, &str, &Propert
 /// A property's value, which picks its editor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PropertyValue {
-    /// A flag, edited by a toggle.
+    /// A flag, edited by a toggle with no caption of its own.
     Bool(bool),
     /// A number within `min..=max`, stepped by `step`, edited by a number
     /// field.
@@ -67,7 +69,7 @@ pub enum PropertyValue {
     Text(String),
     /// One of `options`, edited by a select.
     Choice { options: Vec<String>, chosen: usize },
-    /// A color, edited by a color picker.
+    /// A color, edited by a color picker its swatch opens.
     Color(Rgba),
 }
 
@@ -223,6 +225,7 @@ impl PropertyInspector {
         match value {
             PropertyValue::Bool(on) => {
                 toggle(name)
+                    .caption_hidden()
                     .on(*on)
                     .on_change(move |ev, on| report(&c, ev, &k, PropertyValue::Bool(on)))
                     .build(cx);
@@ -281,12 +284,77 @@ impl PropertyInspector {
                     })
                     .build(cx);
             }
-            PropertyValue::Color(color) => {
-                color_picker(name)
-                    .value(*color)
-                    .on_change(move |ev, color| report(&c, ev, &k, PropertyValue::Color(color)))
-                    .build(cx);
+            &PropertyValue::Color(color) => {
+                color_well(cx, name, color, move |ev, color| {
+                    report(&c, ev, &k, PropertyValue::Color(color))
+                });
             }
         }
     }
+}
+
+/// A swatch of `color` that opens a picker of it in a popover below, the
+/// swatch showing each colour picked; `on_change` hears each.
+fn color_well(
+    cx: &mut BuildCx<'_>,
+    name: &str,
+    color: Rgba,
+    on_change: impl FnMut(&mut EventCx<'_>, Rgba) + 'static,
+) {
+    let revision = cx.state(StateValue::Int(0));
+    let shown = Rc::new(Cell::new(color));
+    let handle: PopupHandle = cx.handle();
+    let swatch: Rc<Cell<Option<NodeId>>> = Rc::new(Cell::new(None));
+    let on_change = Rc::new(RefCell::new(on_change));
+    let (s, named) = (Rc::clone(&swatch), name.to_owned());
+    let (picker, now) = (name.to_owned(), Rc::clone(&shown));
+    popover()
+        .handle(handle)
+        .anchor(move |cx| {
+            let node = cx.leaf(LeafStyle {
+                size: Sizing::fixed(44.0, 24.0),
+                style: outlined(color, 6.0, 1.0, ColorToken::Foreground.alpha(0.25)),
+            });
+            on_press_keys(cx, node, action(move |ev| handle.toggle(ev)), None, |_| {
+                false
+            });
+            cx.semantics(node, well_semantics(&named, color));
+            s.set(Some(node.id()));
+        })
+        .content(move |cx| {
+            let (f, now) = (Rc::clone(&on_change), Rc::clone(&now));
+            color_picker(picker.as_str())
+                .value(color)
+                .on_change(move |ev, color| {
+                    now.set(color);
+                    let rev = match ev.get(revision) {
+                        Some(StateValue::Int(n)) => n,
+                        _ => 0,
+                    };
+                    ev.set(revision, StateValue::Int(rev.wrapping_add(1)));
+                    (f.borrow_mut())(ev, color);
+                })
+                .build(cx);
+        })
+        .build(cx);
+    let Some(node) = swatch.get() else {
+        return;
+    };
+    let name = name.to_owned();
+    cx.structure(|s| {
+        s.store.add_structure_hook(node, [revision], move |s, _| {
+            let color = shown.get();
+            s.store.set_fill(node, color);
+            s.store.set_semantics(node, well_semantics(&name, color));
+        });
+    });
+}
+
+/// What a colour swatch reports: a button named `name` holding `color` as
+/// hex.
+fn well_semantics(name: &str, color: Rgba) -> Semantics {
+    let rgb = (color.to_packed() >> 8) & 0xFF_FFFF;
+    Semantics::role(Role::Button)
+        .with_label(name)
+        .with_value(format!("#{rgb:06X}"))
 }

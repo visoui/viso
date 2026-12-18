@@ -183,6 +183,10 @@ impl Component for HotkeyEditor {
             Role::Button,
             action(move |ev| {
                 ev.set(recording, StateValue::Bool(true));
+                // A click records too, so the keys must come here.
+                if let Some(node) = ev.node() {
+                    ev.request_focus(node);
+                }
             }),
             keys,
         );

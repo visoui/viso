@@ -1,5 +1,6 @@
 // Choices among options: a segmented control, a select, a multi-select,
-// and combo boxes whose lists filter as one types.
+// combo boxes whose lists filter as one types, a tree select and a
+// transfer between two lists.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note}
@@ -16,6 +17,24 @@ fn toppings() -> List<String> {
     ["Basil", "Mushroom", "Olive", "Onion", "Pepper", "Pineapple", "Tomato"]
 }
 
+// A tree of food, flat as a file tree's entries: each names its folder.
+fn foods() -> List<TreeEntry> {
+    [
+        TreeEntry { key: 1, label: "Fruit", folder: true },
+        TreeEntry { key: 2, label: "Apple", parent: Some(1) },
+        TreeEntry { key: 3, label: "Pear", parent: Some(1) },
+        TreeEntry { key: 4, label: "Citrus", parent: Some(1), folder: true },
+        TreeEntry { key: 5, label: "Lemon", parent: Some(4) },
+        TreeEntry { key: 6, label: "Vegetables", folder: true },
+        TreeEntry { key: 7, label: "Leek", parent: Some(6) },
+        TreeEntry { key: 8, label: "Carrot", parent: Some(6) },
+    ]
+}
+
+fn people() -> List<String> {
+    ["Ada", "Grace", "Linus", "Margaret", "Ken", "Barbara"]
+}
+
 fn views() -> List<String> {
     ["Day", "Week", "Month", "Year"]
 }
@@ -27,6 +46,8 @@ export component ChoicesPage {
     state topped: List<U32> = [0, 6]
     state fruit = ""
     state tag = ""
+    state food: Option<I64> = None
+    state team: List<I64> = [1, 4]
 
     computed view_name: String = match views().get(view_at as I64) {
         Some(name) => name
@@ -117,6 +138,33 @@ export component ChoicesPage {
                     Readout { label: "fruit"; value: if fruit == "" { "none" } else { fruit } }
                     Readout { label: "tag"; value: if tag == "" { "none" } else { tag } }
                 }
+            }
+            Sample {
+                title: "Tree select"
+                caption: "A TreeSelect chooses one leaf of a tree. Its field names the leaf by its path; its popup folds the folders, Right and Left opening and shutting them. The entries are flat, as a FileTree's, each naming its folder; selected is the key of the leaf chosen."
+                TreeSelect {
+                    label: "Food"
+                    placeholder: "Choose a food"
+                    entries: foods()
+                    bind selected <=> food
+                }
+                Readout {
+                    label: "food key"
+                    value: match food {
+                        Some(k) => "{k}"
+                        None => "none"
+                    }
+                }
+            }
+            Sample {
+                title: "Transfer"
+                caption: "A Transfer moves items between two lists: a press, Enter or Space marks a row, and the buttons between move the marked rows across. right holds the places of the items on the right, in order."
+                Transfer(people()) {
+                    left_title: "People"
+                    right_title: "Team"
+                    bind right <=> team
+                }
+                Readout { label: "team"; value: "{team.len()} of {people().len()}" }
             }
         }
     }

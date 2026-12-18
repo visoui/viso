@@ -450,6 +450,9 @@ fn mount(
                         Prop::Tree(name) => format!("P.tree({el}, {value}, \"{name}\")"),
                         Prop::Grid(name) => format!("P.grid({el}, {value}, \"{name}\")"),
                         Prop::Palette(name) => format!("P.palette({el}, {value}, \"{name}\")"),
+                        Prop::Kit(set, name) => {
+                            format!("P.kit({el}, {value}, \"{set}\", \"{name}\")")
+                        }
                         Prop::Dock(name) => format!("P.dock({el}, {value}, \"{name}\")"),
                         Prop::DockTitle => format!("P.dockTitle({el}, {value})"),
                         Prop::Document(name) => {
@@ -642,6 +645,12 @@ fn mount(
                         let _ = writeln!(out, "  P.palette({el}, {js}, \"{name}\");");
                     }
                 }
+                Wire::Kit(set, fixed) => {
+                    let _ = writeln!(out, "  kit({el}, \"{set}\");");
+                    for (name, js) in fixed {
+                        let _ = writeln!(out, "  P.kit({el}, {js}, \"{set}\", \"{name}\");");
+                    }
+                }
                 Wire::Dock(fixed) => {
                     let _ = writeln!(out, "  docking({el});");
                     for (name, js) in fixed {
@@ -824,6 +833,7 @@ pub(super) fn roots(page: &Lowered, eval: &Eval<'_>) -> BTreeSet<FuncId> {
                     | Wire::Tree(_)
                     | Wire::Grid(_)
                     | Wire::Palette(_)
+                    | Wire::Kit(..)
                     | Wire::Dock(_)
                     | Wire::Document
                     | Wire::Placeholder

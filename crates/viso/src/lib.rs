@@ -53,6 +53,7 @@ mod font_files;
 mod footprint;
 #[cfg(feature = "headless")]
 mod headless;
+mod hotkey_editor;
 #[cfg(any(feature = "hot-reload", feature = "headless"))]
 mod inspect;
 mod markup;
@@ -63,6 +64,8 @@ pub mod picture;
 mod places;
 mod playback;
 mod profile;
+mod property_inspector;
+mod rebuild;
 #[cfg(any(feature = "headless", feature = "hot-reload"))]
 mod scenario;
 pub mod services;
@@ -74,7 +77,10 @@ mod text_content;
 mod text_harness;
 mod text_worker;
 pub mod time;
+mod transfer;
+mod tree_select;
 mod videos;
+mod waves;
 pub use videos::cameras;
 
 #[cfg(feature = "hot-reload")]
@@ -138,6 +144,12 @@ pub mod __private {
         crate::file_tree::FILE_TREE,
         crate::data_grid::DATA_GRID,
         crate::command_palette::COMMAND_PALETTE,
+        crate::hotkey_editor::HOTKEY_EDITOR,
+        crate::tree_select::TREE_SELECT,
+        crate::transfer::TRANSFER,
+        crate::property_inspector::PROPERTY_INSPECTOR,
+        crate::waves::WAVEFORM,
+        crate::waves::VOICE_WAVE,
     ];
 
     /// The standard Rust widgets a development build links whatever its

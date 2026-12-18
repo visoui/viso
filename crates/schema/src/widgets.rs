@@ -948,6 +948,70 @@ const COMMAND_PALETTE_EVENTS: &[WidgetEvent] = &[
     WidgetEvent::new("open_changed", "Bool"),
     WidgetEvent::new("triggered", "String"),
 ];
+/// A hotkey editor's own: the chord it holds, written back as the user
+/// records one; its name.
+const HOTKEY_EDITOR: &[WidgetProperty] = &[
+    two_way("chord", "Option<KeyChord>"),
+    prop("label", "String").localizable(),
+];
+/// The chord recorded, `None` once cleared.
+const HOTKEY_EDITOR_EVENTS: &[WidgetEvent] =
+    &[WidgetEvent::new("chord_changed", "Option<KeyChord>")];
+/// A tree select's own: its entries, flat as a file tree's; the leaf
+/// chosen, written back as the user chooses one; what it shows with none;
+/// its name.
+const TREE_SELECT: &[WidgetProperty] = &[
+    prop("entries", "List<TreeEntry>"),
+    two_way("selected", "Option<I64>"),
+    prop("placeholder", "String").localizable(),
+    prop("label", "String").localizable(),
+];
+/// The key of the leaf chosen.
+const TREE_SELECT_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("selected_changed", "Option<I64>")];
+/// A transfer's own: its items; those on the right, by their place among
+/// the items, written back as the user moves them; its lists' titles.
+const TRANSFER: &[WidgetProperty] = &[
+    prop("items", "List<String>").primary(),
+    two_way("right", "List<I64>"),
+    prop("left_title", "String").localizable(),
+    prop("right_title", "String").localizable(),
+];
+/// The items on the right after a move.
+const TRANSFER_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("right_changed", "List<I64>")];
+/// A property inspector's own: its properties, written back as each is
+/// edited; the width of its names' column.
+const PROPERTY_INSPECTOR: &[WidgetProperty] = &[
+    two_way("properties", "List<InspectorProperty>"),
+    prop("name_width", "Dp"),
+];
+/// The properties after an edit, and the edit alone.
+const PROPERTY_INSPECTOR_EVENTS: &[WidgetEvent] = &[
+    WidgetEvent::new("properties_changed", "List<InspectorProperty>"),
+    WidgetEvent::new("edited", "PropertyEdit"),
+];
+/// A waveform's own: the samples it draws the envelope of; how much has
+/// played, written back as the user seeks; whether a press or a key
+/// seeks; its bars' width and gap (none for a filled envelope); its
+/// played part's tint; its name.
+const WAVEFORM: &[WidgetProperty] = &[
+    prop("samples", "List<F32>").primary(),
+    two_way("played", "F32"),
+    prop("seekable", "Bool"),
+    prop("bar", "Dp"),
+    prop("gap", "Dp"),
+    prop("tint", "Option<Color>"),
+    prop("label", "String").localizable(),
+];
+/// Where a seek went, `0` to `1`.
+const WAVEFORM_EVENTS: &[WidgetEvent] = &[WidgetEvent::new("played_changed", "F32")];
+/// A voice wave's own: the level it hears, `0` to `1`; its bars; their
+/// tint; its name.
+const VOICE_WAVE: &[WidgetProperty] = &[
+    prop("level", "F32").primary(),
+    prop("bars", "U16"),
+    prop("tint", "Option<Color>"),
+    prop("label", "String").localizable(),
+];
 /// Each carries its new value: the keys selected, the folders open, the
 /// file opened, the folder whose entries are asked for.
 const FILE_TREE_EVENTS: &[WidgetEvent] = &[
@@ -1189,6 +1253,22 @@ pub const STANDARD: &[NativeWidget] = &[
     NativeWidget::rust("CommandPalette")
         .properties(&[COMMAND_PALETTE])
         .events(&[COMMAND_PALETTE_EVENTS]),
+    NativeWidget::rust("HotkeyEditor")
+        .properties(&[HOTKEY_EDITOR])
+        .events(&[HOTKEY_EDITOR_EVENTS]),
+    NativeWidget::rust("TreeSelect")
+        .properties(&[TREE_SELECT])
+        .events(&[TREE_SELECT_EVENTS]),
+    NativeWidget::rust("Transfer")
+        .properties(&[TRANSFER])
+        .events(&[TRANSFER_EVENTS]),
+    NativeWidget::rust("PropertyInspector")
+        .properties(&[PROPERTY_INSPECTOR])
+        .events(&[PROPERTY_INSPECTOR_EVENTS]),
+    NativeWidget::rust("Waveform")
+        .properties(&[WAVEFORM])
+        .events(&[WAVEFORM_EVENTS]),
+    NativeWidget::rust("VoiceWave").properties(&[VOICE_WAVE]),
     layout(
         "TextInput",
         WidgetNode::Leaf,

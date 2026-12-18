@@ -596,26 +596,6 @@ fn the_command_palette_finds_and_runs_a_command() {
     assert_eq!(readout(&app, "ruler"), "shown");
     assert!(!shows(&app, "View: Toggle Ruler"), "closed by the pick");
     // Its own shortcut runs a command anywhere in the window.
-    let apple = viso::platform::primary_is_logo();
-    let chord = |code: KeyCode, shift: bool| {
-        let modifiers = Modifiers {
-            logo: apple,
-            control: !apple,
-            shift,
-            ..Modifiers::default()
-        };
-        let raw = |pressed| {
-            RawEvent::Key(RawKey {
-                window: WIN,
-                code,
-                logical: code.us_char(),
-                pressed,
-                repeat: false,
-                modifiers,
-            })
-        };
-        [raw(true), raw(false)]
-    };
     script.extend(chord(KeyCode::B, true));
     script.extend(settle());
     let app = drive(&script);
@@ -623,6 +603,156 @@ fn the_command_palette_finds_and_runs_a_command() {
     script.extend(chord(KeyCode::K, false));
     script.extend(settle());
     assert!(shows(&drive(&script), "Edit: Cut"), "Ctrl+K opens it");
+}
+
+/// A press and release of `code` with the platform's primary modifier, and
+/// Shift if `shift`.
+fn chord(code: KeyCode, shift: bool) -> [RawEvent; 2] {
+    let apple = viso::platform::primary_is_logo();
+    let modifiers = Modifiers {
+        logo: apple,
+        control: !apple,
+        shift,
+        ..Modifiers::default()
+    };
+    let raw = |pressed| {
+        RawEvent::Key(RawKey {
+            window: WIN,
+            code,
+            logical: code.us_char(),
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+    };
+    [raw(true), raw(false)]
+}
+
+/// The shown node `label` names that takes the focus, a control rather
+/// than its caption, else any shown node it names.
+fn control(app: &DrivenApp<Gallery>, label: &str) -> NodeId {
+    fn walk(store: &NodeStore, id: NodeId, label: &str, focusable: bool) -> Option<NodeId> {
+        if store.hidden(id) {
+            return None;
+        }
+        if store.semantics(id).and_then(|s| s.label.as_deref()) == Some(label)
+            && (!focusable || store.focusable(id))
+        {
+            return Some(id);
+        }
+        let kids: Vec<_> = store.arena().children(id).collect();
+        kids.into_iter()
+            .find_map(|kid| walk(store, kid, label, focusable))
+    }
+    let (store, root) = (app.store(), app.root().expect("mounted"));
+    walk(store, root, label, true)
+        .or_else(|| walk(store, root, label, false))
+        .unwrap_or_else(|| panic!("nothing shown is labelled `{label}`"))
+}
+
+/// The script so far, then a click on the control labelled `label`.
+fn then_press(script: &mut Vec<RawEvent>, label: &str) {
+    let app = drive(script);
+    let r = app.store().world(control(&app, label));
+    script.extend(click((r.x + r.w * 0.5, r.y + r.h * 0.5)));
+}
+
+/// What the control labelled `label` reports as its value.
+fn value_of(app: &DrivenApp<Gallery>, label: &str) -> String {
+    app.store()
+        .semantics(control(app, label))
+        .and_then(|s| s.value.clone())
+        .unwrap_or_default()
+}
+
+/// The shortcut editor records the chord that opens the command palette,
+/// and Backspace clears it back to the default.
+#[test]
+fn the_shortcut_editor_rebinds_the_command_palette() {
+    let mut script = opened("menus", 1180, 1600);
+    assert_eq!(readout(&drive(&script), "palette shortcut"), "set");
+    then_press(&mut script, "Palette shortcut");
+    script.extend(chord(KeyCode::J, false));
+    script.extend(settle());
+    let app = drive(&script);
+    shoot(&app, "shortcut-editor");
+    assert!(
+        value_of(&app, "Palette shortcut").ends_with('J'),
+        "{}",
+        value_of(&app, "Palette shortcut")
+    );
+    script.extend(chord(KeyCode::J, false));
+    script.extend(settle());
+    assert!(
+        shows(&drive(&script), "Edit: Cut"),
+        "the new chord opens it"
+    );
+    script.extend(key(KeyCode::Escape));
+    then_press(&mut script, "Palette shortcut");
+    script.extend(key(KeyCode::Backspace));
+    let app = drive(&script);
+    assert_eq!(readout(&app, "palette shortcut"), "default");
+    assert_eq!(value_of(&app, "Palette shortcut"), "None");
+}
+
+/// The tree select opens a folder and chooses a leaf of it; the transfer
+/// moves a marked person onto the team.
+#[test]
+fn the_tree_select_chooses_a_leaf_and_the_transfer_moves_a_person() {
+    let mut script = opened("choices", 1180, 2200);
+    let app = drive(&script);
+    assert_eq!(readout(&app, "food key"), "none");
+    assert_eq!(readout(&app, "team"), "2 of 6");
+    then_press(&mut script, "Food");
+    then_press(&mut script, "Vegetables");
+    then_press(&mut script, "Leek");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "food key"), "7");
+    assert_eq!(value_of(&app, "Food"), "Vegetables / Leek");
+    then_press(&mut script, "Ada");
+    then_press(&mut script, "Move to the right");
+    let app = drive(&script);
+    shoot(&app, "tree-select-transfer");
+    assert_eq!(readout(&app, "team"), "3 of 6");
+}
+
+/// The waveform seeks to the point pressed and steps with the arrow keys;
+/// the voice wave is shown beside the slider that sets its level.
+#[test]
+fn the_waveform_seeks_where_it_is_pressed() {
+    let mut script = opened("progress", 1180, 2000);
+    let app = drive(&script);
+    assert_eq!(readout(&app, "played"), "30%");
+    assert!(shows(&app, "Listening"), "the voice wave");
+    let r = app.store().world(control(&app, "Voice message"));
+    script.extend(click((r.x + r.w * 0.75, r.y + r.h * 0.5)));
+    let app = drive(&script);
+    assert_eq!(readout(&app, "played"), "75%");
+    script.extend(key(KeyCode::Right));
+    let app = drive(&script);
+    shoot(&app, "waveform");
+    assert_eq!(readout(&app, "played"), "80%");
+}
+
+/// The property inspector's edits restyle the card beside it, each
+/// reported by its key.
+#[test]
+fn the_property_inspector_edits_the_card() {
+    let mut script = opened("forms", 1180, 2200);
+    let app = drive(&script);
+    assert!(shows(&app, "Hello"), "the card's title");
+    assert_eq!(readout(&app, "last edit"), "none");
+    then_press(&mut script, "Bold");
+    assert_eq!(readout(&drive(&script), "last edit"), "bold");
+    then_type(&mut script, "Title", "!");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "last edit"), "title");
+    assert!(!shows(&app, "Hello"), "the title retyped");
+    assert_eq!(value_of(&app, "Color"), "#3B6CF0", "a swatch of the colour");
+    then_press(&mut script, "Color");
+    let app = drive(&script);
+    shoot(&app, "property-inspector");
+    assert!(shows(&app, "Hue"), "the swatch opens its picker");
 }
 
 /// The country select opens its list, and the option pressed is what the

@@ -393,6 +393,27 @@ export record PaletteCommand {
     shortcut: Option<KeyChord> = None
     enabled: Bool = true
 }
+// What a `PropertyInspector` property holds, which picks its editor: a
+// toggle, a number field within `min..=max` stepping by `step`, a text
+// field, a select of `options`, a color picker.
+export enum PropertyValue {
+    flag(Bool)
+    number { value: F64; min: F64 = 0.0; max: F64 = 100.0; step: F64 = 1.0 }
+    text(String)
+    choice { options: List<String>; chosen: U32 = 0 }
+    color(Color)
+}
+// A property of a `PropertyInspector`: the key its edits carry, the name
+// its row shows, what it holds, and the group it is headed under (a run of
+// properties of one group shares a heading; none for `""`).
+export record InspectorProperty {
+    key: String
+    name: String
+    value: PropertyValue
+    group: String = ""
+}
+// An edit of a `PropertyInspector`: the property's key and its new value.
+export record PropertyEdit { key: String; value: PropertyValue }
 // An entry of a `FileTree`: its key, what its row shows, the folder it
 // stands in (`None` for a root), whether it is a folder, and, for a folder
 // with no entries yet, whether they come only when it first opens (`load`).

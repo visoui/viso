@@ -278,6 +278,9 @@ class Store {
   paletting(el) {
     paletting(el);
   }
+  kit(el, set) {
+    kit(el, set);
+  }
   docking(el) {
     docking(el);
   }
@@ -415,6 +418,7 @@ export const show = {
   tree: P.tree,
   grid: P.grid,
   palette: P.palette,
+  kit: P.kit,
   document: P.document,
   skeleton: P.skeleton,
   loading: P.loading,

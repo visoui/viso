@@ -152,6 +152,7 @@ impl Component for CheckBox {
         Check {
             shape: CheckShape::Box,
             caption: &self.label,
+            shown: true,
             checked: self.checked,
             size: self.style.size,
             color: self.style.color,
