@@ -296,6 +296,15 @@ mod player {
         }
         #[cfg(not(any(target_vendor = "apple", target_os = "windows")))]
         {
+            // GStreamer is opened at run time: a system without it plays
+            // nothing, and these tests have no player to test.
+            if matches!(
+                VideoPlayer::open(&clip()),
+                Err(viso_media::VideoError::Unsupported)
+            ) {
+                println!("no GStreamer here: skipped");
+                return;
+            }
             pictures_come_as_planes_until_one_is_copied_then_as_rows();
             println!("test pictures_come_as_planes_until_one_is_copied_then_as_rows ... ok");
         }

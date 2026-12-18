@@ -301,7 +301,10 @@ fn check_common<G: XrBackend>(gpu: &G, seen: &Seen, rgba: bool, upright: bool) {
 
 #[test]
 fn a_session_draws_its_eyes_and_reads_its_controllers() {
-    let mut gpu = Gles3Backend::new();
+    let Some(mut gpu) = Gles3Backend::try_new() else {
+        eprintln!("no GLES driver; skipped");
+        return;
+    };
     let mut xr = match Xr::new(&mut gpu, &XrOptions::default()) {
         Ok(xr) => xr,
         Err(e) if skipped(&e) => {

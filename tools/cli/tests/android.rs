@@ -22,6 +22,7 @@ fn viso(home: &Path, args: &[&str]) -> Output {
         .env("HOME", home)
         .env_remove("ANDROID_HOME")
         .env_remove("ANDROID_SDK_ROOT")
+        .env_remove("ANDROID_NDK_HOME")
         .env_remove("CI")
         .output()
         .unwrap()
@@ -340,11 +341,18 @@ fn adb_runs_the_sdks_adb_with_its_arguments_on_a_profiles_emulator() {
             .args(args)
             .env("VISO_HOME", &home)
             .env("ANDROID_HOME", &sdk)
+            // The fake SDK's NDK, not a runner's.
+            .env_remove("ANDROID_NDK_HOME")
             .output()
             .unwrap()
     };
     let out = run(&["android", "adb", "--", "shell", "echo", "--flag"]);
-    assert_eq!(out.status.code(), Some(4), "the exit is adb's");
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "the exit is adb's: {}",
+        text(&out.stderr)
+    );
     assert_eq!(text(&out.stdout), "adb shell echo --flag\n");
     let out = run(&["android", "adb", "--device", "pixel", "logcat", "-d"]);
     assert_eq!(text(&out.stdout), "adb -s emulator-5554 logcat -d\n");

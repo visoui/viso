@@ -570,7 +570,15 @@ fn every_example_app_is_a_project_that_checks() {
         .filter(|dir| !dir.join("Viso.toml").is_file())
         .collect();
     assert!(missing.is_empty(), "no `Viso.toml` in {missing:?}");
+    // An app on viso-ext's plugins finds its native packages through Cargo,
+    // which cannot read them while viso-ext is not checked out beside.
+    let ext = examples.join("../../viso-ext").is_dir();
     for app in &apps {
+        let manifest = fs::read_to_string(app.join("Cargo.toml")).unwrap();
+        if !ext && manifest.contains("viso-ext/") {
+            eprintln!("{}: viso-ext is not here; skipped", app.display());
+            continue;
+        }
         let out = viso(app, &["check"]);
         assert_eq!(
             code(&out),
