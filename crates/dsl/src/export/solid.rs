@@ -791,6 +791,9 @@ impl Jsx<'_> {
                         Prop::Tree(name) => {
                             refs.push(format!("st.effect(() => show.tree(el, {v}, \"{name}\"));"))
                         }
+                        Prop::Grid(name) => {
+                            refs.push(format!("st.effect(() => show.grid(el, {v}, \"{name}\"));"))
+                        }
                         Prop::Skeleton(name) => refs.push(format!(
                             "st.effect(() => show.skeleton(el, {v}, \"{name}\"));"
                         )),
@@ -985,6 +988,12 @@ impl Jsx<'_> {
                     refs.push("st.treeing(el);".to_owned());
                     for (name, js) in fixed {
                         refs.push(format!("show.tree(el, {js}, \"{name}\");"));
+                    }
+                }
+                Wire::Grid(fixed) => {
+                    refs.push("st.gridding(el);".to_owned());
+                    for (name, js) in fixed {
+                        refs.push(format!("show.grid(el, {js}, \"{name}\");"));
                     }
                 }
                 Wire::Document => refs.push("st.documenting(el);".to_owned()),

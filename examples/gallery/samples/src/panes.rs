@@ -1,13 +1,9 @@
-//! Panes: a dock, a data grid, a file tree and adaptive navigation.
+//! Panes: a dock.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use viso::ui::{Axis, BuildCx, ColorToken, NodeId, Role, Semantics};
+use viso::widgets::{DockNode, DockTree, PanelKey, dock};
 
-use viso::native::{Value, WidgetEvent, WidgetProperty};
-use viso::ui::{Axis, BuildCx, ColorToken, NodeId, Role, Semantics, SortOrder, StructureCx};
-use viso::widgets::{DockNode, DockTree, PanelKey, data_grid, dock, grid_column};
-
-use crate::kit::{Events, Sample, boxed, centered, int, rebuild, strong, text};
+use crate::kit::{Sample, boxed, centered, strong, text};
 
 /// A pane of `fill` holding its name over a line about it.
 fn pane(cx: &mut BuildCx<'_>, name: &str, about: &str, fill: ColorToken) {
@@ -24,7 +20,7 @@ fn pane(cx: &mut BuildCx<'_>, name: &str, about: &str, fill: ColorToken) {
 pub struct DockSample;
 
 impl Sample for DockSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, _node: NodeId, _events: Events) {
+    fn mount(&mut self, cx: &mut BuildCx<'_>, _node: NodeId) {
         let [files, main, lib, console, problems, outline] = [0, 1, 2, 3, 4, 5].map(PanelKey);
         let tree = DockTree::new(DockNode::split(
             Axis::Row,
@@ -67,108 +63,5 @@ impl Sample for DockSample {
                 pane(cx, "Outline", "fn main", ColorToken::Surface)
             })
             .build(cx);
-    }
-}
-
-pub static GRID_PROPS: [WidgetProperty; 1] = [WidgetProperty::new("rows", "I64")];
-pub static GRID_EVENTS: [WidgetEvent; 1] = [WidgetEvent::new("selected_changed", "I64")];
-
-const NAMES: [&str; 10] = [
-    "Ada", "Brook", "Chen", "Dara", "Emil", "Farah", "Goran", "Hana", "Ivo", "Juno",
-];
-const CITIES: [&str; 8] = [
-    "Lisbon", "Osaka", "Lagos", "Quito", "Oslo", "Perth", "Tunis", "Hanoi",
-];
-const STATUS: [&str; 4] = ["Paid", "Pending", "Shipped", "Refunded"];
-
-/// The rows the grid shows unless its page asks for a number.
-const DEFAULT_ROWS: usize = 1000;
-
-/// The text of data row `row`'s `column`.
-fn order_cell(row: usize, column: usize) -> String {
-    match column {
-        0 => format!("#{:05}", 10_000 + row),
-        1 => format!("{} {}", NAMES[row % 10], NAMES[(row / 10 + 3) % 10]),
-        2 => CITIES[(row * 7 + 3) % 8].to_owned(),
-        3 => format!("{:.2}", order_amount(row)),
-        _ => STATUS[(row * 13 + row / 7) % 4].to_owned(),
-    }
-}
-
-fn order_amount(row: usize) -> f64 {
-    ((row * 7919 + 1543) % 90_000) as f64 / 100.0 + 5.0
-}
-
-/// A grid of generated orders, sortable by its columns, its rows selectable.
-#[derive(Default)]
-pub struct DataGridSample {
-    node: Option<NodeId>,
-    events: Events,
-    rows: usize,
-}
-
-impl DataGridSample {
-    fn make(&self, cx: &mut BuildCx<'_>) {
-        let events = self.events.clone();
-        let rows = self.rows;
-        let order: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new((0..rows).collect()));
-        let (by_text, by_sort, by_select) = (Rc::clone(&order), Rc::clone(&order), order);
-        data_grid(
-            "Orders",
-            rows,
-            vec![
-                grid_column("Order").width(90.0).sortable(),
-                grid_column("Customer").width(150.0).sortable(),
-                grid_column("City").width(110.0).sortable(),
-                grid_column("Amount").width(100.0).align_end().sortable(),
-                grid_column("Status").width(110.0).sortable(),
-            ],
-        )
-        .text(move |row, column| {
-            let data = by_text.borrow().get(row).copied().unwrap_or(row);
-            order_cell(data, column)
-        })
-        .on_sort(move |_ev, column, sort| {
-            let mut order = by_sort.borrow_mut();
-            if column == 3 {
-                order.sort_by(|a, b| order_amount(*a).total_cmp(&order_amount(*b)));
-            } else {
-                order.sort_by_key(|row| order_cell(*row, column));
-            }
-            if sort == SortOrder::Descending {
-                order.reverse();
-            }
-        })
-        .on_select(move |ev, selection| {
-            let row = selection.rows().first().copied();
-            let data = row.map_or(-1, |row| {
-                by_select.borrow().get(row).copied().unwrap_or(row) as i64
-            });
-            events.fire(ev, 0, Value::Int(data));
-        })
-        .build(cx);
-    }
-}
-
-impl Sample for DataGridSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, node: NodeId, events: Events) {
-        self.node = Some(node);
-        self.events = events;
-        self.rows = DEFAULT_ROWS;
-        self.make(cx);
-    }
-
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
-        if property != 0 {
-            return;
-        }
-        let rows = usize::try_from(int(value)).unwrap_or(0);
-        let rows = if rows == 0 { DEFAULT_ROWS } else { rows };
-        if rows != self.rows {
-            self.rows = rows;
-            if let Some(node) = self.node {
-                rebuild(cx, node, |b| self.make(b));
-            }
-        }
     }
 }

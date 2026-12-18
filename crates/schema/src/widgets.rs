@@ -909,6 +909,21 @@ const FILE_TREE: &[WidgetProperty] = &[
     prop("multi", "Bool"),
     prop("label", "String"),
 ];
+/// A data grid's own: its rows, each its cells' text, under its columns;
+/// the rows selected, written back as the user changes them; its name.
+const DATA_GRID: &[WidgetProperty] = &[
+    prop("rows", "List<List<String>>").primary(),
+    prop("columns", "List<GridColumn>"),
+    two_way("selected", "List<I64>"),
+    prop("label", "String"),
+];
+/// Each carries its value: the rows selected, the sort a header asked for,
+/// the cell activated.
+const DATA_GRID_EVENTS: &[WidgetEvent] = &[
+    WidgetEvent::new("selected_changed", "List<I64>"),
+    WidgetEvent::new("sorted", "GridSort"),
+    WidgetEvent::new("activated", "GridCell"),
+];
 /// Each carries its new value: the keys selected, the folders open, the
 /// file opened, the folder whose entries are asked for.
 const FILE_TREE_EVENTS: &[WidgetEvent] = &[
@@ -1144,6 +1159,9 @@ pub const STANDARD: &[NativeWidget] = &[
     NativeWidget::rust("FileTree")
         .properties(&[FILE_TREE])
         .events(&[FILE_TREE_EVENTS]),
+    NativeWidget::rust("DataGrid")
+        .properties(&[DATA_GRID])
+        .events(&[DATA_GRID_EVENTS]),
     layout(
         "TextInput",
         WidgetNode::Leaf,

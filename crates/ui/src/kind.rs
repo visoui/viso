@@ -21,7 +21,7 @@ kinds! {
     Row, Column, Flex, AdaptiveScope, SafeArea, KeyboardAvoiding, BlurView, Wrap, Grid, Stack,
     Absolute, Island, InteractiveViewer, SwipeRow, SwipeActions, DragPreview, ReorderHandle, Scroll,
     Fragment,
-    Text, LinkLabel, Markdown, Html, FileTree, TextInput, NumberField, Button, SplitButton, SpeedDial, Toolbar, Toggle, CheckBox, Chip, Stepper, Slider,
+    Text, LinkLabel, Markdown, Html, FileTree, DataGrid, TextInput, NumberField, Button, SplitButton, SpeedDial, Toolbar, Toggle, CheckBox, Chip, Stepper, Slider,
     Knob, RangeSlider, Rating, Pagination, Breadcrumb, ComboBox, Select, MultiSelect, TagField, Calendar, DatePicker, TimePicker, WheelPicker,
     RangeCalendar, DateRangePicker,
     SearchField, CodeField, ColorPicker, RouterView, Image, Svg, Icon, Video, CameraView,

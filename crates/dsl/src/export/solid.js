@@ -272,6 +272,9 @@ class Store {
   treeing(el) {
     treeing(el);
   }
+  gridding(el) {
+    gridding(el);
+  }
   splitting(el) {
     splitting(el);
   }
@@ -404,6 +407,7 @@ export const show = {
   adaptive: P.adaptive,
   nav: P.nav,
   tree: P.tree,
+  grid: P.grid,
   document: P.document,
   skeleton: P.skeleton,
   loading: P.loading,

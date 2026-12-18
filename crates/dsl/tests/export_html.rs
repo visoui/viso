@@ -4509,6 +4509,77 @@ fn adaptive_navigation_exports_as_a_strip_beside_the_page_selected() {
     );
 }
 
+const ORDERS: &str = r#"
+export component Orders {
+    state rows: List<List<String>> = [
+        ["Ada", "Lisbon", "30"],
+        ["Chen", "Osaka", "4"],
+        ["Brook", "Lagos", "200"],
+    ]
+    state picked: List<I64> = []
+    state sorts = 0
+    state opened: I64 = -1
+    view {
+        Column {
+            DataGrid(rows) {
+                height: 200dp
+                label: "Orders"
+                columns: [
+                    GridColumn { title: "Name", width: 120dp, sortable: true },
+                    GridColumn { title: "City", width: 100dp },
+                    GridColumn { title: "Total", width: 80dp, sortable: true, align: TextAlign::end },
+                ]
+                bind selected <=> picked
+                on sorted(s) { sorts += 1 }
+                on activated(cell) { opened = cell.row }
+            }
+            Button("More") { on click { rows.push(["Abe", "Oslo", "1"]) } }
+            Text("{picked.len()} {sorts} {opened}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn a_data_grid_exports_as_rows_that_sort_select_and_activate() {
+    let page = export(ORDERS, false).unwrap();
+    let index = &page.index;
+    for want in ["vx-data-grid", "role=\"grid\""] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["gridding(", "P.grid("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const grid = document.querySelector(\".vx-data-grid\");\n\
+         const rows = () => [...grid.querySelectorAll(\".vx-grid-row:not(.vx-grid-head)\")].map((r) => r.firstChild.textContent + (r.getAttribute(\"aria-selected\") === \"true\" ? \"*\" : \"\")).join(\",\");\n\
+         const header = (i) => grid.querySelectorAll(\".vx-grid-header\")[i];\n\
+         const row = (name) => [...grid.querySelectorAll(\".vx-grid-row\")].find((r) => r.firstChild.textContent === name);\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{ log.push(rows(), header(2).textContent, getComputedStyle(row(\"Ada\").children[2]).textAlign); row(\"Ada\").click(); }});\n\
+         at(200, () => {{ log.push(rows(), said()); header(2).click(); }});\n\
+         at(300, () => {{ log.push(rows(), header(2).getAttribute(\"aria-sort\"), said()); header(1).click(); header(2).click(); }});\n\
+         at(400, () => {{ log.push(rows(), said()); row(\"Ada\").children[1].dispatchEvent(new MouseEvent(\"click\", {{ bubbles: true, detail: 2 }})); }});\n\
+         at(500, () => {{ log.push(said()); document.querySelector(\".vx-button\").click(); }});\n\
+         at(600, () => {{ log.push(rows()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(&page, &driven, "export-data-grid", &[], chrome);
+    assert!(
+        dom.contains(
+            "data-log=\"Ada,Chen,Brook/Total/end/Ada*,Chen,Brook/1 0 -1/Chen,Ada*,Brook/ascending/1 1 -1/Brook,Ada*,Chen/1 2 -1/1 2 0/Brook,Ada*,Chen,Abe\""
+        ),
+        "{dom}"
+    );
+}
+
 const FILES: &str = r#"
 export component Files {
     state files: List<TreeEntry> = [

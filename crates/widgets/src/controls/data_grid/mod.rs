@@ -67,7 +67,7 @@ use viso_ui::ColorToken;
 use viso_ui::virtual_list::{set_sticky_of, watch_across};
 use viso_ui::{
     AcrossView, BoxStyle, BuildCx, Component, Controls, EventCx, Justify, NodeId, Rgba, Role,
-    Semantics, Sizing, SortOrder, StateId, StateValue, TextAlign, VirtualListStyle,
+    Semantics, Sizing, SortOrder, StateId, StateValue, StateWriter, TextAlign, VirtualListStyle,
 };
 
 pub use selection::{GridRange, GridSelect, GridSelection};
@@ -498,17 +498,18 @@ impl Grid {
         self.starts.borrow().last().copied().unwrap_or(0.0)
     }
 
-    /// Ask the next structure pass to apply `pending`.
-    fn ask(&self, ev: &mut EventCx<'_>, pending: Pending) {
+    /// Ask the next structure pass to apply `pending`; before the grid
+    /// stands, the pass that stands it.
+    fn ask(&self, w: &mut dyn StateWriter, pending: Pending) {
+        self.pending.set(self.pending.get() | pending);
         let Some(built) = self.built.get() else {
             return;
         };
-        self.pending.set(self.pending.get() | pending);
-        let n = match ev.get(built.revision) {
+        let n = match w.read(built.revision) {
             Some(StateValue::Int(n)) => n,
             _ => 0,
         };
-        ev.set(built.revision, StateValue::Int(n.wrapping_add(1)));
+        w.set(built.revision, StateValue::Int(n.wrapping_add(1)));
     }
 
     /// Tell the select handler the selection.
@@ -554,16 +555,24 @@ impl DataGridHandle {
 
     /// Give it `rows` data rows, rebuilding the cells built: the data
     /// changed. A selection past the last row is dropped.
-    pub fn set_rows(self, ev: &mut EventCx<'_>, rows: usize) {
-        if let Some(parts) = ev.control::<DataGridParts>(self.0) {
-            parts.set_rows(ev, rows);
+    pub fn set_rows(self, w: &mut dyn StateWriter, rows: usize) {
+        if let Some(parts) = w.control::<DataGridParts>(self.0) {
+            parts.set_rows(w, rows);
         }
     }
 
     /// Rebuild the cells built: the data they show changed.
-    pub fn refresh(self, ev: &mut EventCx<'_>) {
-        if let Some(parts) = ev.control::<DataGridParts>(self.0) {
-            parts.refresh(ev);
+    pub fn refresh(self, w: &mut dyn StateWriter) {
+        if let Some(parts) = w.control::<DataGridParts>(self.0) {
+            parts.refresh(w);
+        }
+    }
+
+    /// Select data rows `rows` whole, and nothing else, as code tells it:
+    /// nothing is reported.
+    pub fn select_rows(self, w: &mut dyn StateWriter, rows: &[usize]) {
+        if let Some(parts) = w.control::<DataGridParts>(self.0) {
+            parts.select_rows(w, rows);
         }
     }
 
@@ -573,18 +582,23 @@ impl DataGridHandle {
     }
 
     /// Select nothing.
-    pub fn clear_selection(self, ev: &mut EventCx<'_>) {
-        if let Some(parts) = ev.control::<DataGridParts>(self.0) {
-            parts.clear_selection(ev);
+    pub fn clear_selection(self, w: &mut dyn StateWriter) {
+        if let Some(parts) = w.control::<DataGridParts>(self.0) {
+            parts.clear_selection(w);
         }
     }
 
     /// Show the grid sorted by `column` (as declared) in `order`, or by no
     /// column: after sorting the data some other way.
-    pub fn show_sort(self, ev: &mut EventCx<'_>, sort: Option<(usize, SortOrder)>) {
-        if let Some(parts) = ev.control::<DataGridParts>(self.0) {
-            parts.show_sort(ev, sort);
+    pub fn show_sort(self, w: &mut dyn StateWriter, sort: Option<(usize, SortOrder)>) {
+        if let Some(parts) = w.control::<DataGridParts>(self.0) {
+            parts.show_sort(w, sort);
         }
+    }
+
+    /// The column (as declared) it shows sorted, and which way.
+    pub fn sort(self, cx: &impl Controls) -> Option<(usize, SortOrder)> {
+        cx.control::<DataGridParts>(self.0)?.0.sort.get()
     }
 
     /// The cursor's data row (`None` on the headers) and column as declared.
@@ -621,18 +635,30 @@ impl DataGridParts {
 
     /// Give it `rows` data rows, rebuilding the cells built: the data
     /// changed. A selection past the last row is dropped.
-    pub fn set_rows(&self, ev: &mut EventCx<'_>, rows: usize) {
+    pub fn set_rows(&self, w: &mut dyn StateWriter, rows: usize) {
         let grid = &self.0;
         grid.rows.set(rows);
         grid.selection.borrow_mut().clamp(rows);
         let (row, place) = grid.cursor.get();
         grid.cursor.set((row.min(rows), place));
-        grid.ask(ev, Pending::COUNT | Pending::CELLS);
+        grid.ask(w, Pending::COUNT | Pending::CELLS);
     }
 
     /// Rebuild the cells built: the data they show changed.
-    pub fn refresh(&self, ev: &mut EventCx<'_>) {
-        self.0.ask(ev, Pending::CELLS);
+    pub fn refresh(&self, w: &mut dyn StateWriter) {
+        self.0.ask(w, Pending::CELLS);
+    }
+
+    /// Select data rows `rows` whole, and nothing else.
+    pub fn select_rows(&self, w: &mut dyn StateWriter, rows: &[usize]) {
+        let grid = &self.0;
+        let rows: Vec<usize> = rows
+            .iter()
+            .copied()
+            .filter(|&r| r < grid.rows.get())
+            .collect();
+        grid.selection.borrow_mut().only_rows(&rows);
+        grid.ask(w, Pending::LOOKS);
     }
 
     /// What it has selected.
@@ -644,9 +670,9 @@ impl DataGridParts {
     }
 
     /// Select nothing.
-    pub fn clear_selection(&self, ev: &mut EventCx<'_>) {
+    pub fn clear_selection(&self, w: &mut dyn StateWriter) {
         self.0.selection.borrow_mut().clear();
-        self.0.ask(ev, Pending::LOOKS);
+        self.0.ask(w, Pending::LOOKS);
     }
 
     /// The cursor's data row (`None` on the headers) and column as declared.
@@ -658,9 +684,9 @@ impl DataGridParts {
 
     /// Show the grid sorted by `column` (as declared) in `order`, or by no
     /// column: after sorting the data some other way.
-    pub fn show_sort(&self, ev: &mut EventCx<'_>, sort: Option<(usize, SortOrder)>) {
+    pub fn show_sort(&self, w: &mut dyn StateWriter, sort: Option<(usize, SortOrder)>) {
         self.0.sort.set(sort);
-        self.0.ask(ev, Pending::HEADERS);
+        self.0.ask(w, Pending::HEADERS);
     }
 
     /// The columns (as declared) in their order on screen.
@@ -743,6 +769,10 @@ impl Component for DataGrid {
                 revision,
             }));
             cells::tell_extent(&grid, s.store);
+            // What was told before the grid stood.
+            if grid.pending.get() != Pending::default() {
+                cells::apply(&grid, s);
+            }
             s.store.set_list_across(viewport, grid.total_width());
             set_sticky_of(s.lists, viewport, Some(Box::new(|row| row == 0)));
             watch_across(

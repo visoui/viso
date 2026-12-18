@@ -1620,6 +1620,144 @@ const splitting = (bar) => {
   });
   bar.$show();
 };
+// A data grid: its rows' text under its columns' headers, each row a CSS
+// grid of the columns' widths. A press on a sortable header sorts the rows
+// by its column (numbers by their value, other text by its letters), again
+// the other way; a press on a row selects it (Shift a range, the primary
+// modifier one more) and a second press activates its cell. Up and Down
+// move the selection, Home and End go to the ends, Enter activates. Every
+// row it reports is the data row's place among the rows: a `viso-grid-
+// select` of those selected, a `viso-grid-sort` and a `viso-grid-activate`
+// of the element.
+const gridding = (el) => {
+  if (el.$gridding) return;
+  el.$gridding = true;
+  el.$rows = [];
+  el.$columns = [];
+  el.$order = [];
+  el.$sort = null;
+  el.$selected = [];
+  el.$cursor = -1;
+  el.$anchor = -1;
+  el.$column = 0;
+  const body = node("div");
+  body.className = "vx-grid-body";
+  el.replaceChildren(body);
+  const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+  const cell = (data, c) => text(el.$rows[data]?.[c] ?? "");
+  const compare = (a, b) => {
+    const [x, y] = [a.trim(), b.trim()];
+    if (NUMBER.test(x) && NUMBER.test(y)) return Number(x) - Number(y);
+    const [p, q] = [a.toLowerCase(), b.toLowerCase()];
+    return p < q ? -1 : p > q ? 1 : a < b ? -1 : a > b ? 1 : 0;
+  };
+  el.$arrange = () => {
+    const order = el.$rows.map((_, i) => i);
+    if (el.$sort) {
+      const { column, descending } = el.$sort;
+      order.sort((a, b) => compare(cell(a, column), cell(b, column)));
+      if (descending) order.reverse();
+    }
+    el.$order = order;
+  };
+  el.$render = () => {
+    const tracks = el.$columns.map((c) => `${Number(c.f[1] ?? 120)}px`).join(" ");
+    const head = node("div");
+    head.className = "vx-grid-row vx-grid-head";
+    head.setAttribute("role", "row");
+    head.style.gridTemplateColumns = tracks;
+    el.$columns.forEach((c, i) => {
+      const h = node("div");
+      h.className = "vx-grid-header";
+      h.setAttribute("role", "columnheader");
+      h.dataset.column = String(i);
+      if (truth(c.f[2])) h.dataset.sortable = "";
+      const sorted = el.$sort?.column === i;
+      h.setAttribute("aria-sort", sorted ? (el.$sort.descending ? "descending" : "ascending") : "none");
+      h.textContent = text(c.f[0]) + (sorted ? (el.$sort.descending ? " ▾" : " ▴") : "");
+      head.append(h);
+    });
+    const rows = el.$order.map((data, shown) => {
+      const row = node("div");
+      row.className = "vx-grid-row";
+      row.setAttribute("role", "row");
+      row.dataset.row = String(shown);
+      row.style.gridTemplateColumns = tracks;
+      row.setAttribute("aria-selected", String(el.$selected.includes(data)));
+      if (shown === el.$cursor) row.dataset.cursor = "";
+      el.$columns.forEach((c, i) => {
+        const td = node("div");
+        td.className = "vx-grid-cell";
+        td.setAttribute("role", "gridcell");
+        td.dataset.column = String(i);
+        td.dataset.align = ["start", "center", "end"][Number(c.f[3] ?? 0)] ?? "start";
+        td.textContent = cell(data, i);
+        row.append(td);
+      });
+      return row;
+    });
+    body.replaceChildren(head, ...rows);
+    el.setAttribute("aria-rowcount", String(el.$rows.length + 1));
+  };
+  const report = (name, detail) => el.dispatchEvent(new CustomEvent(name, { detail }));
+  const select = (shown, how) => {
+    const data = el.$order[shown];
+    if (data === undefined) return;
+    let next;
+    if (how === "toggle") next = el.$selected.includes(data) ? el.$selected.filter((r) => r !== data) : [...el.$selected, data];
+    else if (how === "range") {
+      const from = el.$anchor < 0 ? shown : el.$anchor;
+      next = el.$order.slice(Math.min(from, shown), Math.max(from, shown) + 1);
+    } else next = [data];
+    if (how !== "range") el.$anchor = shown;
+    el.$cursor = shown;
+    next.sort((a, b) => a - b);
+    const same = next.length === el.$selected.length && next.every((r, i) => r === el.$selected[i]);
+    el.$selected = next;
+    el.$render();
+    el.querySelector(`[data-row="${shown}"]`)?.scrollIntoView?.({ block: "nearest" });
+    if (!same) report("viso-grid-select", next.map((r) => BigInt(r)));
+  };
+  const activate = (shown, column) => {
+    const data = el.$order[shown];
+    if (data !== undefined) report("viso-grid-activate", rec([BigInt(data), BigInt(column)]));
+  };
+  el.addEventListener("click", (e) => {
+    const header = e.target.closest?.(".vx-grid-header");
+    if (header && el.contains(header)) {
+      if (!header.hasAttribute("data-sortable")) return;
+      const column = Number(header.dataset.column);
+      const cursor = el.$order[el.$cursor];
+      el.$sort = { column, descending: el.$sort?.column === column && !el.$sort.descending };
+      el.$arrange();
+      if (cursor !== undefined) el.$cursor = el.$order.indexOf(cursor);
+      el.$render();
+      report("viso-grid-sort", rec([BigInt(column), bool(el.$sort.descending)]));
+      return;
+    }
+    const row = e.target.closest?.(".vx-grid-row");
+    if (!row || !el.contains(row) || row.classList.contains("vx-grid-head")) return;
+    const shown = Number(row.dataset.row);
+    el.$column = Number(e.target.closest(".vx-grid-cell")?.dataset.column ?? 0);
+    const primary = e.ctrlKey || e.metaKey;
+    if (e.detail >= 2 && !e.shiftKey && !primary) return activate(shown, el.$column);
+    select(shown, e.shiftKey ? "range" : primary ? "toggle" : "one");
+  });
+  el.addEventListener("keydown", (e) => {
+    if (e.altKey || e.target !== el || !el.$order.length) return;
+    const last = el.$order.length - 1, at = el.$cursor;
+    const go = (to) => select(Math.max(0, Math.min(last, to)), e.shiftKey ? "range" : "one");
+    if (e.key === "ArrowDown") go(at + 1);
+    else if (e.key === "ArrowUp") go(at < 0 ? 0 : at - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(last);
+    else if ((e.key === "Enter" || e.key === "F2") && at >= 0) activate(at, el.$column);
+    else if (e.key === " " && at >= 0) select(at, "toggle");
+    else return;
+    e.preventDefault();
+  });
+  el.$render();
+};
 // A file tree: its entries, flat, laid out as the rows its open folders
 // show, each indented by its depth and a folder's chevron opening or
 // closing it. A press selects a row (Shift a range and the primary modifier
@@ -2860,6 +2998,25 @@ const P = {
     el.$step = v === null ? null : Number(v);
     touring(el);
     el.$show();
+  },
+  // One of a data grid's: its rows, its columns, the data rows selected, or
+  // its name.
+  grid(el, v, name) {
+    gridding(el);
+    if (name === "rows") {
+      el.$rows = (v ?? []).map((row) => [...(row ?? [])]);
+      const len = el.$rows.length;
+      el.$selected = el.$selected.filter((r) => r < len);
+      el.$arrange();
+    } else if (name === "columns") {
+      el.$columns = v ?? [];
+      if (el.$sort && el.$sort.column >= el.$columns.length) el.$sort = null;
+      el.$arrange();
+    } else if (name === "selected") {
+      const len = el.$rows.length;
+      el.$selected = (v ?? []).map(Number).filter((r) => r >= 0 && r < len).sort((a, b) => a - b);
+    } else if (name === "label") attr(el, "aria-label", v === null || v === "" ? null : String(v));
+    el.$render();
   },
   // One of a file tree's: its entries, the keys selected, the folders open,
   // whether several can be selected, or its name.
@@ -4462,6 +4619,7 @@ const listen = (el, route, capture, control, fire) => {
     else if (control === CONTROL.Rust) {
       el.addEventListener("viso-source", (e) => fire(e.detail), capture);
       el.addEventListener("viso-tree-open", (e) => fire(e.detail), capture);
+      el.addEventListener("viso-grid-sort", (e) => fire(e.detail), capture);
     }
     else if (control === CONTROL.Tour) {
       touring(el);
@@ -4573,6 +4731,7 @@ const listen = (el, route, capture, control, fire) => {
     else el.addEventListener("input", () => fire(rec([el.value])), capture);
   } else if (route === 10 && control === CONTROL.Rust) {
     el.addEventListener("viso-tree-activate", (e) => fire(e.detail), capture);
+    el.addEventListener("viso-grid-activate", (e) => fire(e.detail), capture);
   } else if (route === 10 && control === CONTROL.SearchField) {
     searching(el);
     el.addEventListener("viso-submit", () => fire(null), capture);
@@ -4594,6 +4753,7 @@ const listen = (el, route, capture, control, fire) => {
     el.addEventListener("viso-step", (e) => fire(rec([BigInt(e.detail)])), capture);
   } else if (route === 11 && control === CONTROL.Rust) {
     el.addEventListener("viso-tree-select", (e) => fire(e.detail), capture);
+    el.addEventListener("viso-grid-select", (e) => fire(e.detail), capture);
   } else if (route === 20 && control === CONTROL.Rust) {
     el.addEventListener("viso-tree-load", (e) => fire(e.detail), capture);
   } else if (route === 11 && control === CONTROL.AdaptiveNavigation) {

@@ -633,6 +633,18 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-tool-more > svg { width: 16px; height: 16px; }
 .vx-popover.vx-tool-panel { flex-direction: column; padding: 4px; background: var(--colors-surface, #fff); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
 .vx-popover.vx-tool-panel:popover-open { display: flex; }
+.vx-data-grid { outline: none; }
+.vx-grid-body { overflow: auto; min-height: 0; min-width: 0; }
+.vx-grid-row { display: grid; width: max-content; min-width: 100%; box-sizing: border-box; }
+.vx-grid-head { position: sticky; top: 0; z-index: 1; background: var(--colors-surface, #f5f5f5); font-weight: 600; }
+.vx-grid-header, .vx-grid-cell { padding: 0 8px; height: 28px; line-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-sizing: border-box; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+.vx-grid-header[data-sortable] { cursor: pointer; }
+.vx-grid-cell[data-align=center] { text-align: center; }
+.vx-grid-cell[data-align=end] { text-align: end; }
+.vx-grid-row:not(.vx-grid-head):hover { background: color-mix(in srgb, currentColor 4.5%, transparent); }
+.vx-grid-row[aria-selected=true] { background: color-mix(in srgb, currentColor 8%, transparent); }
+.vx-data-grid:focus .vx-grid-row[aria-selected=true] { background: color-mix(in srgb, var(--colors-primary, #36c) 18%, transparent); }
+.vx-data-grid:focus .vx-grid-row[data-cursor] { box-shadow: inset 0 0 0 1px var(--colors-primary, #36c); }
 .vx-file-tree { outline: none; }
 .vx-tree-rows { overflow: auto; min-height: 0; min-width: 0; }
 .vx-tree-row { display: flex; align-items: center; gap: 2px; height: 22px; padding-inline-end: 4px; border-radius: 4px; white-space: nowrap; box-sizing: border-box; cursor: default; }

@@ -180,23 +180,26 @@ impl DataGrid :: pub fn select(mut self, select: GridSelect) -> Self
 impl DataGrid :: pub fn size(mut self, size: Sizing) -> Self
 impl DataGrid :: pub fn style(mut self, style: DataGridStyle) -> Self
 impl DataGrid :: pub fn text(mut self, text: impl Fn(usize, usize) -> String + 'static) -> Self
-impl DataGridHandle :: pub fn clear_selection(self, ev: &mut EventCx<'_>)
+impl DataGridHandle :: pub fn clear_selection(self, w: &mut dyn StateWriter)
 impl DataGridHandle :: pub fn cursor(self, cx: &impl Controls) -> Option<(Option<usize>, usize)>
 impl DataGridHandle :: pub fn order(self, cx: &impl Controls) -> Vec<usize>
-impl DataGridHandle :: pub fn refresh(self, ev: &mut EventCx<'_>)
+impl DataGridHandle :: pub fn refresh(self, w: &mut dyn StateWriter)
 impl DataGridHandle :: pub fn rows(self, cx: &impl Controls) -> usize
+impl DataGridHandle :: pub fn select_rows(self, w: &mut dyn StateWriter, rows: &[usize])
 impl DataGridHandle :: pub fn selection(self, cx: &impl Controls) -> Option<GridSelection>
-impl DataGridHandle :: pub fn set_rows(self, ev: &mut EventCx<'_>, rows: usize)
-impl DataGridHandle :: pub fn show_sort(self, ev: &mut EventCx<'_>, sort: Option<(usize, SortOrder)>)
+impl DataGridHandle :: pub fn set_rows(self, w: &mut dyn StateWriter, rows: usize)
+impl DataGridHandle :: pub fn show_sort(self, w: &mut dyn StateWriter, sort: Option<(usize, SortOrder)>)
+impl DataGridHandle :: pub fn sort(self, cx: &impl Controls) -> Option<(usize, SortOrder)>
 impl DataGridHandle :: pub fn width(self, cx: &impl Controls, column: usize) -> Option<f32>
-impl DataGridParts :: pub fn clear_selection(&self, ev: &mut EventCx<'_>)
+impl DataGridParts :: pub fn clear_selection(&self, w: &mut dyn StateWriter)
 impl DataGridParts :: pub fn cursor(&self) -> (Option<usize>, usize)
 impl DataGridParts :: pub fn order(&self) -> Vec<usize>
-impl DataGridParts :: pub fn refresh(&self, ev: &mut EventCx<'_>)
+impl DataGridParts :: pub fn refresh(&self, w: &mut dyn StateWriter)
 impl DataGridParts :: pub fn rows(&self) -> usize
+impl DataGridParts :: pub fn select_rows(&self, w: &mut dyn StateWriter, rows: &[usize])
 impl DataGridParts :: pub fn selection(&self) -> GridSelection
-impl DataGridParts :: pub fn set_rows(&self, ev: &mut EventCx<'_>, rows: usize)
-impl DataGridParts :: pub fn show_sort(&self, ev: &mut EventCx<'_>, sort: Option<(usize, SortOrder)>)
+impl DataGridParts :: pub fn set_rows(&self, w: &mut dyn StateWriter, rows: usize)
+impl DataGridParts :: pub fn show_sort(&self, w: &mut dyn StateWriter, sort: Option<(usize, SortOrder)>)
 impl DataGridParts :: pub fn width(&self, column: usize) -> Option<f32>
 impl DestinationHandle :: pub fn layout(self, ev: &mut EventCx<'_>) -> Option<NavigationLayout>
 impl DestinationHandle :: pub fn select(self, ev: &mut EventCx<'_>, destination: usize)

@@ -147,6 +147,8 @@ pub(super) enum Wire {
     /// Makes the element a file tree, showing first what the view fixes:
     /// each property's name and its value as script.
     Tree(Vec<(&'static str, String)>),
+    /// Makes the element a data grid, showing first what the view fixes.
+    Grid(Vec<(&'static str, String)>),
     /// Makes the element adaptive navigation: its destinations' strip a
     /// bar, a rail or a sidebar by the size class at it, beside the page of
     /// the one selected.
@@ -292,6 +294,9 @@ pub(super) enum Prop {
     /// One of a file tree's: its entries, the keys selected, the folders
     /// open, whether several can be selected, or its name.
     Tree(&'static str),
+    /// One of a data grid's: its rows, its columns, the rows selected, or
+    /// its name.
+    Grid(&'static str),
     /// A document's `source`, `selectable`, `font_size` or `color`.
     Document(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
@@ -864,7 +869,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 }
                 return None;
             }
-            (_, ControlKind::Rust) if document_format(node).is_some() || is_file_tree(node) => {}
+            (_, ControlKind::Rust) if document_format(node).is_some() || standard_rust(node) => {}
             (NodeKind::Component, _) | (_, ControlKind::Router | ControlKind::Rust) => {
                 self.need(
                     Need::Unsupported,
@@ -3176,29 +3181,68 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         el.classes.push("vx-file-tree".to_owned());
         el.attr("role", "tree");
         el.attr("tabindex", "0");
+        let routes = [
+            EventRoute::SelectedChanged,
+            EventRoute::Changed,
+            EventRoute::Submitted,
+            EventRoute::Refresh,
+        ];
+        let fixed = self.rust_parts(control, wires, at, &TREE_PROPERTIES, Prop::Tree, &routes);
+        wires.push(Wire::Tree(fixed));
+    }
+
+    /// Writes a data grid: the page script lays its rows out under its
+    /// columns, sorts them by a header and reports the rows selected, the
+    /// sort and the cell activated.
+    fn data_grid(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-data-grid".to_owned());
+        el.attr("role", "grid");
+        el.attr("tabindex", "0");
+        let routes = [
+            EventRoute::SelectedChanged,
+            EventRoute::Changed,
+            EventRoute::Submitted,
+        ];
+        let fixed = self.rust_parts(control, wires, at, &GRID_PROPERTIES, Prop::Grid, &routes);
+        wires.push(Wire::Grid(fixed));
+    }
+
+    /// A standard Rust widget's own properties, named `names` in the
+    /// schema's order and shown as `prop` says: those the view fixes as
+    /// script, the rest wired; and its events, each at its place, heard on
+    /// `routes`' route there.
+    fn rust_parts(
+        &mut self,
+        control: &Control,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+        names: &[&'static str],
+        prop: fn(&'static str) -> Prop,
+        routes: &[EventRoute],
+    ) -> Vec<(&'static str, String)> {
         let Some(rust) = control.rust.as_deref() else {
-            wires.push(Wire::Tree(Vec::new()));
-            return;
+            return Vec::new();
         };
         let mut fixed = Vec::new();
         for &(place, entry) in &rust.properties {
-            let Some(&name) = TREE_PROPERTIES.get(usize::from(place)) else {
+            let Some(&name) = names.get(usize::from(place)) else {
                 continue;
             };
-            if let Some(Fixed::Value(value)) =
-                self.bind(wires, Some(entry), Prop::Tree(name), "the tree", at)
+            if let Some(Fixed::Value(value)) = self.bind(wires, Some(entry), prop(name), name, at)
                 && let Ok(js) = super::script::literal(&value)
             {
                 fixed.push((name, js));
             }
         }
         for &(place, handler) in &rust.events {
-            let route = match place {
-                0 => EventRoute::SelectedChanged,
-                1 => EventRoute::Changed,
-                2 => EventRoute::Submitted,
-                3 => EventRoute::Refresh,
-                _ => continue,
+            let Some(&route) = routes.get(usize::from(place)) else {
+                continue;
             };
             wires.push(Wire::On {
                 route,
@@ -3207,7 +3251,7 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
                 kind: ControlKind::Rust,
             });
         }
-        wires.push(Wire::Tree(fixed));
+        fixed
     }
 
     /// Writes an adaptive navigation's strip: a tab list of its destinations,
@@ -4367,8 +4411,11 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         if let Some(format) = document_format(node) {
             self.document(control, format, el, decls, wires, at);
         }
-        if is_file_tree(node) {
-            self.file_tree(control, el, wires, at);
+        if standard_rust(node) {
+            match node.type_name.as_str() {
+                "FileTree" => self.file_tree(control, el, wires, at),
+                _ => self.data_grid(control, el, wires, at),
+            }
         }
         match control.kind {
             ControlKind::Label | ControlKind::Button => {
@@ -6945,9 +6992,13 @@ const DOCUMENT_PROPERTIES: [&str; 4] = ["source", "selectable", "font_size", "co
 /// A file tree's own properties, in the schema's order.
 const TREE_PROPERTIES: [&str; 5] = ["entries", "selected", "open", "multi", "label"];
 
-/// Whether `node` is the standard file tree.
-fn is_file_tree(node: &UiNode) -> bool {
-    node.control == ControlKind::Rust && node.type_name == "FileTree"
+/// A data grid's own properties, in the schema's order.
+const GRID_PROPERTIES: [&str; 4] = ["rows", "columns", "selected", "label"];
+
+/// Whether `node` is the standard file tree or data grid, which the page
+/// script builds.
+fn standard_rust(node: &UiNode) -> bool {
+    node.control == ControlKind::Rust && matches!(node.type_name.as_str(), "FileTree" | "DataGrid")
 }
 
 /// What a standard document's source reads as: `markdown` or `html`; none

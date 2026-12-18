@@ -6,24 +6,18 @@ mod panes;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
-use panes::{DataGridSample, DockSample};
+use panes::DockSample;
 
-kit::rust_widgets!(DockSample, DataGridSample,);
+kit::rust_widgets!(DockSample,);
 
 /// The package's native libraries: the samples' schema.
 pub static NATIVES: &[&NativeLibrary] = &[&SAMPLES];
 
 /// The package's Rust widgets.
-pub static WIDGETS: &[WidgetImpl] = &[
-    WidgetImpl {
-        name: "DockSample",
-        new: || Box::<DockSample>::default(),
-    },
-    WidgetImpl {
-        name: "DataGridSample",
-        new: || Box::<DataGridSample>::default(),
-    },
-];
+pub static WIDGETS: &[WidgetImpl] = &[WidgetImpl {
+    name: "DockSample",
+    new: || Box::<DockSample>::default(),
+}];
 
 static SAMPLES: NativeLibrary = NativeLibrary {
     path: "samples",
@@ -33,12 +27,7 @@ static SAMPLES: NativeLibrary = NativeLibrary {
     types: &[],
     traits: &[],
     derives: &[],
-    widgets: &[
-        NativeWidget::rust("DockSample"),
-        NativeWidget::rust("DataGridSample")
-            .properties(&[&panes::GRID_PROPS])
-            .events(&[&panes::GRID_EVENTS]),
-    ],
+    widgets: &[NativeWidget::rust("DockSample")],
 };
 
 #[cfg(test)]
@@ -50,7 +39,7 @@ mod tests {
         StateStore, StructureCx, TextEdits, VirtualLists,
     };
 
-    use crate::kit::{Events, Sample};
+    use crate::kit::Sample;
 
     #[test]
     fn schema() {
@@ -66,14 +55,8 @@ mod tests {
     /// its properties.
     #[test]
     fn every_sample_builds_and_takes_its_properties() {
-        let samples: Vec<(&str, Box<dyn Sample>, Vec<Value>)> = vec![
-            ("dock", Box::<super::DockSample>::default(), vec![]),
-            (
-                "data grid",
-                Box::<super::DataGridSample>::default(),
-                vec![Value::Int(200)],
-            ),
-        ];
+        let samples: Vec<(&str, Box<dyn Sample>, Vec<Value>)> =
+            vec![("dock", Box::<super::DockSample>::default(), vec![])];
         for (name, mut sample, values) in samples {
             let mut store = NodeStore::new();
             let mut states = StateStore::new();
@@ -104,7 +87,7 @@ mod tests {
             // list registry.
             let mut cx = BuildCx::with_parent(&mut store, &mut states, &mut bindings, node)
                 .with_lists(&mut lists);
-            sample.mount(&mut cx, node, Events::default());
+            sample.mount(&mut cx, node);
             drop(cx);
             assert!(
                 store.arena().children(node).next().is_some(),

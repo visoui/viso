@@ -362,6 +362,18 @@ export record ToolbarTool {
     priority: I32 = 0
     enabled: Bool = true
 }
+// A column of a `DataGrid`: its header's title, its width, whether a press
+// on its header sorts by it, and where its cells' text sits.
+export record GridColumn {
+    title: String
+    width: Dp = 120dp
+    sortable: Bool = false
+    align: TextAlign = TextAlign::start
+}
+// How a `DataGrid` is sorted: by the column at `column`, and which way.
+export record GridSort { column: U32; descending: Bool = false }
+// A cell of a `DataGrid`: its row among the grid's rows, and its column.
+export record GridCell { row: I64; column: I64 }
 // An entry of a `FileTree`: its key, what its row shows, the folder it
 // stands in (`None` for a root), whether it is a folder, and, for a folder
 // with no entries yet, whether they come only when it first opens (`load`).

@@ -42,6 +42,7 @@ mod app_menu;
 mod assets;
 pub use assets::ImageLoader;
 pub mod cursor;
+mod data_grid;
 pub mod dialog;
 pub mod documents;
 mod edit_menu;
@@ -134,6 +135,7 @@ pub mod __private {
         crate::markup::MARKDOWN,
         crate::markup::HTML,
         crate::file_tree::FILE_TREE,
+        crate::data_grid::DATA_GRID,
     ];
 
     /// The standard Rust widgets a development build links whatever its

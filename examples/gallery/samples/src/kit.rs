@@ -1,10 +1,9 @@
-//! What the samples share: text, boxes, reading the values a view
-//! delivers, and building a sample's content again in place.
+//! What the samples share: text, boxes and the shape of a sample.
 
-use viso::native::{StateCells, Value, WidgetEvents};
+use viso::native::Value;
 use viso::ui::{
-    Align, Axis, BoxStyle, BuildCx, ColorToken, Component, EventCx, FlexStyle, FontWeight, Inset,
-    Justify, NodeId, Rgba, Sizing, StructureCx,
+    Align, Axis, BoxStyle, BuildCx, ColorToken, Component, FlexStyle, FontWeight, Inset, Justify,
+    NodeId, Rgba, Sizing, StructureCx,
 };
 use viso::widgets::label;
 
@@ -64,40 +63,9 @@ pub fn centered(style: BoxStyle) -> FlexStyle {
     }
 }
 
-/// Builds the content of `node` again with `build`: what it held goes first.
-pub fn rebuild(cx: &mut StructureCx<'_>, node: NodeId, build: impl FnOnce(&mut BuildCx<'_>)) {
-    let kids: Vec<NodeId> = cx.store.arena().children(node).collect();
-    let mut scratch = Vec::new();
-    for kid in kids {
-        cx.store.free_tree(kid, &mut *cx.effects, &mut scratch);
-    }
-    let mut build_cx =
-        BuildCx::with_parent(cx.store, cx.states, cx.bindings, node).with_lists(cx.lists);
-    build(&mut build_cx);
-}
-
-/// What a sample reports its events through: the view's handlers when it is
-/// mounted in one, nothing when it is built on its own.
-#[derive(Clone, Default)]
-pub struct Events(Option<WidgetEvents>);
-
-impl Events {
-    pub fn new(events: &WidgetEvents) -> Self {
-        Events(Some(events.clone()))
-    }
-
-    /// Reports event `event` with `payload` from a handler.
-    pub fn fire(&self, ev: &mut EventCx<'_>, event: usize, payload: Value) {
-        if let Some(events) = &self.0 {
-            let cells: &mut dyn StateCells = ev;
-            events.fire(cells, event, payload);
-        }
-    }
-}
-
 /// A sample: built under `node`, then given each property its page binds.
 pub trait Sample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, node: NodeId, events: Events);
+    fn mount(&mut self, cx: &mut BuildCx<'_>, node: NodeId);
 
     fn set(&mut self, _cx: &mut StructureCx<'_>, _property: usize, _value: &Value) {}
 }
@@ -110,9 +78,9 @@ macro_rules! rust_widgets {
                 &mut self,
                 cx: &mut viso::ui::BuildCx<'_>,
                 node: viso::ui::NodeId,
-                events: &viso::native::WidgetEvents,
+                _events: &viso::native::WidgetEvents,
             ) {
-                $crate::kit::Sample::mount(self, cx, node, $crate::kit::Events::new(events));
+                $crate::kit::Sample::mount(self, cx, node);
             }
 
             fn set(
@@ -127,8 +95,3 @@ macro_rules! rust_widgets {
     )*};
 }
 pub(crate) use rust_widgets;
-
-/// A delivered `I64`.
-pub fn int(value: &Value) -> i64 {
-    value.as_int().unwrap_or_default()
-}

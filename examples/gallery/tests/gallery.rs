@@ -1029,6 +1029,41 @@ fn the_file_tree_selects_opens_and_loads_a_folder() {
     assert!(row(&app, "part_999.rs").is_none(), "virtual: not mounted");
 }
 
+/// The data grid page shows its orders virtually, activates the cell a row
+/// is clicked in, and sorts by a header, keeping the selection on its order.
+#[test]
+fn the_data_grid_selects_activates_and_sorts_its_orders() {
+    let at = |app: &DrivenApp<Gallery>, role: Option<Role>, label: &str| {
+        let node = find(app.store(), app.root().expect("mounted"), role, label)
+            .unwrap_or_else(|| panic!("no `{label}`"));
+        let r = app.store().world(node);
+        (r.x + r.w * 0.5, r.y + r.h * 0.5)
+    };
+    let mut script = opened("data_grid", 1180, 900);
+    let app = drive(&script);
+    assert!(shows(&app, "#10000"), "the first order");
+    assert!(!shows(&app, "#10999"), "virtual: not mounted");
+    assert_eq!(readout(&app, "selected rows"), "none");
+    script.extend(click(at(&app, None, "#10002")));
+    script.extend(key(KeyCode::Enter));
+    let app = drive(&script);
+    assert_eq!(readout(&app, "selected rows"), "1, first 2");
+    assert_eq!(readout(&app, "activated"), "#10002");
+    let amount = at(&app, Some(Role::ColumnHeader), "Amount");
+    script.extend(click(amount));
+    let app = drive(&script);
+    assert_eq!(readout(&app, "sorted by"), "Amount");
+    script.extend(click(amount));
+    let app = drive(&script);
+    shoot(&app, "data-grid");
+    assert_eq!(readout(&app, "sorted by"), "Amount, descending");
+    assert_eq!(
+        readout(&app, "selected rows"),
+        "1, first 2",
+        "the selection names the order, not the place it sorted to"
+    );
+}
+
 /// The documents page renders its Markdown and HTML as headings and text,
 /// and a task box ticked in the document rewrites the source it shows.
 #[test]

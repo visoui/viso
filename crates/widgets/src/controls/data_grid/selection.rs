@@ -125,6 +125,26 @@ impl Selection {
         }
     }
 
+    /// Select rows `rows` alone, each run of them one range.
+    pub(super) fn only_rows(&mut self, rows: &[usize]) {
+        self.spans.clear();
+        let mut rows = rows.to_vec();
+        rows.sort_unstable();
+        rows.dedup();
+        let mut rows = rows.into_iter();
+        let Some(first) = rows.next() else { return };
+        let (mut top, mut bottom) = (first, first);
+        for row in rows {
+            if row == bottom + 1 {
+                bottom = row;
+            } else {
+                self.spans.push(((top, 0), (bottom, 0)));
+                (top, bottom) = (row, row);
+            }
+        }
+        self.spans.push(((top, 0), (bottom, 0)));
+    }
+
     /// Select every cell of `rows` rows of `columns` columns.
     pub(super) fn all(&mut self, rows: usize, columns: usize) {
         self.spans.clear();
@@ -218,6 +238,17 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_alone_select_as_runs() {
+        let mut s = Selection::default();
+        s.only_rows(&[7, 2, 3, 4, 9, 3]);
+        let told = s.told(GridSelect::Rows, &[0, 1]);
+        assert_eq!(told.rows(), [2, 3, 4, 7, 9]);
+        assert_eq!(told.ranges().len(), 3, "2..=4, 7 and 9");
+        s.only_rows(&[]);
+        assert!(s.told(GridSelect::Rows, &[0, 1]).is_empty());
+    }
 
     #[test]
     fn ranges_extend_add_and_lose_a_row() {
