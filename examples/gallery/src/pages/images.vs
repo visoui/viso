@@ -1,5 +1,6 @@
-// Images: how a picture fits its box, tints, rounded corners, and the
-// fills a box paints with — gradients and tiled images.
+// Images: how a picture fits its box, tints, rounded corners, the fills a
+// box paints with — gradients and tiled images — and a QR code drawn from
+// text.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note}
@@ -45,6 +46,7 @@ component Framed {
 export component ImagesPage {
     state fit_at: U32 = 1
     state tinted = false
+    state qr_text = "https://viso.dev"
 
     view {
         Page {
@@ -112,6 +114,16 @@ export component ImagesPage {
                     }
                 }
                 Note { text: "The last box has three layers: a color, a tiled image at a quarter opacity, and a hard-stopped gloss on its upper half." }
+            }
+            Sample {
+                title: "QR code"
+                caption: "A QrCode encodes its text as it changes, in black on white with its quiet zone, or in the theme's colors when themed."
+                TextInput { width: 320dp; semantics.label: "QR text"; bind value <=> qr_text }
+                Row {
+                    gap: 14dp
+                    QrCode(qr_text) { width: 140dp; height: 140dp; label: "QR code of the text" }
+                    QrCode(qr_text) { width: 140dp; height: 140dp; themed: true; label: "Themed QR code of the text" }
+                }
             }
         }
     }

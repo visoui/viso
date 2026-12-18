@@ -1,7 +1,7 @@
 // Progress: bars and rings that show how far work has come, spinners that
 // say it is happening, skeletons that hold a layout's place, a timeline
-// of the steps an order goes through, and a recording's waveform beside a
-// voice heard.
+// of the steps an order goes through, a recording's waveform beside a
+// voice heard, and meters following that voice's level.
 
 import gallery::Route
 import viso::time
@@ -189,6 +189,17 @@ export component ProgressPage {
                         semantics.label: "Voice level"
                         bind value <=> heard
                     }
+                }
+            }
+            Sample {
+                title: "Meters"
+                caption: "A LevelMeter fills toward its max along its axis, in segments or one bar; a NeedleMeter swings its needle over a dial of ticks. Both follow the voice level above."
+                Row {
+                    gap: 16dp
+                    align: center
+                    LevelMeter { width: 220dp; height: 12dp; value: heard; segments: 12; label: "Input level" }
+                    LevelMeter { width: 12dp; height: 80dp; value: heard; axis: Axis::column; label: "Input level, upright" }
+                    NeedleMeter { width: 120dp; height: 80dp; value: heard * 100.0; max: 100.0; ticks: 5; label: "Gain" }
                 }
             }
         }

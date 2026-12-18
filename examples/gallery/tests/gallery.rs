@@ -778,6 +778,49 @@ fn the_waveform_seeks_where_it_is_pressed() {
     assert_eq!(readout(&app, "played"), "80%");
 }
 
+/// What the meter labelled `label` reads, within its range.
+fn reading(app: &DrivenApp<Gallery>, label: &str) -> Option<f32> {
+    app.store()
+        .semantic_state(control(app, label))
+        .and_then(|s| s.value)
+}
+
+/// The meters follow the voice level the slider sets.
+#[test]
+fn the_meters_follow_the_voice_level() {
+    let mut script = opened("progress", 1180, 2400);
+    let app = drive(&script);
+    assert_eq!(reading(&app, "Input level"), Some(0.0));
+    let r = app.store().world(control(&app, "Voice level"));
+    script.extend(click((r.x + r.w * 0.75, r.y + r.h * 0.5)));
+    let app = drive(&script);
+    shoot(&app, "meters");
+    let level = reading(&app, "Input level").expect("a reading");
+    assert!((level - 0.75).abs() < 0.05, "the level meter rose: {level}");
+    assert_eq!(reading(&app, "Input level, upright"), Some(level));
+    let gain = reading(&app, "Gain").expect("a reading");
+    assert!(
+        (gain - level * 100.0).abs() < 0.5,
+        "the needle swung: {gain}"
+    );
+}
+
+/// The QR codes encode the text typed above them.
+#[test]
+fn the_qr_codes_show_the_text_typed() {
+    let mut script = opened("images", 1180, 2000);
+    assert_eq!(
+        value_of(&drive(&script), "QR code of the text"),
+        "https://viso.dev"
+    );
+    then_type(&mut script, "QR text", "/start");
+    let app = drive(&script);
+    shoot(&app, "qr-code");
+    for qr in ["QR code of the text", "Themed QR code of the text"] {
+        assert_eq!(value_of(&app, qr), "https://viso.dev/start");
+    }
+}
+
 /// The property inspector's edits restyle the card beside it, each
 /// reported by its key.
 #[test]
