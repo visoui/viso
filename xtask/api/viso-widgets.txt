@@ -28,7 +28,6 @@ impl Badge :: pub fn ink(mut self, ink: Rgba) -> Self
 impl Badge :: pub fn label(mut self, label: impl Into<String>) -> Self
 impl Badge :: pub fn max(mut self, max: i64) -> Self
 impl Badge :: pub fn tint(mut self, fill: Rgba) -> Self
-impl BuildOut :: pub fn empty(cx: &mut BuildCx<'_>) -> Self
 impl Button :: pub fn background(mut self, background: BoxStyle) -> Self
 impl Button :: pub fn hover(mut self, hover: BoxStyle) -> Self
 impl Button :: pub fn on_click(self, handler: impl FnMut(&mut EventCx<'_>) + 'static) -> Self
@@ -209,37 +208,6 @@ impl DialogStyle :: pub const MAC: DialogStyle = DialogStyle
 impl DialogStyle :: pub const MATERIAL: DialogStyle = DialogStyle
 impl DialogStyle :: pub const MATERIAL_TOUCH: DialogStyle = DialogStyle
 impl DialogStyle :: pub fn native() -> DialogStyle
-impl Dock :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> DockHandle
-impl Dock :: pub fn handle(mut self, handle: DockHandle) -> Self
-impl Dock :: pub fn panel(mut self, key: PanelKey, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
-impl Dock :: pub fn size(mut self, size: Sizing) -> Self
-impl Dock :: pub fn style(mut self, style: DockStyle) -> Self
-impl Dock :: pub fn titled_panel( mut self, key: PanelKey, title: impl Into<String>, content: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
-impl DockHandle :: pub fn close(self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockHandle :: pub fn dock(self, _ev: &mut EventCx<'_>, key: PanelKey, target: PanelKey, part: DropPart)
-impl DockHandle :: pub fn float(self, _ev: &mut EventCx<'_>, key: PanelKey, rect: viso_ui::Rect)
-impl DockHandle :: pub fn reconcile(self, store: &mut NodeStore, states: &StateStore)
-impl DockHandle :: pub fn select_tab(self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockHandle :: pub fn undock(self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockNode :: pub fn contains(&self, key: PanelKey) -> bool
-impl DockNode :: pub fn panel(key: PanelKey) -> DockNode
-impl DockNode :: pub fn panels(&self, out: &mut Vec<PanelKey>)
-impl DockNode :: pub fn select(&mut self, key: PanelKey) -> Option<(Vec<PanelKey>, usize)>
-impl DockNode :: pub fn split(axis: Axis, fraction: f32, a: DockNode, b: DockNode) -> DockNode
-impl DockNode :: pub fn tabs(panels: Vec<PanelKey>) -> DockNode
-impl DockParts :: pub fn close(&self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockParts :: pub fn dock(&self, _ev: &mut EventCx<'_>, key: PanelKey, target: PanelKey, part: DropPart)
-impl DockParts :: pub fn float(&self, _ev: &mut EventCx<'_>, key: PanelKey, rect: viso_ui::Rect)
-impl DockParts :: pub fn reconcile(&self, store: &mut NodeStore, states: &StateStore)
-impl DockParts :: pub fn select_tab(&self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockParts :: pub fn undock(&self, ev: &mut EventCx<'_>, key: PanelKey)
-impl DockTree :: pub fn contains(&self, key: PanelKey) -> bool
-impl DockTree :: pub fn dock(&mut self, key: PanelKey, target: PanelKey, part: DropPart) -> bool
-impl DockTree :: pub fn float(&mut self, key: PanelKey, rect: viso_ui::Rect) -> bool
-impl DockTree :: pub fn new(root: DockNode) -> DockTree
-impl DockTree :: pub fn panels(&self) -> Vec<PanelKey>
-impl DockTree :: pub fn remove(&mut self, key: PanelKey) -> bool
-impl DockTree :: pub fn single(key: PanelKey) -> DockTree
 impl Document :: pub fn color(mut self, color: Rgba) -> Self
 impl Document :: pub fn font_size(mut self, font_size: f32) -> Self
 impl Document :: pub fn math(mut self, typesetter: impl MathTypesetter + 'static) -> Self
@@ -781,16 +749,6 @@ pub enum DialogLook
 pub enum DialogLook :: Ios
 pub enum DialogLook :: Mac
 pub enum DialogLook :: Material
-pub enum DockNode
-pub enum DockNode :: Split
-pub enum DockNode :: Tabs
-pub enum DropPart
-pub enum DropPart :: Bottom
-pub enum DropPart :: Center
-pub enum DropPart :: Left
-pub enum DropPart :: Right
-pub enum DropPart :: TabBar
-pub enum DropPart :: Top
 pub enum FieldValue<'a>
 pub enum FieldValue<'a> :: Choice(Option<usize>)
 pub enum FieldValue<'a> :: Date(Option<Date>)
@@ -845,7 +803,6 @@ pub fn command_keys(commands: &Commands) -> CommandKeys
 pub fn command_palette(commands: &Commands) -> CommandPalette
 pub fn context_menu() -> ContextMenu
 pub fn data_grid(label: impl Into<String>, rows: usize, columns: Vec<GridColumn>) -> DataGrid
-pub fn dock(tree: DockTree) -> Dock
 pub fn dot_badge() -> Badge
 pub fn draggable(data: DragData) -> Draggable
 pub fn drop_zone(accepts: impl IntoIterator<Item = DragAccept>) -> DropZone
@@ -1047,14 +1004,6 @@ pub struct DialogRoom :: pub width: f32
 pub struct DialogStyle
 pub struct DialogStyle :: pub look: DialogLook
 pub struct DialogStyle :: pub sheet: bool
-pub struct Dock
-pub struct DockStyle
-pub struct DockStyle :: pub seam: BoxStyle
-pub struct DockStyle :: pub size: Sizing
-pub struct DockStyle :: pub tab: BoxStyle
-pub struct DockTree
-pub struct DockTree :: pub floating: Vec<Floating>
-pub struct DockTree :: pub root: DockNode
 pub struct Document
 pub struct DocumentStyle
 pub struct DocumentStyle :: pub block_gap: f32
@@ -1096,9 +1045,6 @@ pub struct FileTreeStyle :: pub row_height: f32
 pub struct FileTreeStyle :: pub selection: Rgba
 pub struct FileTreeStyle :: pub selection_idle: Rgba
 pub struct FileTreeStyle :: pub size: Sizing
-pub struct Floating
-pub struct Floating :: pub panel: PanelKey
-pub struct Floating :: pub rect: viso_ui::Rect
 pub struct Form(Rc<FormState>)
 pub struct FormStyle
 pub struct FormStyle :: pub error: Rgba
@@ -1187,7 +1133,6 @@ pub struct PagerStyle :: pub axis: Axis
 pub struct PagerStyle :: pub background: BoxStyle
 pub struct PagerStyle :: pub dots: Option<PageDotsStyle>
 pub struct PagerStyle :: pub size: Sizing
-pub struct PanelKey(pub u32)
 pub struct Popup
 pub struct PopupArrow
 pub struct PopupArrow :: pub color: Rgba
@@ -1352,7 +1297,6 @@ pub type CellBuilder = Rc<dyn Fn(&mut BuildCx<'_>, usize, usize)>
 pub type CellText = Rc<dyn Fn(usize, usize) -> String>
 pub type OnSubmit = Box<dyn FnMut(&mut EventCx<'_>)>
 pub type OnValue = Box<dyn FnMut(&mut EventCx<'_>, FieldValue<'_>)>
-pub type PanelContent = Box<dyn Fn(&mut BuildCx<'_>)>
 pub use accordion::
 pub use adaptive_navigation::
 pub use adaptive_split::
@@ -1368,14 +1312,12 @@ pub use chip::
 pub use code_field::
 pub use color_picker::
 pub use combo_box::
-pub use command::DockHandle
 pub use command::FileTreeHandle
 pub use commands::
 pub use containers::
 pub use controls::
 pub use data_grid::
 pub use dialog::
-pub use dock::
 pub use document::
 pub use drag_drop::
 pub use file_tree::
@@ -1431,7 +1373,6 @@ pub use toolbar::
 pub use tooltip::
 pub use tour::
 pub use transfer::
-pub use tree::
 pub use tree_select::
 pub use video::
 pub use viso_ui::
@@ -1443,6 +1384,7 @@ pub use viso_ui::calendar::
 pub use viso_ui::code_field::CodeFieldStyle
 pub use viso_ui::color_picker::
 pub use viso_ui::combo_box::ComboBoxStyle
+pub use viso_ui::dock::
 pub use viso_ui::event_timeline::
 pub use viso_ui::menu::
 pub use viso_ui::pagination::

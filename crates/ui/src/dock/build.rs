@@ -15,15 +15,15 @@
 //! cells across a redock (no rebuild for a move). The seam and zone records let
 //! the drag and reconcile steps drive live geometry without re-walking.
 
+use crate::ColorToken;
+use crate::LengthToken;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use viso_ui::ColorToken;
-use viso_ui::LengthToken;
 
-use viso_ui::{
-    Access, Align, BoxStyle, BuildCx, Component, DirtyClass, FlexStyle, Inset, Justify, Key,
-    LeafStyle, Length, NodeId, Sizing, StateValue,
+use crate::{
+    Access, Align, BoxStyle, BuildCx, DirtyClass, FlexStyle, Inset, Justify, Key, LeafStyle,
+    Length, NodeId, Sizing, StateValue,
 };
 
 use super::semantics;
@@ -72,13 +72,13 @@ pub(super) struct SeamRec {
     /// The trailing pane container, whose fill weight is one minus the fraction.
     pub pane_b: NodeId,
     /// The split axis, so a drag knows which pointer coordinate is the main axis.
-    pub axis: viso_ui::Axis,
+    pub axis: crate::Axis,
     /// The reactive cell holding the leading pane's fraction, bound to `PAINT`.
-    pub fraction: viso_ui::StateId,
+    pub fraction: crate::StateId,
     /// The reactive cell recording the pointer's main-axis position at press.
-    pub down_pos: viso_ui::StateId,
+    pub down_pos: crate::StateId,
     /// The reactive cell recording the fraction at press, for a delta drag.
-    pub start_frac: viso_ui::StateId,
+    pub start_frac: crate::StateId,
 }
 
 /// One built dock region and its screen node, for drop-target hit resolution. A
@@ -96,7 +96,7 @@ pub(super) struct ZoneRec {
     /// The zone's screen rectangle, refreshed from the node's resolved bounds when
     /// a panel drag begins. Zero until first filled — a drag reads the live bounds
     /// through the store rather than trusting a stale build-time rect.
-    pub rect: viso_ui::Rect,
+    pub rect: crate::Rect,
 }
 
 /// The shared drop-zone registry a panel-drag handler hit-tests against. Filled from
@@ -109,7 +109,7 @@ pub(super) type SharedZones = Rc<RefCell<Vec<ZoneRec>>>;
 /// The queue a panel-drag handler pushes a redock intent onto at drop; the reconcile
 /// step drains it, edits the tree, and remounts the moved panel node. The
 /// handler-writes-intent / reconcile-mutates-store split (a tree edit needs
-/// `&mut NodeStore`, which an [`EventCx`](viso_ui::EventCx) does not hold), the same
+/// `&mut NodeStore`, which an [`EventCx`](crate::EventCx) does not hold), the same
 /// shape the seam drag uses for its `fraction` cell — a structural edit cannot ride
 /// a scalar state cell, so it rides this queue instead.
 pub(super) type RedockIntents = Rc<RefCell<Vec<super::drag::RedockIntent>>>;
@@ -148,10 +148,10 @@ pub(super) struct BuildOut {
 /// The drop-hint overlay's translucent tint — a faint highlight the drag toggles
 /// visible over the zone the pointer is over, the same shape the modal's scrim uses
 /// (an overlay leaf, hidden at build, shown by a deferred `set_hidden`).
-const HINT_TINT: viso_ui::Rgba = ColorToken::Primary.alpha(0.3);
+const HINT_TINT: crate::Rgba = ColorToken::Primary.alpha(0.3);
 
 /// The selected tab's tint, laid over its chip.
-const MARK_TINT: viso_ui::Rgba = ColorToken::Primary.alpha(0.18);
+const MARK_TINT: crate::Rgba = ColorToken::Primary.alpha(0.18);
 
 /// A tab title's font size.
 const TAB_TEXT: f32 = 12.0;
@@ -188,7 +188,7 @@ impl BuildOut {
         // The floating-panel overlay canvas: an absolute-rows canvas filling the
         // dock, over the docked tree. Empty until a panel floats; the float reconcile
         // step remounts a floated panel's node here and positions it by row offset.
-        let floats = cx.absolute_rows(viso_ui::Axis::Column, Sizing::fill(), |_cx| {});
+        let floats = cx.absolute_rows(crate::Axis::Column, Sizing::fill(), |_cx| {});
         cx.set_overlay(floats, true);
         BuildOut {
             seams: Vec::new(),
@@ -221,7 +221,7 @@ pub(super) fn build_tree(
     contents: &HashMap<PanelKey, PanelContent>,
     panels: &PanelNodes,
     out: &mut BuildOut,
-) -> viso_ui::Handle {
+) -> crate::Handle {
     match node {
         DockNode::Split {
             axis,
@@ -244,7 +244,7 @@ pub(super) fn build_tree(
 #[allow(clippy::too_many_arguments)]
 fn build_split(
     cx: &mut BuildCx<'_>,
-    axis: viso_ui::Axis,
+    axis: crate::Axis,
     fraction: f32,
     a: &DockNode,
     b: &DockNode,
@@ -252,7 +252,7 @@ fn build_split(
     contents: &HashMap<PanelKey, PanelContent>,
     panels: &PanelNodes,
     out: &mut BuildOut,
-) -> viso_ui::Handle {
+) -> crate::Handle {
     // Three drag cells per seam, mirroring the splitter: the leading pane's
     // fraction (bound to PAINT below), and the press anchors for a delta drag.
     // The build authors and binds them; the drag handler drives them.
@@ -280,7 +280,7 @@ fn build_split(
     // by node id, not index, so the order is not load-bearing).
     let mut pane_a_id: Option<NodeId> = None;
     let mut pane_b_id: Option<NodeId> = None;
-    let mut bar_handle: Option<viso_ui::Handle> = None;
+    let mut bar_handle: Option<crate::Handle> = None;
 
     let container = cx.flex(
         FlexStyle {
@@ -380,7 +380,7 @@ fn build_tabs(
     contents: &HashMap<PanelKey, PanelContent>,
     panels: &PanelNodes,
     out: &mut BuildOut,
-) -> viso_ui::Handle {
+) -> crate::Handle {
     let selected = if keys.is_empty() {
         0
     } else {
@@ -398,11 +398,11 @@ fn build_tabs(
     // Each tab leaf, paired with its panel key, so the drag-to-redock handlers can
     // be wired after the zone container's node id is known (a panel drag reports
     // its destination against the group container, built below).
-    let mut tab_handles: Vec<(PanelKey, viso_ui::Handle)> = Vec::new();
+    let mut tab_handles: Vec<(PanelKey, crate::Handle)> = Vec::new();
 
     let container = cx.flex(
         FlexStyle {
-            axis: viso_ui::Axis::Column,
+            axis: crate::Axis::Column,
             gap: if show_strip { 4.0 } else { 0.0 },
             padding: Inset::all(0.0),
             align: Align::Stretch,
@@ -418,7 +418,7 @@ fn build_tabs(
                 // stable.
                 let strip_handle = cx.flex(
                     FlexStyle {
-                        axis: viso_ui::Axis::Row,
+                        axis: crate::Axis::Row,
                         gap: LengthToken::SpacingSmall.dp(),
                         padding: Inset::all(0.0),
                         align: Align::Center,
@@ -433,7 +433,7 @@ fn build_tabs(
                         for (i, &key) in keys.iter().enumerate() {
                             let tab = cx.flex(
                                 FlexStyle {
-                                    axis: viso_ui::Axis::Row,
+                                    axis: crate::Axis::Row,
                                     gap: 0.0,
                                     padding: TAB_PADDING,
                                     align: Align::Center,
@@ -446,11 +446,13 @@ fn build_tabs(
                                 },
                                 |cx| {
                                     let title = semantics::panel_label(&titles, key);
-                                    Component::build(
-                                        &crate::label(title)
-                                            .font_size(TAB_TEXT)
-                                            .color(ColorToken::Foreground.rgba()),
+                                    crate::press::paragraph(
                                         cx,
+                                        crate::press::line(
+                                            &title,
+                                            TAB_TEXT,
+                                            ColorToken::Foreground.rgba(),
+                                        ),
                                     );
                                     let mark = cx.leaf(LeafStyle {
                                         size: Sizing::fill(),
@@ -488,7 +490,7 @@ fn build_tabs(
             // The panel area: every panel builds once; only the selected shows.
             cx.flex(
                 FlexStyle {
-                    axis: viso_ui::Axis::Column,
+                    axis: crate::Axis::Column,
                     gap: 0.0,
                     padding: Inset::all(0.0),
                     align: Align::Stretch,
@@ -501,7 +503,7 @@ fn build_tabs(
                     for (i, &key) in keys.iter().enumerate() {
                         let panel = cx.flex(
                             FlexStyle {
-                                axis: viso_ui::Axis::Column,
+                                axis: crate::Axis::Column,
                                 gap: 0.0,
                                 padding: Inset::all(0.0),
                                 align: Align::Stretch,
@@ -535,7 +537,7 @@ fn build_tabs(
     out.zones.push(ZoneRec {
         node: container.id(),
         target,
-        rect: viso_ui::Rect {
+        rect: crate::Rect {
             x: 0.0,
             y: 0.0,
             w: 0.0,
@@ -565,13 +567,13 @@ fn build_tabs(
 /// A [`Sizing`] whose main-axis length is `main` and cross-axis length is `cross`
 /// for the given split `axis` (like the splitter's `size_on` helper: `Sizing`
 /// stores width/height, not main/cross).
-fn size_on(axis: viso_ui::Axis, main: Length, cross: Length) -> Sizing {
+fn size_on(axis: crate::Axis, main: Length, cross: Length) -> Sizing {
     match axis {
-        viso_ui::Axis::Row => Sizing {
+        crate::Axis::Row => Sizing {
             width: main,
             height: cross,
         },
-        viso_ui::Axis::Column => Sizing {
+        crate::Axis::Column => Sizing {
             width: cross,
             height: main,
         },
@@ -581,9 +583,9 @@ fn size_on(axis: viso_ui::Axis, main: Length, cross: Length) -> Sizing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::dock::tree::{DockNode, DockTree};
-    use crate::controls::dock::{Dock, dock};
-    use viso_ui::{
+    use crate::dock::tree::{DockNode, DockTree};
+    use crate::dock::{Dock, dock};
+    use crate::{
         Axis, BindingTable, NodeStore, Role, SemanticProjector, StateStore, TextEdits, VirtualLists,
     };
 
@@ -882,7 +884,7 @@ mod tests {
         let root = rx.build(d);
         rx.store.layout(
             root,
-            viso_ui::Rect {
+            crate::Rect {
                 x: 0.0,
                 y: 0.0,
                 w: 400.0,

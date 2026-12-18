@@ -16,7 +16,7 @@
 //! - **[`select_tab`](DockHandle::select_tab)** shows one tab and hides its
 //!   siblings. Like the navigation stack's push/pop, it edits the tree's `selected`
 //!   and defers a `set_hidden` flip per sibling panel node through the
-//!   [`EventCx`](viso_ui::EventCx) — a handler holds no node store, so the router
+//!   [`EventCx`](crate::EventCx) — a handler holds no node store, so the router
 //!   applies the flips after the handler returns. No structural change: a hidden
 //!   panel folds out of layout and paint through the retained `hidden` flag.
 //! - **[`dock`](DockHandle::dock)/[`undock`](DockHandle::undock)/[`float`](DockHandle::float)/[`close`](DockHandle::close)**
@@ -34,7 +34,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use viso_ui::{Controls, EventCx, NodeId, NodeStore, StateStore};
+use crate::{Controls, EventCx, NodeId, NodeStore, StateStore};
 
 use super::build::{PanelNodes, RedockIntents, SeamRec, SharedZones};
 use super::tree::{DockTree, DropPart, PanelKey};
@@ -83,18 +83,18 @@ pub(super) struct DragChannel {
 /// A shared handle to the dock's warm state.
 pub(super) type DockStateCell = Rc<RefCell<DockState>>;
 
-viso_ui::control_handle! {
+crate::control_handle! {
     /// A handle an application captures to drive a built [`Dock`](super::Dock)
     /// programmatically. Call
     /// [`select_tab`](DockHandle::select_tab) to show a tab, and
     /// [`dock`](DockHandle::dock)/[`undock`](DockHandle::undock)/[`float`](DockHandle::float)/[`close`](DockHandle::close)
-    /// to edit the arrangement — all from within an [`EventCx`](viso_ui::EventCx) (an
+    /// to edit the arrangement — all from within an [`EventCx`](crate::EventCx) (an
     /// event handler), since a selection defers `hidden` flips and a structural edit is
     /// applied by the reconcile step. A command naming an absent panel/target is a
     /// no-op.
     ///
     /// `Copy`, an id alone: `build` returns it, or mint one first with
-    /// [`BuildCx::handle`](viso_ui::BuildCx::handle) for closures declared
+    /// [`BuildCx::handle`](crate::BuildCx::handle) for closures declared
     /// before the control. Once the control is gone, every call is a no-op.
     pub struct DockHandle;
 }
@@ -126,7 +126,7 @@ impl DockHandle {
     /// Detach `key` into a floating panel at `rect`, removing it from its current
     /// home. Edits the tree; the reconcile step remounts the node into the overlay.
     /// A no-op if `key` is absent.
-    pub fn float(self, _ev: &mut EventCx<'_>, key: PanelKey, rect: viso_ui::Rect) {
+    pub fn float(self, _ev: &mut EventCx<'_>, key: PanelKey, rect: crate::Rect) {
         if let Some(parts) = _ev.control::<DockParts>(self.0) {
             parts.float(_ev, key, rect);
         }
@@ -230,7 +230,7 @@ impl DockParts {
     /// Detach `key` into a floating panel at `rect`, removing it from its current
     /// home. Edits the tree; the reconcile step remounts the node into the overlay.
     /// A no-op if `key` is absent.
-    pub fn float(&self, _ev: &mut EventCx<'_>, key: PanelKey, rect: viso_ui::Rect) {
+    pub fn float(&self, _ev: &mut EventCx<'_>, key: PanelKey, rect: crate::Rect) {
         self.state.borrow_mut().tree.float(key, rect);
     }
 
@@ -336,7 +336,7 @@ pub(super) fn make_parts(
 /// test assert which node a command targeted without reaching into the private map.
 #[cfg(test)]
 impl DockParts {
-    fn node_of(&self, key: PanelKey) -> Option<viso_ui::NodeId> {
+    fn node_of(&self, key: PanelKey) -> Option<crate::NodeId> {
         self.panels.borrow().get(&key).copied()
     }
 }
@@ -344,14 +344,14 @@ impl DockParts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::dock::build::{BuildOut, build_tree};
-    use crate::controls::dock::tree::DockNode;
-    use crate::controls::dock::{DockStyle, PanelContent};
-    use std::collections::HashMap;
-    use viso_ui::{
+    use crate::dock::build::{BuildOut, build_tree};
+    use crate::dock::tree::DockNode;
+    use crate::dock::{DockStyle, PanelContent};
+    use crate::{
         Axis, BindingTable, BoxStyle, BuildCx, LeafStyle, NodeId, NodeStore, SemanticProjector,
         Sizing, StateStore, TextEdits, VirtualLists,
     };
+    use std::collections::HashMap;
 
     /// A fill-leaf content builder for a registered panel.
     fn fill_panel() -> PanelContent {
@@ -468,13 +468,13 @@ mod tests {
     }
 
     /// A still (no-button) pointer sample for driving a command that reads no pointer.
-    fn still_pointer() -> viso_ui::PointerEvent {
-        viso_ui::PointerEvent {
+    fn still_pointer() -> crate::PointerEvent {
+        crate::PointerEvent {
             x: 0.0,
             y: 0.0,
-            phase: viso_ui::PointerPhase::Move,
-            buttons: viso_ui::PointerButtons::NONE,
-            modifiers: viso_ui::Modifiers::default(),
+            phase: crate::PointerPhase::Move,
+            buttons: crate::PointerButtons::NONE,
+            modifiers: crate::Modifiers::default(),
         }
     }
 
@@ -625,7 +625,7 @@ mod tests {
         contents.insert(B, fill_panel());
         let mut rx = Reactive::build(tree, &contents);
 
-        let rect = viso_ui::Rect {
+        let rect = crate::Rect {
             x: 10.0,
             y: 10.0,
             w: 200.0,
@@ -664,7 +664,7 @@ mod tests {
         let floats = rx.handle.state.borrow().floats;
 
         // Float A out to a rect, then reconcile: A mounts into the overlay.
-        let rect = viso_ui::Rect {
+        let rect = crate::Rect {
             x: 30.0,
             y: 40.0,
             w: 200.0,
@@ -721,7 +721,7 @@ mod tests {
     /// the fraction to 0.7 and reconciling makes pane A take 0.7 of the free width.
     #[test]
     fn reconcile_drives_live_seam_geometry() {
-        use viso_ui::{Rect, StateValue};
+        use crate::{Rect, StateValue};
         let tree = DockTree::new(DockNode::split(
             Axis::Row,
             0.5,

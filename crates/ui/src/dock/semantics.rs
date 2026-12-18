@@ -26,7 +26,7 @@
 //! The label a panel announces is [`panel_label`]; a dock without registered
 //! content still names each panel distinctly by its key, so the snapshot is stable.
 
-use viso_ui::{Role, Semantics};
+use crate::{Role, Semantics};
 
 use super::Titles;
 use super::tree::PanelKey;

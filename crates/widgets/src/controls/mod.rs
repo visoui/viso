@@ -22,7 +22,6 @@ mod color_picker;
 mod combo_box;
 mod data_grid;
 mod dialog;
-mod dock;
 mod file_tree;
 mod form;
 mod hotkey_editor;
@@ -84,10 +83,6 @@ pub use data_grid::{
     GridSelect, GridSelection, data_grid, grid_column,
 };
 pub use dialog::{DialogLook, DialogRoom, DialogStyle, ShownDialog};
-pub use dock::{
-    Dock, DockHandle, DockNode, DockStyle, DockTree, DropPart, Floating, PanelContent, PanelKey,
-    dock,
-};
 pub use file_tree::{
     FileTree, FileTreeHandle, FileTreeStyle, NodeKey, SelectMode, SelectOp, TreeNode, file_tree,
 };
@@ -146,4 +141,8 @@ pub use viso_ui::calendar::{
     DatePicker, DatePickerStyle, DateRangePicker, date_picker, date_range_picker,
 };
 pub use viso_ui::calendar::{TimeNames, TimePicker, TimePickerStyle, time_picker};
+pub use viso_ui::dock::{
+    Dock, DockHandle, DockNode, DockStyle, DockTree, DropPart, Floating, PanelContent, PanelKey,
+    dock,
+};
 pub use viso_ui::wheel_picker::{WheelPicker, WheelPickerStyle, wheel_picker};

@@ -43,6 +43,7 @@ mod corner_shape;
 pub mod cursor;
 pub mod dialog;
 pub mod dirty;
+pub mod dock;
 pub mod drag;
 pub mod drag_drop;
 pub mod drawing;

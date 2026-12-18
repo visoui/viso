@@ -24,7 +24,7 @@
 //! # Registering panels
 //!
 //! ```
-//! use viso_widgets::{dock, DockNode, DockTree, PanelKey};
+//! use viso_ui::dock::{dock, DockNode, DockTree, PanelKey};
 //! use viso_ui::{Axis, BoxStyle, LeafStyle, Sizing};
 //!
 //! let editor = PanelKey(0);
@@ -70,12 +70,12 @@ mod reconcile;
 mod semantics;
 mod tree;
 
+use crate::ColorToken;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use viso_ui::ColorToken;
 
-use viso_ui::{BoxStyle, BuildCx, Component, ControlHandle, Rgba, Sizing};
+use crate::{BoxStyle, BuildCx, Component, ControlHandle, Rgba, Sizing};
 
 use build::{BuildOut, PanelNodes};
 
@@ -234,12 +234,12 @@ impl Component for Dock {
         // authored under it; floating panels attach to the separate floats overlay
         // canvas.
         let region = cx.flex(
-            viso_ui::FlexStyle {
-                axis: viso_ui::Axis::Column,
+            crate::FlexStyle {
+                axis: crate::Axis::Column,
                 gap: 0.0,
-                padding: viso_ui::Inset::all(0.0),
-                align: viso_ui::Align::Stretch,
-                justify: viso_ui::Justify::Start,
+                padding: crate::Inset::all(0.0),
+                align: crate::Align::Stretch,
+                justify: crate::Justify::Start,
                 size: self.style.size,
                 style: BoxStyle::NONE,
             },

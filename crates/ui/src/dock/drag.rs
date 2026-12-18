@@ -6,7 +6,7 @@
 //! `Float` cells `fraction`/`down_pos`/`start_frac`, a `capture_pointer` on press,
 //! a delta-over-extent move, a `release_pointer` on release, and a keyboard step).
 //! The handlers only ever *write the cell* — they hold no node geometry, because an
-//! [`EventCx`](viso_ui::EventCx) has no node bounds. Turning the committed fraction
+//! [`EventCx`](crate::EventCx) has no node bounds. Turning the committed fraction
 //! into live pane geometry, and applying the minimum-pane floor against the
 //! resolved parent extent, is the store-mutating [`reconcile`](super::reconcile)
 //! step's job (the handler-writes-intent / reconcile-mutates-store split the
@@ -21,9 +21,7 @@
 //! visibility through the deferred `set_hidden`, and writes an intent; the tree edit
 //! and the node remount are the reconcile step's job.
 
-use viso_ui::{
-    Axis, BuildCx, EventCx, Key, PointerButtons, PointerPhase, Rect, StateId, StateValue,
-};
+use crate::{Axis, BuildCx, EventCx, Key, PointerButtons, PointerPhase, Rect, StateId, StateValue};
 
 use super::build::{RedockIntents, SeamRec, SharedZones};
 use super::tree::{DropPart, PanelKey};
@@ -73,7 +71,7 @@ fn main_axis_pos(axis: Axis, x: f32, y: f32) -> f32 {
 /// The key handler steps the fraction by [`KEY_STEP_FRACTION`] on the arrow keys.
 /// Both only write the cell — the reconcile step reads it, applies the minimum-pane
 /// floor against the real extent, and rewrites the pane weights.
-pub(super) fn wire_seam(cx: &mut BuildCx<'_>, bar: viso_ui::Handle, seam: &SeamRec) {
+pub(super) fn wire_seam(cx: &mut BuildCx<'_>, bar: crate::Handle, seam: &SeamRec) {
     let axis = seam.axis;
     let fraction = seam.fraction;
     let down_pos = seam.down_pos;
@@ -135,7 +133,7 @@ const DROP_EDGE_BAND: f32 = 0.25;
 
 /// A committed redock: what a panel drop asks the reconcile step to do to the tree.
 /// A panel-drag handler cannot edit the tree itself (a tree edit needs
-/// `&mut NodeStore`, which an [`EventCx`](viso_ui::EventCx) does not hold), so on
+/// `&mut NodeStore`, which an [`EventCx`](crate::EventCx) does not hold), so on
 /// drop it pushes one of these onto the shared [`RedockIntents`] queue and the
 /// reconcile step drains it — the same handler-writes-intent / reconcile-mutates-
 /// store split the seam drag uses for its `fraction` cell.
@@ -205,9 +203,9 @@ fn resolve_part(rect: Rect, x: f32, y: f32) -> Option<DropPart> {
 /// are the reconcile step's job.
 pub(super) fn wire_panel_drag(
     cx: &mut BuildCx<'_>,
-    tab: viso_ui::Handle,
+    tab: crate::Handle,
     key: PanelKey,
-    hint: viso_ui::NodeId,
+    hint: crate::NodeId,
     intents: &RedockIntents,
     zones: &SharedZones,
     select: Option<super::DockHandle>,
@@ -286,7 +284,7 @@ fn resolve_zone(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viso_ui::{
+    use crate::{
         BindingTable, BoxStyle, BuildCx, Key, KeyEvent, LeafStyle, Modifiers, NodeId, NodeStore,
         PointerEvent, SemanticProjector, Sizing, StateStore, TextEdits, VirtualLists,
     };

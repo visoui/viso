@@ -6,7 +6,7 @@
 //! state flush, holding `&mut NodeStore`, and for each seam reads that fraction,
 //! clamps it against the seam container's *resolved* extent and the minimum-pane
 //! floor, and rewrites both pane containers' fill weights via
-//! [`NodeStore::set_flex_child_weight`](viso_ui::NodeStore::set_flex_child_weight).
+//! [`NodeStore::set_flex_child_weight`](crate::NodeStore::set_flex_child_weight).
 //! Because both panes are fill children, the parent redistributes leftover space by
 //! weight, so pane A takes `fraction` of the container and pane B the remainder —
 //! the split resizes live and proportionally, and scales with the container.
@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 
-use viso_ui::{NodeId, NodeStore, Sizing, StateStore, StateValue, Vec2};
+use crate::{NodeId, NodeStore, Sizing, StateStore, StateValue, Vec2};
 
 use super::build::{MIN_PANE, RedockIntents, SEAM_SIZE, SeamRec, SharedZones};
 use super::drag::RedockIntent;
@@ -158,7 +158,7 @@ pub(super) struct FloatHost {
     mount: NodeId,
     /// The rect the host was last positioned/sized at; a reconcile skips the geometry
     /// writes when it is unchanged.
-    rect: viso_ui::Rect,
+    rect: crate::Rect,
 }
 
 /// The keyed live float-host map — one [`FloatHost`] per currently-floating panel,
@@ -181,7 +181,7 @@ pub(super) type FloatHosts = HashMap<PanelKey, FloatHost>;
 /// For each panel in `tree.floating`:
 /// - **not yet hosted** — mint a host/mount pair under `floats_canvas` via
 ///   [`NodeStore::alloc_fixed_host`], re-parent the panel's node under the mount,
-///   name the host a floating [`Region`](viso_ui::Role::Region)
+///   name the host a floating [`Region`](crate::Role::Region)
 ///   ([`semantics::floating`]), and position + size it;
 /// - **already hosted at a changed rect** — re-position the host and resize the mount
 ///   in place (a moved/resized float);
@@ -256,7 +256,7 @@ pub(super) fn reconcile_floats(
 /// horizontal position a translate the canvas does not itself apply. The mount is
 /// resized to the rect's `w × h` (a no-op inside the store if unchanged). Records the
 /// applied rect so a later reconcile can skip an unchanged float.
-fn position_host(store: &mut NodeStore, rec: &mut FloatHost, rect: viso_ui::Rect) {
+fn position_host(store: &mut NodeStore, rec: &mut FloatHost, rect: crate::Rect) {
     store.set_fixed_size(rec.mount, Sizing::fixed(rect.w, rect.h));
     store.set_row_offset(rec.host, rect.y);
     store.set_translate(rec.host, Vec2 { x: rect.x, y: 0.0 });
@@ -266,16 +266,16 @@ fn position_host(store: &mut NodeStore, rec: &mut FloatHost, rect: viso_ui::Rect
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::dock::build::{BuildOut, PanelNodes};
-    use crate::controls::dock::tree::{DockNode, DockTree};
-    use crate::controls::dock::{Dock, DockStyle, PanelContent, dock};
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    use std::rc::Rc;
-    use viso_ui::{
+    use crate::dock::build::{BuildOut, PanelNodes};
+    use crate::dock::tree::{DockNode, DockTree};
+    use crate::dock::{Dock, DockStyle, PanelContent, dock};
+    use crate::{
         Axis, BindingTable, BoxStyle, BuildCx, LeafStyle, NodeId, NodeStore, Rect,
         SemanticProjector, Sizing, StateStore, StateValue, TextEdits, VirtualLists,
     };
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
 
     /// A surface rect at the origin with the given size (physical-pixel `Rect` has
     /// public `x`/`y`/`w`/`h` fields and no constructor).
@@ -333,7 +333,7 @@ mod tests {
                     &mut projectors,
                 );
                 let mut out = BuildOut::empty(&mut cx);
-                crate::controls::dock::build::build_tree(
+                crate::dock::build::build_tree(
                     &mut cx, &tree.root, &style, contents, &panels, &mut out,
                 );
                 seams = out.seams;

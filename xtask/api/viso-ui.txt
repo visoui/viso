@@ -134,6 +134,7 @@ impl BuildCx<'_> :: pub fn spin(&mut self, handle: Handle)
 impl BuildCx<'_> :: pub fn spinner(&mut self, look: SpinnerLook, side: f32, color: Rgba) -> Handle
 impl BuildCx<'_> :: pub fn sticky(&mut self, handle: Handle, on: bool)
 impl BuildCx<'_> :: pub fn tell_snaps(&mut self, handle: Handle, on: bool)
+impl BuildOut :: pub fn empty(cx: &mut BuildCx<'_>) -> Self
 impl Calendar :: pub fn bind(mut self, cell: StateId) -> Self
 impl Calendar :: pub fn first_weekday(mut self, day: Weekday) -> Self
 impl Calendar :: pub fn max(mut self, date: Date) -> Self
@@ -268,6 +269,37 @@ impl DirtyLists :: pub fn note(&mut self, index: u32, added: DirtyClass)
 impl DirtyLists :: pub fn of(&self, class: DirtyClass) -> &[u32]
 impl DirtyLists :: pub fn reserve_slots(&mut self, slots: usize)
 impl DirtyLists :: pub fn reset(&mut self)
+impl Dock :: pub fn build(mut self, cx: &mut BuildCx<'_>) -> DockHandle
+impl Dock :: pub fn handle(mut self, handle: DockHandle) -> Self
+impl Dock :: pub fn panel(mut self, key: PanelKey, content: impl Fn(&mut BuildCx<'_>) + 'static) -> Self
+impl Dock :: pub fn size(mut self, size: Sizing) -> Self
+impl Dock :: pub fn style(mut self, style: DockStyle) -> Self
+impl Dock :: pub fn titled_panel( mut self, key: PanelKey, title: impl Into<String>, content: impl Fn(&mut BuildCx<'_>) + 'static, ) -> Self
+impl DockHandle :: pub fn close(self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockHandle :: pub fn dock(self, _ev: &mut EventCx<'_>, key: PanelKey, target: PanelKey, part: DropPart)
+impl DockHandle :: pub fn float(self, _ev: &mut EventCx<'_>, key: PanelKey, rect: crate::Rect)
+impl DockHandle :: pub fn reconcile(self, store: &mut NodeStore, states: &StateStore)
+impl DockHandle :: pub fn select_tab(self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockHandle :: pub fn undock(self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockNode :: pub fn contains(&self, key: PanelKey) -> bool
+impl DockNode :: pub fn panel(key: PanelKey) -> DockNode
+impl DockNode :: pub fn panels(&self, out: &mut Vec<PanelKey>)
+impl DockNode :: pub fn select(&mut self, key: PanelKey) -> Option<(Vec<PanelKey>, usize)>
+impl DockNode :: pub fn split(axis: Axis, fraction: f32, a: DockNode, b: DockNode) -> DockNode
+impl DockNode :: pub fn tabs(panels: Vec<PanelKey>) -> DockNode
+impl DockParts :: pub fn close(&self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockParts :: pub fn dock(&self, _ev: &mut EventCx<'_>, key: PanelKey, target: PanelKey, part: DropPart)
+impl DockParts :: pub fn float(&self, _ev: &mut EventCx<'_>, key: PanelKey, rect: crate::Rect)
+impl DockParts :: pub fn reconcile(&self, store: &mut NodeStore, states: &StateStore)
+impl DockParts :: pub fn select_tab(&self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockParts :: pub fn undock(&self, ev: &mut EventCx<'_>, key: PanelKey)
+impl DockTree :: pub fn contains(&self, key: PanelKey) -> bool
+impl DockTree :: pub fn dock(&mut self, key: PanelKey, target: PanelKey, part: DropPart) -> bool
+impl DockTree :: pub fn float(&mut self, key: PanelKey, rect: crate::Rect) -> bool
+impl DockTree :: pub fn new(root: DockNode) -> DockTree
+impl DockTree :: pub fn panels(&self) -> Vec<PanelKey>
+impl DockTree :: pub fn remove(&mut self, key: PanelKey) -> bool
+impl DockTree :: pub fn single(key: PanelKey) -> DockTree
 impl DragData :: pub fn as_text(&self) -> Option<&str>
 impl DragData :: pub fn files(&self) -> Option<&[PathBuf]>
 impl DragData :: pub fn get<T: 'static>(&self) -> Option<&T>
@@ -2144,6 +2176,9 @@ pub enum DisplayFeatureKind
 pub enum DisplayFeatureKind :: Cutout
 pub enum DisplayFeatureKind :: Fold
 pub enum DisplayFeatureKind :: Hinge
+pub enum DockNode
+pub enum DockNode :: Split
+pub enum DockNode :: Tabs
 pub enum DragAccept
 pub enum DragAccept :: Files
 pub enum DragAccept :: Text
@@ -2162,6 +2197,13 @@ pub enum DropOperation
 pub enum DropOperation :: Copy
 pub enum DropOperation :: Link
 pub enum DropOperation :: Move
+pub enum DropPart
+pub enum DropPart :: Bottom
+pub enum DropPart :: Center
+pub enum DropPart :: Left
+pub enum DropPart :: Right
+pub enum DropPart :: TabBar
+pub enum DropPart :: Top
 pub enum DropPhase
 pub enum DropPhase :: Drop
 pub enum DropPhase :: Enter
@@ -2704,6 +2746,7 @@ pub fn decode_image(image: &ClipboardImage) -> Result<RasterImage, AssetError>
 pub fn deliver_long_presses( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, ) -> bool
 pub fn deliver_notices( store: &mut NodeStore, lists: &VirtualLists, states: &mut StateStore, ) -> u32
 pub fn deliver_pinch_ends( store: &mut NodeStore, states: &mut StateStore, bindings: &BindingTable, ) -> bool
+pub fn dock(tree: DockTree) -> Dock
 pub fn dot(cx: &mut BuildCx<'_>, ink: Rgba) -> Handle
 pub fn empty_state(title: impl Into<String>) -> EmptyState
 pub fn end_run()
@@ -2863,6 +2906,7 @@ pub mod control
 pub mod cursor
 pub mod dialog
 pub mod dirty
+pub mod dock
 pub mod drag
 pub mod drag_drop
 pub mod drawing
@@ -3292,6 +3336,14 @@ pub struct DirtyMark :: pub node: NodeId
 pub struct DisplayFeature
 pub struct DisplayFeature :: pub bounds: Rect
 pub struct DisplayFeature :: pub kind: DisplayFeatureKind
+pub struct Dock
+pub struct DockStyle
+pub struct DockStyle :: pub seam: BoxStyle
+pub struct DockStyle :: pub size: Sizing
+pub struct DockStyle :: pub tab: BoxStyle
+pub struct DockTree
+pub struct DockTree :: pub floating: Vec<Floating>
+pub struct DockTree :: pub root: DockNode
 pub struct Drag
 pub struct Drag :: pub at: Vec2
 pub struct Drag :: pub raw: f32
@@ -3396,6 +3448,9 @@ pub struct FlexStyle :: pub justify: Justify
 pub struct FlexStyle :: pub padding: Inset
 pub struct FlexStyle :: pub size: Sizing
 pub struct FlexStyle :: pub style: BoxStyle
+pub struct Floating
+pub struct Floating :: pub panel: PanelKey
+pub struct Floating :: pub rect: crate::Rect
 pub struct FlowStyle
 pub struct FlowStyle :: pub align: Align
 pub struct FlowStyle :: pub axis: Axis
@@ -3720,6 +3775,7 @@ pub struct PaneStyle
 pub struct PaneStyle :: pub list_width: f32
 pub struct PaneStyle :: pub side_by_side: SizeClass
 pub struct PaneStyle :: pub transition: PageTransition
+pub struct PanelKey(pub u32)
 pub struct ParkedFocus
 pub struct PickerSpec
 pub struct PickerSpec :: pub alpha: bool
@@ -4557,6 +4613,7 @@ pub type NoticeHandler = Box<dyn FnMut(&Notice, &mut StateStore)>
 pub type OnPane = Rc<dyn Fn(&mut EventCx<'_>, SplitPane)>
 pub type OnSelect = Rc<dyn Fn(&mut EventCx<'_>, usize)>
 pub type OnSplit = Rc<dyn Fn(&mut EventCx<'_>, SplitAt)>
+pub type PanelContent = Box<dyn Fn(&mut BuildCx<'_>)>
 pub type Pick = Box<dyn FnMut(&mut EventCx<'_>, usize)>
 pub type Pick = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, bool)>>
 pub type PickSink = Box<dyn FnMut(&mut EventCx<'_>, Rgba)>
@@ -4579,6 +4636,7 @@ pub use border::BorderLook
 pub use build::
 pub use check_mark::
 pub use clipboard::
+pub use command::DockHandle
 pub use component::
 pub use content::
 pub use context::
@@ -4653,6 +4711,7 @@ pub use time_picker::
 pub use timeline::
 pub use timer::
 pub use transform::
+pub use tree::
 pub use typed_state::
 pub use video::
 pub use viewer::

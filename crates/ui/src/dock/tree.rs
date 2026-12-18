@@ -19,7 +19,7 @@
 //! [`DockNode::Tabs`] with one panel and `strip: false` (its tab strip hidden).
 //! One variant fewer means one build path and one edit path.
 
-use viso_ui::Axis;
+use crate::Axis;
 
 /// A stable, `Copy` identity for a dockable panel. The application assigns one per
 /// panel when registering its content builder; the tree references panels **only**
@@ -98,7 +98,7 @@ pub struct Floating {
     /// The detached panel.
     pub panel: PanelKey,
     /// Its position and size over the scene, in the dock container's coordinates.
-    pub rect: viso_ui::Rect,
+    pub rect: crate::Rect,
 }
 
 /// The whole dock arrangement: the docked region tree plus any floating panels.
@@ -235,7 +235,7 @@ impl DockTree {
 
     /// Detach `key` into a floating panel at `rect`, removing it from wherever it
     /// currently lives. A no-op returning `false` if the key is absent.
-    pub fn float(&mut self, key: PanelKey, rect: viso_ui::Rect) -> bool {
+    pub fn float(&mut self, key: PanelKey, rect: crate::Rect) -> bool {
         if !self.contains(key) {
             return false;
         }
@@ -543,7 +543,7 @@ mod tests {
             DockNode::panel(A),
             DockNode::panel(B),
         ));
-        let rect = viso_ui::Rect {
+        let rect = crate::Rect {
             x: 10.0,
             y: 10.0,
             w: 200.0,
