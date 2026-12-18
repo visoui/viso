@@ -10,7 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, drive_scripted, drive_scripted_frames, golden};
+use viso::__test_support::{DrivenApp, GoldenImage, drive_scripted, drive_scripted_frames, golden};
 use viso::platform::{
     ClipboardData, KeyCode as Key, Modifiers as RawModifiers, PointerButtons as RawButtons,
     PointerPhase as RawPhase, RawEvent, RawKey, RawPointer, RawText, WindowId,
@@ -341,12 +341,13 @@ fn a_secure_field_dots_its_cells_and_reads_out_nothing() {
     assert_eq!(heard(), ["change 42"]);
 }
 
-/// The window's pixels held to golden `name`.
+/// The window's pixels held to this platform's golden `name`: the cells'
+/// digits are of a weight the loaded face lacks, drawn in the platform's.
 fn held(app: &DrivenApp<CodeApp>, name: &str) {
     let (w, h, bgra) = app.pixels().expect("the window has a surface");
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(format!("tests/golden/{name}.png"));
-    golden::check_bgra8(&path, w, h, &bgra, 2);
+    golden::check_on_host(&path, &GoldenImage::from_bgra8(w, h, &bgra), 2);
 }
 
 #[test]

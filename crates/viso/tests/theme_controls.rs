@@ -13,7 +13,7 @@ use viso::widgets::{
     button, checkbox, label, link_label, progress_bar, radio_group, segmented_control, select,
     select_option, slider, stepper, text_input,
 };
-use viso_image::snapshot::{Image, compare};
+use viso_image::snapshot::{Image, golden};
 
 const STEP: Duration = Duration::from_millis(16);
 const WIN: WindowId = WindowId(1);
@@ -81,25 +81,14 @@ fn run(script: Vec<RawEvent>) -> DrivenApp<Gallery> {
     drive_scripted::<Gallery>(all, STEP)
 }
 
-/// Holds what `app` draws to the golden `name`, or blesses it with `BLESS`.
+/// Holds what `app` draws to this platform's golden `name`, or blesses it
+/// with `BLESS`: the controls draw in the platform's fonts.
 fn hold(app: &DrivenApp<Gallery>, name: &str) {
     let (w, h, bgra) = app.pixels().expect("the window has a surface");
-    let image = Image::from_bgra8(w, h, &bgra);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(format!("{name}.png"));
-    if std::env::var_os("BLESS").is_some() {
-        std::fs::write(&path, image.to_png()).unwrap();
-        eprintln!("blessed golden: {}", path.display());
-        return;
-    }
-    let golden = Image::from_png(&std::fs::read(&path).expect("the golden exists; BLESS=1"))
-        .expect("the golden decodes");
-    let comparison = compare(&golden, &image, 0.0);
-    assert!(
-        comparison.same_size && comparison.differing == 0,
-        "{name} departs from its golden: {comparison:?}"
-    );
+    golden::check_on_host(&path, &Image::from_bgra8(w, h, &bgra), 0);
 }
 
 /// Every color the scene paints is one a palette resolved: none names a

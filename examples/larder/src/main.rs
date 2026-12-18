@@ -36,7 +36,7 @@ mod tests {
         Appearance, KeyCode, Modifiers, PointerButtons, PointerPhase, RawEvent, RawKey, RawPointer,
         RawText, WindowId,
     };
-    use viso::ui::{NodeId, NodeStore};
+    use viso::ui::{NodeId, NodeStore, PageTransition};
     use viso_image::snapshot::Image;
 
     const STEP: Duration = Duration::from_millis(16);
@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recipe_slides_in_over_the_list_it_leaves() {
+    fn a_recipe_comes_in_over_the_list_it_leaves() {
         let mut script = settle();
         let at = center_of(&drive(&script), "Shakshuka");
         script.extend(press(at));
@@ -163,7 +163,11 @@ mod tests {
         // is spent.
         let turning = drive_scripted_frames::<super::Larder>(script.clone(), STEP, 4);
         assert!(turning.store().is_transitioning());
-        assert!(offset(&turning) > 100.0, "the recipe is on its way in");
+        // The stack turns as the system's do: a slide on Apple systems, a
+        // fade where it fades.
+        if PageTransition::native() == PageTransition::Slide {
+            assert!(offset(&turning) > 100.0, "the recipe is on its way in");
+        }
         assert!(shows(&turning, "16 recipes"), "the list shows beside it");
         let landed = drive(&script);
         assert_eq!(offset(&landed), 0.0, "and lands");

@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use viso::__test_support::{DrivenApp, dialog_style, drive_accessible, golden};
+use viso::__test_support::{DrivenApp, GoldenImage, dialog_style, drive_accessible, golden};
 use viso::platform::{KeyCode, Modifiers, RawEvent, RawKey};
 use viso::prelude::*;
 use viso::widgets::DialogStyle;
@@ -43,10 +43,13 @@ fn escape(app: &mut DrivenApp<App>) {
     app.settle(40);
 }
 
+/// The window's pixels held to this platform's golden `name`: the looks'
+/// bold and semibold text is of weights the loaded face lacks, drawn in the
+/// platform's.
 fn held(app: &DrivenApp<App>, name: &str) {
     let (w, h, bgra) = app.pixels().expect("the window has a surface");
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/{name}.png"));
-    golden::check_bgra8(&path, w, h, &bgra, TOL);
+    golden::check_on_host(&path, &GoldenImage::from_bgra8(w, h, &bgra), TOL);
 }
 
 #[test]

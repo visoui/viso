@@ -2,8 +2,9 @@
 //! moving and deleting, and the editor's own commands on the keys code
 //! editors put them on.
 
+use viso_ui::field_input::field_key_in;
 use viso_ui::text_edit::{EditIntent, Motion, Reach};
-use viso_ui::{FieldKey, Key, KeyEvent, field_key};
+use viso_ui::{FieldKey, Key, KeyEvent};
 
 use crate::motion::Direction;
 
@@ -131,7 +132,7 @@ pub fn command_for(k: &KeyEvent, apple: bool) -> Option<Command> {
         // Paste comes as text, not as its key.
         Key::V if cmd => return None,
         _ => {
-            return match field_key(k, true)? {
+            return match field_key_in(k, true, apple)? {
                 FieldKey::Edit(EditIntent::Move { motion, extend }) => {
                     Some(C::Move { motion, extend })
                 }
