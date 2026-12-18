@@ -15,7 +15,10 @@
 //! same round, so what else the machine runs, which drifts over minutes, is
 //! met by both sides alike; the work tree may be at most `tolerance` percent
 //! (default 15) slower, plus `floor` nanoseconds (default 20) of `rev`'s
-//! best median.
+//! best median. A benchmark over it is run `rounds` times again, it alone,
+//! and is slower only if the median over all its rounds still is: on a
+//! shared runner a few of the benchmarks of the same commit on both sides
+//! land past the tolerance by chance.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -138,20 +141,29 @@ struct Side<'a> {
 }
 
 /// What the rounds gave: each benchmark's work-tree-to-`rev` ratio per
-/// round, and each side's best median.
+/// round, each side's best median, and the package and bench target each
+/// benchmark is of.
 #[derive(Default)]
 struct Rounds {
     ratios: BTreeMap<String, Vec<f64>>,
     base: Medians,
     head: Medians,
+    of: BTreeMap<String, (&'static str, &'static str)>,
 }
 
 impl Rounds {
     /// Folds in one bench target's run on both sides.
+    #[cfg(test)]
     fn add(&mut self, base: Medians, head: Medians) {
+        self.add_of(("", ""), base, head);
+    }
+
+    /// Folds in the run on both sides of bench target `of`.
+    fn add_of(&mut self, of: (&'static str, &'static str), base: Medians, head: Medians) {
         for (id, &now) in &head {
             if let Some(&then) = base.get(id) {
                 self.ratios.entry(id.clone()).or_default().push(now / then);
+                self.of.insert(id.clone(), of);
             }
         }
         keep_best(&mut self.base, base);
@@ -179,23 +191,35 @@ fn check(o: &Options) -> Result<(), String> {
         },
     ];
     let mut rounds = Rounds::default();
-    for round in 0..o.rounds {
-        let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
-        for &(package, benches) in BENCHES {
-            for &(bench, filter) in benches {
-                eprintln!("check-benches: round {}, {package} {bench}", round + 1);
-                let mut got = [Medians::new(), Medians::new()];
-                for side in order {
-                    got[side] = run(o, &sides[side], package, bench, filter)?;
-                }
-                let [base, head] = got;
-                rounds.add(base, head);
-            }
+    let targets: Vec<_> = BENCHES
+        .iter()
+        .flat_map(|&(package, benches)| {
+            benches
+                .iter()
+                .map(move |&(bench, filter)| (package, bench, filter.to_owned()))
+        })
+        .collect();
+    run_rounds(o, &sides, &targets, 0, &mut rounds)?;
+    let suspects = compare(o, &rounds, false);
+    if !suspects.is_empty() {
+        eprintln!(
+            "check-benches: {} benchmark(s) over the tolerance; {} rounds more of them alone",
+            suspects.len(),
+            o.rounds
+        );
+        let mut again: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+        for id in &suspects {
+            again.entry(rounds.of[id]).or_default().push(id);
         }
+        let targets: Vec<_> = again
+            .into_iter()
+            .map(|((package, bench), ids)| (package, bench, exactly(&ids)))
+            .collect();
+        run_rounds(o, &sides, &targets, o.rounds, &mut rounds)?;
     }
     drop(sides);
     drop(tree);
-    let worse = compare(o, &rounds);
+    let worse = compare(o, &rounds, true);
     if worse.is_empty() {
         println!(
             "check-benches: {} benchmarks within {}% of {}",
@@ -212,6 +236,46 @@ fn check(o: &Options) -> Result<(), String> {
             worse.join("\n  ")
         ))
     }
+}
+
+/// Runs `o.rounds` rounds of `targets` (package, bench target, filter) on
+/// both sides into `rounds`, numbering them on from `done`.
+fn run_rounds(
+    o: &Options,
+    sides: &[Side<'_>; 2],
+    targets: &[(&'static str, &'static str, String)],
+    done: u32,
+    rounds: &mut Rounds,
+) -> Result<(), String> {
+    for round in done..done + o.rounds {
+        let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
+        for (package, bench, filter) in targets {
+            eprintln!("check-benches: round {}, {package} {bench}", round + 1);
+            let mut got = [Medians::new(), Medians::new()];
+            for side in order {
+                got[side] = run(o, &sides[side], package, bench, filter)?;
+            }
+            let [base, head] = got;
+            rounds.add_of((package, bench), base, head);
+        }
+    }
+    Ok(())
+}
+
+/// A criterion filter matching the benchmarks `ids` and no other.
+fn exactly(ids: &[&str]) -> String {
+    let escaped: Vec<String> = ids
+        .iter()
+        .map(|id| {
+            id.chars()
+                .flat_map(|c| {
+                    let special = "\\.+*?()|[]{}^$".contains(c);
+                    special.then_some('\\').into_iter().chain([c])
+                })
+                .collect()
+        })
+        .collect();
+    format!("^({})$", escaped.join("|"))
 }
 
 /// Runs the benchmarks of `bench` of `package` that `filter` matches on
@@ -297,8 +361,9 @@ fn keep_best(best: &mut Medians, round: Medians) {
 }
 
 /// Each benchmark whose median ratio over the rounds is beyond the
-/// tolerance and the floor.
-fn compare(o: &Options, rounds: &Rounds) -> Vec<String> {
+/// tolerance and the floor: its id alone, or with `report` a line on it
+/// after printing every benchmark's.
+fn compare(o: &Options, rounds: &Rounds, report: bool) -> Vec<String> {
     let mut worse = Vec::new();
     for (id, ratios) in &rounds.ratios {
         let mut ratios = ratios.clone();
@@ -308,6 +373,12 @@ fn compare(o: &Options, rounds: &Rounds) -> Vec<String> {
         let (then, now) = (rounds.base[id], rounds.head[id]);
         let limit = 1.0 + o.tolerance / 100.0 + o.floor_ns / then;
         let change = (ratio - 1.0) * 100.0;
+        if !report {
+            if ratio > limit {
+                worse.push(id.clone());
+            }
+            continue;
+        }
         println!(
             "check-benches: {id}: {then:.0} ns -> {now:.0} ns at best, {change:+.1}% by round"
         );
@@ -366,11 +437,33 @@ mod tests {
         rounds.add(medians(900.0, 1000.0), medians(950.0, 1210.0));
         assert_eq!(rounds.base["a"], 900.0, "the best median is kept");
         assert_eq!(rounds.ratios["b"].len(), 3);
-        let worse = compare(&o, &rounds);
+        let worse = compare(&o, &rounds, true);
         assert_eq!(worse.len(), 1, "{worse:?}");
         assert!(worse[0].starts_with("b:"), "{worse:?}");
         // A benchmark only one side has is not compared.
         rounds.add(Medians::new(), Medians::from([("new".into(), 5.0)]));
         assert!(!rounds.ratios.contains_key("new"));
+        assert_eq!(compare(&o, &rounds, false), ["b"], "the suspects by id");
+    }
+
+    #[test]
+    fn a_suspect_cleared_by_its_rounds_again_passes() {
+        let o = args(&["--against", "HEAD"]).unwrap();
+        let medians = |a: f64| Medians::from([("a".into(), 1000.0 * a)]);
+        let mut rounds = Rounds::default();
+        // Unlucky first rounds, then as fast as `rev` four times.
+        for slow in [1.2, 1.25, 1.1, 1.2, 1.0, 1.0, 0.98, 1.01] {
+            rounds.add(medians(1.0), medians(slow));
+        }
+        assert!(compare(&o, &rounds, true).is_empty());
+    }
+
+    #[test]
+    fn the_filter_again_matches_its_benchmarks_alone() {
+        assert_eq!(
+            exactly(&["hover/cards_100", "flush_mixed"]),
+            "^(hover/cards_100|flush_mixed)$"
+        );
+        assert_eq!(exactly(&["a.b (c)"]), r"^(a\.b \(c\))$");
     }
 }
