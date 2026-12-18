@@ -111,6 +111,8 @@ impl Drive for Control {
             | ControlKind::SplitBar
             | ControlKind::AdaptiveSplit
             | ControlKind::PaneDivider
+            | ControlKind::AdaptiveNavigation
+            | ControlKind::NavStrip
             | ControlKind::SearchField
             | ControlKind::CodeField
             | ControlKind::Router

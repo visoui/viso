@@ -3938,6 +3938,9 @@ enum Parts {
     Split(viso_ui::splitter::SplitBar),
     /// An adaptive split's panes, wired on its divider.
     Panes(viso_ui::adaptive_split::PaneSplit),
+    /// Adaptive navigation's destinations, their list built inside its
+    /// strip.
+    Nav(viso_ui::adaptive_navigation::Destinations, NodeId),
 }
 
 /// What a tour step keeps: its bubble, and where it stands.
@@ -3971,7 +3974,9 @@ impl Parts {
             Parts::Tour(parts) => Some(parts.bubble.node()),
             Parts::Popup(parts) => parts.arrow.get(),
             Parts::Video(parts) => Some(parts.root()),
-            Parts::Router(root) | Parts::Menu(root) | Parts::Built(root) => Some(*root),
+            Parts::Router(root) | Parts::Menu(root) | Parts::Built(root) | Parts::Nav(_, root) => {
+                Some(*root)
+            }
             Parts::Rust(_) | Parts::Split(_) | Parts::Panes(_) => None,
         }
     }
@@ -4419,6 +4424,111 @@ pub(crate) fn pane_divider_parts(d: &mut Delivery<'_, '_>) {
         on_change,
     );
     *d.parts = Some(Parts::Panes(built));
+}
+
+/// Adaptive navigation's strip: the list of its destinations, built again
+/// as they change, a bar, a rail or a sidebar by the size class at it, and
+/// the page of the one selected shown beside it.
+pub(crate) fn nav_strip_parts(d: &mut Delivery<'_, '_>) {
+    use viso_ui::adaptive_navigation::{
+        AdaptiveNavigationStyle, Destinations, NavNodes, NavigationButton,
+    };
+    let [value, destinations, transition] = shown!(d.showing, Value, Options, PageTransition);
+    let selected = usize::try_from(value.as_int().unwrap_or(0)).ok();
+    let transition = page_transition(transition);
+    if kept(d, &[ControlInput::Options]) {
+        if let Some(Parts::Nav(built, _)) = d.parts.as_ref() {
+            let built = built.clone();
+            built.set(d.cx.states, selected);
+            built.set_transition(transition);
+        }
+        return;
+    }
+    if let Some(Parts::Nav(built, _)) = d.parts.as_ref() {
+        built.release(d.cx.states);
+    }
+    clear(d);
+    let strip = d.node;
+    let store = &*d.cx.store;
+    let Some(root) = store.parent(strip) else {
+        return;
+    };
+    let Some(content) = store.arena().children(root).find(|&n| n != strip) else {
+        return;
+    };
+    let style = AdaptiveNavigationStyle {
+        transition,
+        ..AdaptiveNavigationStyle::default()
+    };
+    let items: Vec<(String, Option<Glyph>)> = match destinations {
+        Value::List(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Agg(item) => (
+                    item.fields
+                        .first()
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    item.fields
+                        .get(1)
+                        .and_then(Value::as_int)
+                        .and_then(Glyph::at),
+                ),
+                _ => (String::new(), None),
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let ink = style.caption;
+    let icon = |g: Glyph| {
+        move |cx: &mut BuildCx<'_>| {
+            viso_ui::glyphs::glyph(cx, g, ink);
+        }
+    };
+    let icons: Vec<_> = items.iter().map(|&(_, g)| g.map(icon)).collect();
+    let buttons: Vec<NavigationButton<'_>> = items
+        .iter()
+        .zip(&icons)
+        .map(|((caption, _), icon)| NavigationButton {
+            caption,
+            icon: icon.as_ref().map(|f| f as &dyn Fn(&mut BuildCx<'_>)),
+        })
+        .collect();
+    let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, strip);
+    let (list, nodes) = Destinations::list(&mut build, &style, &buttons, selected);
+    let labelled: Vec<(NodeId, &str)> = nodes
+        .iter()
+        .zip(&items)
+        .map(|(&n, (caption, _))| (n, caption.as_str()))
+        .collect();
+    let this = d.host.this.clone();
+    let on_change = Rc::new(move |ev: &mut viso_ui::EventCx<'_>, to: usize| {
+        let Some(host) = this.upgrade() else { return };
+        let Ok(mut host) = host.try_borrow_mut() else {
+            return;
+        };
+        host.fire(
+            root,
+            EventRoute::SelectedChanged,
+            field(Value::Int(to as i64)),
+            ev,
+        );
+    });
+    let built = Destinations::attach(
+        &mut build,
+        NavNodes {
+            root,
+            strip,
+            list,
+            content,
+        },
+        &labelled,
+        style,
+        selected,
+        on_change,
+    );
+    *d.parts = Some(Parts::Nav(built, list));
 }
 
 /// Where a tour bubble's button goes.

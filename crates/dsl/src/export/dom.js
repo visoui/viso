@@ -1620,6 +1620,55 @@ const splitting = (bar) => {
   });
   bar.$show();
 };
+// Adaptive navigation: the page of the destination selected among its
+// pages, the rest folded, and its destinations' strip a bar below them
+// where the size class at it is compact, a rail before them where medium,
+// a sidebar where expanded. A press on a destination selects it, as do the
+// arrows along the strip (mirrored right to left), Home and End; each the
+// user selects is a `viso-nav` of the element.
+const navigating = (el) => {
+  if (el.$navigating) return;
+  el.$navigating = true;
+  el.$selected ??= Number(el.dataset.selected ?? 0);
+  const strip = () => el.querySelector(":scope > .vx-nav-strip");
+  const items = () => [...(strip()?.querySelectorAll(".vx-nav-item") ?? [])];
+  el.$arrange = () => {
+    el.dataset.layout = ["bar", "rail", "sidebar"][Number(sizeClass(el))] ?? "bar";
+    const pages = [...el.children].find((c) => !c.classList.contains("vx-nav-strip"));
+    [...(pages?.children ?? [])].filter((c) => c.tagName !== "TEMPLATE")
+      .forEach((page, i) => page.toggleAttribute("data-folded", i !== el.$selected));
+    items().forEach((b, i) => {
+      const on = i === el.$selected;
+      b.setAttribute("aria-selected", String(on));
+      b.tabIndex = on ? 0 : -1;
+    });
+  };
+  const select = (to) => {
+    if (to === el.$selected) return;
+    el.$selected = to;
+    el.$arrange();
+    el.dispatchEvent(new CustomEvent("viso-nav", { detail: to }));
+  };
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest?.(".vx-nav-item");
+    if (b && strip()?.contains(b)) select(Number(b.dataset.at));
+  });
+  el.addEventListener("keydown", (e) => {
+    const b = e.target.closest?.(".vx-nav-item");
+    if (!b || !strip()?.contains(b) || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    const along = el.dataset.layout === "bar", on = getComputedStyle(el).direction === "rtl" ? -1 : 1;
+    const at = Number(b.dataset.at), last = items().length - 1;
+    const to = { ArrowRight: along ? at + on : null, ArrowLeft: along ? at - on : null, ArrowDown: along ? null : at + 1, ArrowUp: along ? null : at - 1, Home: 0, End: last }[e.key];
+    if (to === null || to === undefined) return;
+    e.preventDefault();
+    const next = Math.max(0, Math.min(last, to));
+    select(next);
+    items()[next]?.focus();
+  });
+  new ResizeObserver(() => el.$arrange()).observe(el);
+  addEventListener("resize", () => el.$arrange());
+  el.$arrange();
+};
 // An adaptive split: its list and its detail either side of its divider,
 // side by side where the size class at it is at least its `data-side` (0
 // compact, 1 medium, 2 expanded; expanded by default), the list
@@ -2662,6 +2711,39 @@ const P = {
     el.$step = v === null ? null : Number(v);
     touring(el);
     el.$show();
+  },
+  // The destination adaptive navigation selects, or the destinations its
+  // strip offers, each its caption and icon.
+  nav(el, v, name) {
+    if (name === "selected") {
+      el.$selected = Number(v ?? 0);
+      el.$arrange?.();
+      return;
+    }
+    const list = document.createElement("div");
+    list.className = "vx-nav-list";
+    list.setAttribute("role", "tablist");
+    (v ?? []).forEach((d, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "vx-nav-item";
+      b.setAttribute("role", "tab");
+      b.dataset.at = String(i);
+      const icon = d.f[1];
+      if (icon !== null && icon !== undefined) {
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "vx-nav-icon");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        P.icon(svg, icon);
+        b.append(svg);
+      }
+      const words = document.createElement("span");
+      words.textContent = text(d.f[0]);
+      b.append(words);
+      list.append(b);
+    });
+    el.replaceChildren(list);
+    el.parentElement?.$arrange?.();
   },
   // Whether an adaptive split shows its detail, the size class its panes
   // stand side by side from, or the list's width.
@@ -4343,6 +4425,9 @@ const listen = (el, route, capture, control, fire) => {
   } else if (route === 11 && (control === CONTROL.Breadcrumb || control === CONTROL.SpeedDial || control === CONTROL.Toolbar)) {
     crumbing(el);
     el.addEventListener("viso-step", (e) => fire(rec([BigInt(e.detail)])), capture);
+  } else if (route === 11 && control === CONTROL.AdaptiveNavigation) {
+    navigating(el);
+    el.addEventListener("viso-nav", (e) => fire(rec([BigInt(e.detail)])), capture);
   } else if (route === 11 && control === CONTROL.WheelPicker) {
     wheeling(el);
     el.addEventListener("viso-wheel", (e) => fire(rec([BigInt(e.detail)])), capture);

@@ -144,6 +144,10 @@ pub(super) enum Wire {
     /// Makes the element an adaptive split: its panes stand side by side or
     /// one in front of the other by the size class at it.
     Adaptive,
+    /// Makes the element adaptive navigation: its destinations' strip a
+    /// bar, a rail or a sidebar by the size class at it, beside the page of
+    /// the one selected.
+    Navigation,
     /// Makes the element a menu, a context menu or a menu bar: its panels
     /// open as popovers against what they hang off, and its items take the
     /// pointer and the keys.
@@ -279,6 +283,9 @@ pub(super) enum Prop {
     /// One of an adaptive split's: whether it shows its detail, where its
     /// panes stand side by side, or the list's width.
     Adaptive(&'static str),
+    /// One of an adaptive navigation's: the destination selected, or the
+    /// destinations it offers.
+    Nav(&'static str),
     /// A document's `source`, `selectable`, `font_size` or `color`.
     Document(&'static str),
     /// A skeleton's `shape`, `lines` or `look`.
@@ -3150,6 +3157,49 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
         }
     }
 
+    /// Writes an adaptive navigation's strip: a tab list of its destinations,
+    /// each its icon and its caption, which the page script arranges and
+    /// selects by.
+    fn nav_strip(
+        &mut self,
+        control: &Control,
+        el: &mut Element,
+        wires: &mut Vec<Wire>,
+        at: TextRange,
+    ) {
+        el.classes.push("vx-nav-strip".to_owned());
+        let destinations = self.bind(
+            wires,
+            control.options,
+            Prop::Nav("destinations"),
+            "the destinations",
+            at,
+        );
+        let Some(Fixed::Value(Value::List(items))) = destinations else {
+            return;
+        };
+        let mut markup = String::from("<div class=\"vx-nav-list\" role=\"tablist\">");
+        for (i, item) in items.iter().enumerate() {
+            let Value::Agg(item) = item else { continue };
+            let label = item.fields.first().map(text_of).unwrap_or_default();
+            markup.push_str(&format!(
+                "<button type=\"button\" class=\"vx-nav-item\" role=\"tab\" data-at=\"{i}\">"
+            ));
+            if let Some(glyph) = item.fields.get(1).and_then(nav_icon) {
+                markup.push_str(
+                    "<svg class=\"vx-nav-icon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\">",
+                );
+                markup.push_str(&icon_path(glyph));
+                markup.push_str("</svg>");
+            }
+            markup.push_str("<span>");
+            escape_text(&label, &mut markup);
+            markup.push_str("</span></button>");
+        }
+        markup.push_str("</div>");
+        el.markup = Some(markup);
+    }
+
     /// Writes an adaptive split: whether it shows its detail, the size
     /// class its panes stand side by side from and the list's width, which
     /// the page script arranges its panes by, reporting a back gesture.
@@ -4499,6 +4549,21 @@ impl<'v, 'e, 'a> Lower<'v, 'e, 'a> {
             ControlKind::AdaptiveSplit => self.adaptive_split(control, el, wires, at),
             // The page script arranges the split's panes either side of it.
             ControlKind::PaneDivider => el.classes.push("vx-pane-divider".to_owned()),
+            ControlKind::AdaptiveNavigation => {
+                el.classes.push("vx-adaptive-nav".to_owned());
+                wires.push(Wire::Navigation);
+                let selected = self.bind(
+                    wires,
+                    control.value,
+                    Prop::Nav("selected"),
+                    "the destination selected",
+                    at,
+                );
+                if let Some(selected) = selected.and_then(|f| f.int()) {
+                    el.attr("data-selected", &selected.to_string());
+                }
+            }
+            ControlKind::NavStrip => self.nav_strip(control, el, wires, at),
             ControlKind::Disclosure => {
                 if let Some(fixed) = self.bind(
                     wires,
@@ -6834,18 +6899,29 @@ fn document_format(node: &UiNode) -> Option<&'static str> {
     }
 }
 
-/// A `MixedLength` as a CSS length.
+/// A destination's icon, `None` for none.
+fn nav_icon(value: &Value) -> Option<Glyph> {
+    value.as_int().and_then(Glyph::at)
+}
+
 /// Whether any of `items` arranges itself by the size class at it, as an
-/// adaptive split does: the page then marks where adaptive scopes stand.
+/// adaptive split or adaptive navigation does: the page then marks where
+/// adaptive scopes stand.
 fn adapts(items: &[UiItem]) -> bool {
     items.iter().any(|item| match item {
-        UiItem::Node(node) => node.control == ControlKind::AdaptiveSplit || adapts(&node.children),
+        UiItem::Node(node) => {
+            matches!(
+                node.control,
+                ControlKind::AdaptiveSplit | ControlKind::AdaptiveNavigation
+            ) || adapts(&node.children)
+        }
         UiItem::If(region) => region.arms.iter().any(|arm| adapts(&arm.items)),
         UiItem::For(region) => adapts(&region.body),
         UiItem::Match(region) => region.arms.iter().any(|arm| adapts(&arm.items)),
     })
 }
 
+/// A `MixedLength` as a CSS length.
 fn css_length(value: Option<&Value>) -> String {
     let Some(Value::Agg(agg)) = value else {
         return "0px".to_owned();

@@ -798,10 +798,6 @@ pub enum ImageLoad :: Loaded
 pub enum MenuEntry
 pub enum MenuEntry :: Item(Box<MenuItem>)
 pub enum MenuEntry :: Separator
-pub enum NavigationLayout
-pub enum NavigationLayout :: Bar
-pub enum NavigationLayout :: Rail
-pub enum NavigationLayout :: Sidebar
 pub enum PropertyValue
 pub enum PropertyValue :: Bool(bool)
 pub enum PropertyValue :: Choice
@@ -945,20 +941,6 @@ pub struct AccordionStyle :: pub header: BoxStyle
 pub struct AccordionStyle :: pub ink: Rgba
 pub struct AccordionStyle :: pub size: Sizing
 pub struct AdaptiveNavigation
-pub struct AdaptiveNavigationStyle
-pub struct AdaptiveNavigationStyle :: pub bar: BoxStyle
-pub struct AdaptiveNavigationStyle :: pub caption: Rgba
-pub struct AdaptiveNavigationStyle :: pub deselected: BoxStyle
-pub struct AdaptiveNavigationStyle :: pub gap: f32
-pub struct AdaptiveNavigationStyle :: pub hover: BoxStyle
-pub struct AdaptiveNavigationStyle :: pub item_padding: Inset
-pub struct AdaptiveNavigationStyle :: pub layouts: [NavigationLayout; 3]
-pub struct AdaptiveNavigationStyle :: pub padding: Inset
-pub struct AdaptiveNavigationStyle :: pub rail_width: f32
-pub struct AdaptiveNavigationStyle :: pub selected: BoxStyle
-pub struct AdaptiveNavigationStyle :: pub sidebar_width: f32
-pub struct AdaptiveNavigationStyle :: pub size: Sizing
-pub struct AdaptiveNavigationStyle :: pub transition: PageTransition
 pub struct AdaptiveSplit
 pub struct AdaptiveSplitStyle
 pub struct AdaptiveSplitStyle :: pub divider: Rgba
@@ -1444,6 +1426,7 @@ pub use tree::
 pub use tree_select::
 pub use video::
 pub use viso_ui::
+pub use viso_ui::adaptive_navigation::
 pub use viso_ui::adaptive_split::SplitPane
 pub use viso_ui::banner::
 pub use viso_ui::breadcrumb::

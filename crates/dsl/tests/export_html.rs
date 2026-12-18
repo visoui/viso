@@ -4393,6 +4393,122 @@ fn an_adaptive_split_exports_as_panes_beside_or_in_front_of_each_other() {
     );
 }
 
+const PLACES: &str = r#"
+export component Places {
+    state tab: U32 = 0
+    state picks = 0
+    state more = false
+    view {
+        Column {
+            AdaptiveNavigation {
+                height: 120dp
+                destinations: [
+                    NavigationDestination { label: "Home", icon: Some(IconName::search) },
+                    NavigationDestination { label: "Away" },
+                ]
+                Column { Text("Wide home") }
+                Column { Text("Wide away") }
+            }
+            AdaptiveScope {
+                basis: 700dp
+                width: 700dp
+                height: 120dp
+                AdaptiveNavigation {
+                    destinations: [
+                        NavigationDestination { label: "One" },
+                        NavigationDestination { label: "Two" },
+                    ]
+                    Column { Text("Mid one") }
+                    Column { Text("Mid two") }
+                }
+            }
+            AdaptiveScope {
+                basis: 400dp
+                width: 400dp
+                height: 160dp
+                AdaptiveNavigation {
+                    destinations: if more {
+                        [
+                            NavigationDestination { label: "Near" },
+                            NavigationDestination { label: "Far" },
+                            NavigationDestination { label: "Farther" },
+                        ]
+                    } else {
+                        [NavigationDestination { label: "Near" }, NavigationDestination { label: "Far" }]
+                    }
+                    bind selected <=> tab
+                    on selected_changed(e) { picks += 1 }
+                    Column { Text("Near page") }
+                    Column { Text("Far page") }
+                    Column { Text("Farther page") }
+                }
+            }
+            Button("More") { on click { more = true } }
+            Text("{tab} {picks}") { width: 200dp; height: 20dp; }
+        }
+    }
+}
+"#;
+
+#[test]
+fn adaptive_navigation_exports_as_a_strip_beside_the_page_selected() {
+    let page = export(PLACES, false).unwrap();
+    let index = &page.index;
+    for want in [
+        "vx-adaptive-nav",
+        "vx-nav-strip",
+        "role=\"tablist\"",
+        "class=\"vx-nav-item\" role=\"tab\" data-at=\"1\"",
+        "vx-nav-icon",
+    ] {
+        assert!(index.contains(want), "{want}: {index}");
+    }
+    let script = page.script.clone().unwrap();
+    for want in ["navigating(", "P.nav("] {
+        assert!(script.contains(want), "{want}: {script}");
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("no Chrome: the page is not run");
+        return;
+    };
+    let driven = format!(
+        "{script}\n\
+         const [wide, mid, narrow] = document.querySelectorAll(\".vx-adaptive-nav\");\n\
+         const strip = (el) => el.querySelector(\":scope > .vx-nav-strip\");\n\
+         const pages = (el) => [...[...el.children].find((c) => c !== strip(el)).children].filter((c) => c.tagName !== \"TEMPLATE\");\n\
+         const items = (el) => [...strip(el).querySelectorAll(\".vx-nav-item\")];\n\
+         const shown = (el) => el.getClientRects().length > 0;\n\
+         const said = () => [...document.querySelectorAll(\".vx-text\")].pop().textContent;\n\
+         const w = (el) => Math.round(el.getBoundingClientRect().width);\n\
+         const log = [];\n\
+         const at = (ms, f) => setTimeout(f, ms);\n\
+         at(100, () => {{\n\
+           log.push(wide.dataset.layout, w(strip(wide)), shown(pages(wide)[0]), shown(pages(wide)[1]), items(wide)[0].getAttribute(\"aria-selected\"), wide.querySelectorAll(\".vx-nav-icon path\").length);\n\
+           log.push(mid.dataset.layout, w(strip(mid)), Math.round(pages(mid)[0].getBoundingClientRect().left - mid.getBoundingClientRect().left));\n\
+           const s = strip(narrow).getBoundingClientRect(), p = pages(narrow)[0].getBoundingClientRect();\n\
+           log.push(narrow.dataset.layout, items(narrow).length, s.top >= p.bottom - 1, w(pages(narrow)[0]));\n\
+           items(narrow)[1].click();\n\
+         }});\n\
+         at(200, () => {{ log.push(shown(pages(narrow)[0]), shown(pages(narrow)[1]), said()); items(narrow)[1].dispatchEvent(new KeyboardEvent(\"keydown\", {{ key: \"Home\", bubbles: true }})); }});\n\
+         at(300, () => {{ log.push(shown(pages(narrow)[0]), said()); [...document.querySelectorAll(\".vx-button\")].pop().click(); }});\n\
+         at(400, () => {{ log.push(items(narrow).length); items(narrow)[2].click(); }});\n\
+         at(500, () => {{ log.push(shown(pages(narrow)[2]), said()); document.body.dataset.log = log.join(\"/\"); }});\n"
+    );
+    let dom = run_in_chrome(
+        &page,
+        &driven,
+        "export-adaptive-nav",
+        &["--window-size=1000,700"],
+        chrome,
+    );
+    assert!(
+        dom.contains(
+            "data-log=\"sidebar/240/true/false/true/1/rail/80/80/bar/2/true/400/false/true/1 1/true/0 2/3/true/2 3\""
+        ),
+        "{dom}"
+    );
+}
+
 const DOCUMENTS: &str = r###"
 export component Documents {
     state notes = "# Plan\n\nSome *soft* and **firm** words, `code` and [a link](https://example.com).\n\n- [ ] Write\n- [x] Read\n  1. nested\n\n> quoted\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n```rust\nfn main() {{}}\n```\n"

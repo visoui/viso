@@ -633,6 +633,23 @@ details[open] > .vx-chevron:dir(rtl)::before { transform: rotate(-225deg); }
 .vx-tool-more > svg { width: 16px; height: 16px; }
 .vx-popover.vx-tool-panel { flex-direction: column; padding: 4px; background: var(--colors-surface, #fff); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / 0.18); }
 .vx-popover.vx-tool-panel:popover-open { display: flex; }
+.vx-adaptive-nav[data-layout=bar] { flex-direction: column; }
+.vx-adaptive-nav:not([data-layout=bar]) { flex-direction: row; }
+.vx-adaptive-nav > .vx-nav-strip { flex: none !important; align-self: stretch; min-width: 0; }
+.vx-adaptive-nav:not([data-layout=bar]) > .vx-nav-strip { order: -1; height: auto !important; }
+.vx-adaptive-nav[data-layout=bar] > .vx-nav-strip { width: auto !important; }
+.vx-adaptive-nav[data-layout=rail] > .vx-nav-strip { width: 80px !important; }
+.vx-adaptive-nav[data-layout=sidebar] > .vx-nav-strip { width: 240px !important; }
+.vx-adaptive-nav > :not(.vx-nav-strip) { flex: 1 1 0 !important; min-width: 0; min-height: 0; overflow: hidden; }
+.vx-adaptive-nav > :not(.vx-nav-strip) > [data-folded] { display: none !important; }
+.vx-nav-list { display: flex; gap: 4px; padding: 8px; box-sizing: border-box; height: 100%; background: var(--colors-surface, #f5f5f5); }
+.vx-adaptive-nav:not([data-layout=bar]) .vx-nav-list { flex-direction: column; }
+.vx-nav-item { flex: 1 1 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px; border: 0; border-radius: 16px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.vx-adaptive-nav:not([data-layout=bar]) .vx-nav-item { flex: none; }
+.vx-adaptive-nav[data-layout=sidebar] .vx-nav-item { flex-direction: row; justify-content: flex-start; gap: 12px; }
+.vx-nav-item:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.vx-nav-item[aria-selected=true] { background: color-mix(in srgb, var(--colors-primary, #36c) 20%, transparent); }
+.vx-nav-icon { width: 16px; height: 16px; flex: none; }
 .vx-adaptive-split > .vx-pane-divider + * { flex: 1 1 0 !important; min-width: 0; }
 .vx-adaptive-split > .vx-pane-divider + * + * { display: none !important; }
 .vx-adaptive-split > :first-child { flex: none !important; min-width: 0; }

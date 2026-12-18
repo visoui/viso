@@ -110,6 +110,8 @@ kinds! {
     SplitBar: Some(values::split_bar_parts), None;
     AdaptiveSplit: None, None;
     PaneDivider: Some(values::pane_divider_parts), None;
+    AdaptiveNavigation: None, None;
+    NavStrip: Some(values::nav_strip_parts), None;
     Shortcut: None, Some(values::shortcut);
     Scope: None, Some(values::focus_scope);
     Meter: None, Some(values::meter);

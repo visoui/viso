@@ -673,6 +673,14 @@ const ADAPTIVE_SPLIT: &[WidgetProperty] = &[
     prop("list_width", "Dp"),
     look("page_transition", "PageTransition"),
 ];
+
+/// The destination an `AdaptiveNavigation` shows the page of, the
+/// destinations it offers, and how its pages trade places.
+const ADAPTIVE_NAVIGATION: &[WidgetProperty] = &[
+    two_way("selected", "U32"),
+    prop("destinations", "List<NavigationDestination>"),
+    look("page_transition", "PageTransition"),
+];
 const OPEN: &[WidgetProperty] = &[two_way("open", "Bool")];
 
 /// Whether a `Toast` shows: it never closes itself, so its owner says.
@@ -1422,6 +1430,14 @@ pub const STANDARD: &[NativeWidget] = &[
         &[ADAPTIVE_SPLIT, LAYOUT, TRANSFORM, FOCUS],
     )
     .events(&[TOGGLE_EVENTS, STANDARD_EVENTS])
+    .slots(CHILDREN)
+    .interactive(),
+    layout(
+        "AdaptiveNavigation",
+        COLUMN,
+        &[ADAPTIVE_NAVIGATION, LAYOUT, TRANSFORM, FOCUS],
+    )
+    .events(&[SELECTED_EVENTS, STANDARD_EVENTS])
     .slots(CHILDREN)
     .interactive(),
     layout(

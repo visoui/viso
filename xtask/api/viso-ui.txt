@@ -253,6 +253,14 @@ impl DateRangePicker :: pub fn style(mut self, style: DatePickerStyle) -> Self
 impl DateRangePicker :: pub fn value(mut self, range: DateRange) -> Self
 impl Days :: pub fn new(skip: u8, accent: Rgba, hover_fill: Rgba) -> Days
 impl DepCursor :: pub fn deps(&self) -> &[StateId]
+impl Destinations :: pub fn attach( cx: &mut BuildCx<'_>, nodes: NavNodes, buttons: &[(NodeId, &str)], style: AdaptiveNavigationStyle, selected: Option<usize>, on_change: OnSelect, ) -> Destinations
+impl Destinations :: pub fn layout(&self) -> Option<NavigationLayout>
+impl Destinations :: pub fn list( cx: &mut BuildCx<'_>, style: &AdaptiveNavigationStyle, buttons: &[NavigationButton<'_>], selected: Option<usize>, ) -> (NodeId, Vec<NodeId>)
+impl Destinations :: pub fn release(&self, states: &mut StateStore)
+impl Destinations :: pub fn select(&self, ev: &mut EventCx<'_>, to: usize)
+impl Destinations :: pub fn selected(&self, ev: &EventCx<'_>) -> Option<usize>
+impl Destinations :: pub fn set(&self, states: &mut StateStore, to: Option<usize>)
+impl Destinations :: pub fn set_transition(&self, transition: PageTransition)
 impl DirtyLists :: pub fn any(&self, class: DirtyClass, dirty: &[DirtyClass]) -> bool
 impl DirtyLists :: pub fn clear(&mut self, dirty: &mut [DirtyClass])
 impl DirtyLists :: pub fn marked(&self) -> &[u32]
@@ -2337,6 +2345,10 @@ pub enum MotionToken
 pub enum MotionToken :: Long
 pub enum MotionToken :: Medium
 pub enum MotionToken :: Short
+pub enum NavigationLayout
+pub enum NavigationLayout :: Bar
+pub enum NavigationLayout :: Rail
+pub enum NavigationLayout :: Sidebar
 pub enum Notice
 pub enum Notice :: AnimationEnd
 pub enum Notice :: AssetFailed
@@ -2822,6 +2834,7 @@ pub fn weighted(text: &str, size: f32, ink: Rgba, weight: FontWeight) -> TextReq
 pub fn wheel_picker<S: Into<String>>(options: impl IntoIterator<Item = S>) -> WheelPicker
 pub mod access
 pub mod adaptive
+pub mod adaptive_navigation
 pub mod adaptive_split
 pub mod anchored
 pub mod animation
@@ -2978,6 +2991,21 @@ pub struct ActionSheetDialog
 pub struct AdaptiveCycle
 pub struct AdaptiveCycle :: pub dropped: usize
 pub struct AdaptiveEnv
+pub struct AdaptiveNavigationStyle
+pub struct AdaptiveNavigationStyle :: pub bar: BoxStyle
+pub struct AdaptiveNavigationStyle :: pub caption: Rgba
+pub struct AdaptiveNavigationStyle :: pub caption_size: f32
+pub struct AdaptiveNavigationStyle :: pub deselected: BoxStyle
+pub struct AdaptiveNavigationStyle :: pub gap: f32
+pub struct AdaptiveNavigationStyle :: pub hover: BoxStyle
+pub struct AdaptiveNavigationStyle :: pub item_padding: Inset
+pub struct AdaptiveNavigationStyle :: pub layouts: [NavigationLayout; 3]
+pub struct AdaptiveNavigationStyle :: pub padding: Inset
+pub struct AdaptiveNavigationStyle :: pub rail_width: f32
+pub struct AdaptiveNavigationStyle :: pub selected: BoxStyle
+pub struct AdaptiveNavigationStyle :: pub sidebar_width: f32
+pub struct AdaptiveNavigationStyle :: pub size: Sizing
+pub struct AdaptiveNavigationStyle :: pub transition: PageTransition
 pub struct Alert
 pub struct Alert :: pub action: String
 pub struct Alert :: pub message: String
@@ -3255,6 +3283,7 @@ pub struct Days :: pub selected: Option<u8>
 pub struct Days :: pub skip: u8
 pub struct Days :: pub today: Option<u8>
 pub struct DepCursor
+pub struct Destinations(Rc<Seam>)
 pub struct DirtyLists
 pub struct DirtyMark
 pub struct DirtyMark :: pub cause: DirtyCause
@@ -3626,6 +3655,14 @@ pub struct NativePlace :: pub scale: f32
 pub struct NativePlace :: pub shown: bool
 pub struct NativePlace :: pub window: RawWindowHandle
 pub struct NativeSender<T>
+pub struct NavNodes
+pub struct NavNodes :: pub content: NodeId
+pub struct NavNodes :: pub list: NodeId
+pub struct NavNodes :: pub root: NodeId
+pub struct NavNodes :: pub strip: NodeId
+pub struct NavigationButton<'a>
+pub struct NavigationButton<'a> :: pub caption: &'a str
+pub struct NavigationButton<'a> :: pub icon: Option<&'a dyn Fn(&mut BuildCx<'_>)>
 pub struct Navigator<R>
 pub struct NodeArena
 pub struct NodeId
@@ -4518,6 +4555,7 @@ pub type Keys = Rc<RefCell<dyn FnMut(&mut EventCx<'_>) -> bool>>
 pub type LineNames = Vec<(Box<str>, u16)>
 pub type NoticeHandler = Box<dyn FnMut(&Notice, &mut StateStore)>
 pub type OnPane = Rc<dyn Fn(&mut EventCx<'_>, SplitPane)>
+pub type OnSelect = Rc<dyn Fn(&mut EventCx<'_>, usize)>
 pub type OnSplit = Rc<dyn Fn(&mut EventCx<'_>, SplitAt)>
 pub type Pick = Box<dyn FnMut(&mut EventCx<'_>, usize)>
 pub type Pick = Rc<RefCell<dyn FnMut(&mut EventCx<'_>, bool)>>

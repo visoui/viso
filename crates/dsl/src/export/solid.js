@@ -266,6 +266,9 @@ class Store {
   adapting(el) {
     adapting(el);
   }
+  navigating(el) {
+    navigating(el);
+  }
   splitting(el) {
     splitting(el);
   }
@@ -396,6 +399,7 @@ export const show = {
   tourText: P.tourText,
   split: P.split,
   adaptive: P.adaptive,
+  nav: P.nav,
   document: P.document,
   skeleton: P.skeleton,
   loading: P.loading,

@@ -1,6 +1,6 @@
 // Adaptive layout: the size class of the room a view has, a scope that
-// classifies a box by its own width, and a list beside its detail when
-// there is room for both.
+// classifies a box by its own width, a list beside its detail when there is
+// room for both, and destinations a bar, a rail or a sidebar by the room.
 
 import gallery::Route
 import kit::{Page, Sample, Readout, Note, Block, Outlined}
@@ -116,6 +116,9 @@ export component AdaptivePage {
     state room: F32 = 520.0
     state mail_room: F32 = 900.0
     state reading = false
+    state nav_room: F32 = 900.0
+    state place: U32 = 0
+    state likes = 0
     state open: Letter = {
         from: "Ines",
         subject: "Lunch on Friday?",
@@ -235,8 +238,94 @@ export component AdaptivePage {
             }
             Sample {
                 title: "Adaptive navigation"
-                caption: "Destinations in a bottom bar when compact, a rail when medium, a drawer when expanded, by the box's size class."
-                AdaptiveNavigationSample { width: fill; height: 300dp }
+                caption: "AdaptiveNavigation {{ destinations: [..]; bind selected <=> place }} lays its destinations out by the size class at it: a bar below the page when compact, a rail before it when medium, a sidebar when expanded. Each page builds once, so what it holds survives a switch. Drag the slider to narrow the box."
+                Row {
+                    width: fill
+                    gap: 12dp
+                    align: center
+                    Text("Width")
+                    Slider {
+                        width: fill
+                        max_width: 320dp
+                        min: 320.0
+                        max: 1000.0
+                        semantics.label: "Navigation width"
+                        bind value <=> nav_room
+                    }
+                    Readout { label: "destination"; value: "{place}" }
+                }
+                Column {
+                    width: nav_room * 1dp
+                    max_width: 100%
+                    height: 320dp
+                    corner_radius: 10dp
+                    border: { width: 1dp, color: theme.colors.outline }
+                    clip: true
+                    AdaptiveScope {
+                        width: fill
+                        height: fill
+                        AdaptiveNavigation {
+                            destinations: [
+                                NavigationDestination { label: "Home", icon: Some(IconName::dot) },
+                                NavigationDestination {
+                                label: "Search",
+                                icon: Some(IconName::search)
+                            },
+                                NavigationDestination {
+                                label: "Plans",
+                                icon: Some(IconName::calendar)
+                            },
+                                NavigationDestination { label: "More", icon: Some(IconName::more) },
+                            ]
+                            bind selected <=> place
+                            Column {
+                                padding: 16dp
+                                gap: 8dp
+                                background: theme.colors.background
+                                semantics.label: "Home page"
+                                Text("What is new") { font_size: 16sp; font_weight: bold }
+                                Text("Three letters and a build since you last looked.") {
+                                    width: fill
+                                    soft_wrap: true
+                                }
+                                Button("Liked {likes}") {
+                                    styles: [Outlined]
+                                    on click { likes += 1 }
+                                }
+                            }
+                            Column {
+                                padding: 16dp
+                                gap: 8dp
+                                background: theme.colors.background
+                                semantics.label: "Search page"
+                                Text("Find anything") { font_size: 16sp; font_weight: bold }
+                                Text("Letters, people and plans, as you type.") {
+                                    color: theme.colors.muted
+                                }
+                            }
+                            Column {
+                                padding: 16dp
+                                gap: 8dp
+                                background: theme.colors.background
+                                semantics.label: "Plans page"
+                                Text("This week") { font_size: 16sp; font_weight: bold }
+                                Text("Lunch on Friday, slides on Monday.") {
+                                    color: theme.colors.muted
+                                }
+                            }
+                            Column {
+                                padding: 16dp
+                                gap: 8dp
+                                background: theme.colors.background
+                                semantics.label: "More page"
+                                Text("How it behaves") { font_size: 16sp; font_weight: bold }
+                                Text("Narrow the box to move the destinations below.") {
+                                    color: theme.colors.muted
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -362,6 +362,12 @@ export record ToolbarTool {
     priority: I32 = 0
     enabled: Bool = true
 }
+// A destination of an `AdaptiveNavigation`: its caption, and the icon
+// above or beside it.
+export record NavigationDestination {
+    label: String
+    icon: Option<IconName> = None
+}
 // How a `Skeleton` moves: a band of light sweeping across, or a fade.
 export enum ShimmerLook { wave; pulse }
 

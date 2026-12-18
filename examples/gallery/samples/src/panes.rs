@@ -6,8 +6,7 @@ use std::rc::Rc;
 use viso::native::{Value, WidgetEvent, WidgetProperty};
 use viso::ui::{Axis, BuildCx, ColorToken, NodeId, Role, Semantics, SortOrder, StructureCx};
 use viso::widgets::{
-    DockNode, DockTree, NodeKey, PanelKey, TreeNode, adaptive_navigation, data_grid, dock,
-    file_tree, grid_column,
+    DockNode, DockTree, NodeKey, PanelKey, TreeNode, data_grid, dock, file_tree, grid_column,
 };
 
 use crate::kit::{Events, Sample, boxed, centered, int, rebuild, strong, text};
@@ -248,26 +247,5 @@ impl Sample for FileTreeSample {
                 rebuild(cx, node, |b| self.make(b));
             }
         }
-    }
-}
-
-/// Destinations that are a bar when narrow and a rail when wide.
-#[derive(Default)]
-pub struct AdaptiveNavigationSample;
-
-impl Sample for AdaptiveNavigationSample {
-    fn mount(&mut self, cx: &mut BuildCx<'_>, _node: NodeId, _events: Events) {
-        let mut nav = adaptive_navigation();
-        for (name, about) in [
-            ("Home", "What is new"),
-            ("Search", "Find anything"),
-            ("Library", "What you saved"),
-            ("Settings", "How it behaves"),
-        ] {
-            nav = nav.destination(name, move |cx| {
-                pane(cx, name, about, ColorToken::Background)
-            });
-        }
-        nav.build(cx);
     }
 }

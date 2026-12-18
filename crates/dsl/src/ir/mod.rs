@@ -254,6 +254,71 @@ fn pane_divider(
     ]
 }
 
+/// What an adaptive navigation's strip reads of its navigation.
+const NAV_STRIP_READS: [&str; 3] = ["selected", "destinations", "page_transition"];
+
+/// The stack an adaptive navigation's `pages` turn in, and the strip of its
+/// destinations, reading `reads` of the navigation, after it.
+fn nav_parts(
+    pages: Vec<UiItem>,
+    reads: Vec<(String, TextRange, u32)>,
+    origin: TextRange,
+    instance: u32,
+) -> [UiItem; 2] {
+    let node = |type_name: &str, kind, control, style, reads, children| {
+        UiItem::Node(Box::new(UiNode {
+            type_name: type_name.to_string(),
+            local_name: None,
+            node_ref: None,
+            kind,
+            control,
+            style,
+            pending: Vec::new(),
+            handlers: Vec::new(),
+            control_reads: reads,
+            control_echo: None,
+            styled: None,
+            styles: Vec::new(),
+            role: None,
+            live: None,
+            merged: false,
+            children,
+            origin,
+            instance,
+            migratable: MigratableState::FOCUS,
+        }))
+    };
+    let fill = LengthIr::Fill { weight: 1.0 };
+    [
+        node(
+            "NavPages",
+            NodeKind::Stack,
+            ControlKind::Plain,
+            StyleIr {
+                width: Some(fill),
+                height: Some(fill),
+                ..StyleIr::default()
+            },
+            Vec::new(),
+            pages,
+        ),
+        node(
+            "NavStrip",
+            NodeKind::Flex,
+            ControlKind::NavStrip,
+            StyleIr {
+                axis: Some(AxisIr::Column),
+                align: Some(Align::Stretch),
+                width: Some(fill),
+                height: Some(LengthIr::Fit),
+                ..StyleIr::default()
+            },
+            reads,
+            Vec::new(),
+        ),
+    ]
+}
+
 /// The panel a menu's `entries` gather into: a column the runtime makes an
 /// anchored layer, a `menu`.
 fn menu_panel(entries: Vec<UiItem>, origin: TextRange, instance: u32) -> UiItem {
@@ -500,6 +565,9 @@ struct Lowering<'a, 'l> {
     /// Whether the next widget node lowered is the view's root, which fills
     /// on each axis it does not size.
     root: bool,
+    /// Whether the next widget node lowered is a page of adaptive
+    /// navigation, which fills on each axis it does not size.
+    page: bool,
 }
 
 /// One component view being lowered.
@@ -547,6 +615,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
             rust_scope: false,
             naming: None,
             root: false,
+            page: false,
         }
     }
 
@@ -826,7 +895,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
         if type_name == "Sheet" {
             style.sheet = Some(viso_schema::aot::AotSheet::default());
         }
-        let root = std::mem::take(&mut self.root);
+        let root = std::mem::take(&mut self.root) | std::mem::take(&mut self.page);
         let node_ref = self.naming.take();
         let instance = self.instance();
         let control = if widget.is_rust() {
@@ -975,7 +1044,11 @@ impl<'a, 'l> Lowering<'a, 'l> {
                     );
                     write_backs += 1;
                 }
-                other => self.child(other, &mut children),
+                other => {
+                    self.page = control == ControlKind::AdaptiveNavigation;
+                    self.child(other, &mut children);
+                    self.page = false;
+                }
             }
         }
         // A layer places its content where its kind does unless the author
@@ -1048,7 +1121,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
             share_track(&mut children);
         }
         // Each axis a node does not size takes its type's default: the view's
-        // root fills what holds it; a flex row, column or stack fits its
+        // root and a page of adaptive navigation fill what holds them; a flex row, column or stack fits its
         // content; a wrap fills the width and fits the height; a grid,
         // absolute container, scroll view or list fills. A widget with no
         // intrinsic size, a scene or a routed page, fills. A progress
@@ -1078,7 +1151,9 @@ impl<'a, 'l> Lowering<'a, 'l> {
             "MenuBar" | "TagField" | "Banner" | "Toolbar" | "Accordion" | "Markdown" | "Html" => {
                 (Some(fill), Some(LengthIr::Fit))
             }
-            "EmptyState" | "Splitter" | "AdaptiveSplit" => (Some(fill), Some(fill)),
+            "EmptyState" | "Splitter" | "AdaptiveSplit" | "AdaptiveNavigation" => {
+                (Some(fill), Some(fill))
+            }
             "Icon" => (
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
                 Some(LengthIr::Fixed(viso_schema::glyph::SIDE)),
@@ -1125,7 +1200,7 @@ impl<'a, 'l> Lowering<'a, 'l> {
         // split's panes its cross extent.
         if matches!(
             type_name.as_str(),
-            "Accordion" | "Splitter" | "AdaptiveSplit"
+            "Accordion" | "Splitter" | "AdaptiveSplit" | "AdaptiveNavigation"
         ) {
             style.align.get_or_insert(Align::Stretch);
         }
@@ -1186,6 +1261,16 @@ impl<'a, 'l> Lowering<'a, 'l> {
                 .cloned()
                 .collect();
             self.adaptive_panes(&mut children, reads, origin, instance);
+        }
+        // Its pages turn in a stack, its destinations' strip after them.
+        if control == ControlKind::AdaptiveNavigation {
+            let reads = control_reads
+                .iter()
+                .filter(|(name, ..)| NAV_STRIP_READS.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            let pages = std::mem::take(&mut children);
+            children = nav_parts(pages, reads, origin, instance).into();
         }
         style.settle_rules(&laid_slots(&laid));
         out.push(UiItem::Node(Box::new(UiNode {

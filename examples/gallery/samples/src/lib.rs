@@ -6,14 +6,9 @@ mod panes;
 
 use viso::native::{NativeLibrary, NativeWidget, WidgetImpl};
 
-use panes::{AdaptiveNavigationSample, DataGridSample, DockSample, FileTreeSample};
+use panes::{DataGridSample, DockSample, FileTreeSample};
 
-kit::rust_widgets!(
-    DockSample,
-    DataGridSample,
-    FileTreeSample,
-    AdaptiveNavigationSample,
-);
+kit::rust_widgets!(DockSample, DataGridSample, FileTreeSample,);
 
 /// The package's native libraries: the samples' schema.
 pub static NATIVES: &[&NativeLibrary] = &[&SAMPLES];
@@ -32,10 +27,6 @@ pub static WIDGETS: &[WidgetImpl] = &[
         name: "FileTreeSample",
         new: || Box::<FileTreeSample>::default(),
     },
-    WidgetImpl {
-        name: "AdaptiveNavigationSample",
-        new: || Box::<AdaptiveNavigationSample>::default(),
-    },
 ];
 
 static SAMPLES: NativeLibrary = NativeLibrary {
@@ -52,7 +43,6 @@ static SAMPLES: NativeLibrary = NativeLibrary {
             .properties(&[&panes::GRID_PROPS])
             .events(&[&panes::GRID_EVENTS]),
         NativeWidget::rust("FileTreeSample").properties(&[&panes::TREE_PROPS]),
-        NativeWidget::rust("AdaptiveNavigationSample"),
     ],
 };
 
@@ -92,11 +82,6 @@ mod tests {
                 "file tree",
                 Box::<super::FileTreeSample>::default(),
                 vec![Value::str("viso")],
-            ),
-            (
-                "adaptive navigation",
-                Box::<super::AdaptiveNavigationSample>::default(),
-                vec![],
             ),
         ];
         for (name, mut sample, values) in samples {

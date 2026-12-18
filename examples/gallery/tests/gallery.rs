@@ -939,6 +939,56 @@ fn the_adaptive_split_stacks_the_letter_over_the_inbox_when_narrow() {
     assert_eq!(readout(&app, "detail shown"), "false");
 }
 
+/// The adaptive navigation sample turns its pages from its destinations,
+/// keeps what a page holds across a switch, and moves its destinations into
+/// a bar below the page when narrowed.
+#[test]
+fn adaptive_navigation_turns_its_pages_and_becomes_a_bar_when_narrow() {
+    let tab = |app: &DrivenApp<Gallery>, label: &str| {
+        let store = app.store();
+        let node = find(store, app.root().expect("mounted"), Some(Role::Tab), label)
+            .unwrap_or_else(|| panic!("no tab is labelled `{label}`"));
+        store.world(node)
+    };
+    let click_tab = |script: &mut Vec<RawEvent>, label: &str| {
+        let r = tab(&drive(script), label);
+        script.extend(click((r.x + r.w * 0.5, r.y + r.h * 0.5)));
+    };
+    let mut script = opened("adaptive", 1180, 3200);
+    let app = drive(&script);
+    assert!(shows(&app, "Home page") && !shows(&app, "Search page"));
+    let (home, search) = (tab(&app, "Home"), tab(&app, "Search"));
+    assert!(
+        search.y > home.y,
+        "the destinations stand down a rail or a sidebar"
+    );
+    click_tab(&mut script, "Search");
+    let app = drive(&script);
+    assert_eq!(readout(&app, "destination"), "1");
+    assert!(shows(&app, "Search page") && !shows(&app, "Home page"));
+    click_tab(&mut script, "Home");
+    then_click(&mut script, "Liked 0");
+    click_tab(&mut script, "Plans");
+    click_tab(&mut script, "Home");
+    let app = drive(&script);
+    assert!(shows(&app, "Liked 1"), "what the page held");
+    shoot(&app, "adaptive-navigation-wide");
+    then_click(&mut script, "Navigation width");
+    script.extend(key(KeyCode::Home));
+    let app = drive(&script);
+    shoot(&app, "adaptive-navigation");
+    let (home, plans) = (tab(&app, "Home"), tab(&app, "Plans"));
+    assert!((home.y - plans.y).abs() < 0.5, "a bar: {home:?} {plans:?}");
+    assert!(plans.x > home.x, "along it");
+    let store = app.store();
+    let page = find(store, app.root().unwrap(), None, "Home page").expect("the page");
+    let page = store.world(page);
+    assert!(
+        home.y >= page.y + page.h - 1.0,
+        "below the page: {home:?} {page:?}"
+    );
+}
+
 /// The documents page renders its Markdown and HTML as headings and text,
 /// and a task box ticked in the document rewrites the source it shows.
 #[test]

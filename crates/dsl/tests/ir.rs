@@ -278,6 +278,52 @@ fn an_adaptive_splits_divider_stands_between_its_panes_and_its_stack_after() {
 }
 
 #[test]
+fn adaptive_navigations_pages_turn_in_a_stack_before_its_strip_and_fill() {
+    let lowered = lower_view(
+        "AdaptiveNavigation {\n selected: 1\n destinations: [NavigationDestination { label: \"A\" }, NavigationDestination { label: \"B\" }]\n Column { Text(\"a\") }\n Column { width: 100dp\n Text(\"b\") }\n }",
+    );
+    assert!(lowered.unmounted.is_empty(), "{:?}", lowered.unmounted);
+    let UiItem::Node(nav) = &lowered.tree.items[0] else {
+        panic!("expected a node");
+    };
+    let [UiItem::Node(pages), UiItem::Node(strip)] = &nav.children[..] else {
+        panic!("expected the pages and the strip: {:?}", nav.children);
+    };
+    assert_eq!(
+        (pages.control, pages.kind),
+        (ControlKind::Plain, NodeKind::Stack)
+    );
+    assert_eq!(strip.control, ControlKind::NavStrip);
+    let reads: Vec<&str> = strip
+        .control_reads
+        .iter()
+        .map(|(n, ..)| n.as_str())
+        .collect();
+    for read in ["selected", "destinations"] {
+        assert!(reads.contains(&read), "{read}: {reads:?}");
+    }
+    let [UiItem::Node(a), UiItem::Node(b)] = &pages.children[..] else {
+        panic!("expected two pages: {:?}", pages.children);
+    };
+    let fill = Some(LengthIr::Fill { weight: 1.0 });
+    assert_eq!(
+        (a.style.width, a.style.height),
+        (fill, fill),
+        "a page fills"
+    );
+    assert_eq!(
+        b.style.width,
+        Some(LengthIr::Fixed(100.0)),
+        "as it is sized"
+    );
+    assert_eq!(b.style.height, fill);
+    let UiItem::Node(text) = &a.children[0] else {
+        panic!("expected a node");
+    };
+    assert_ne!(text.style.width, fill, "only the page itself");
+}
+
+#[test]
 fn a_fill_lowers_to_the_widgets_children() {
     let column = only_node(
         "Column { children { Text { } } Fragment { children { Button { } } } \

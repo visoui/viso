@@ -340,11 +340,21 @@ pub enum ControlKind {
     /// split's `detail`, `side_by_side`, `list_width` and `page_transition`
     /// and arranges the panes; parts the framework wires on it.
     PaneDivider = 84,
+    /// `AdaptiveNavigation`: an app's top-level destinations as a bottom
+    /// bar, a rail or a sidebar by size class, beside the page of the one
+    /// `selected`. Reports the destination the user selects.
+    AdaptiveNavigation = 85,
+    /// The strip of an `AdaptiveNavigation`'s destinations, which the
+    /// compiler puts after the stack its pages move into: it reads its
+    /// navigation's `selected`, `destinations` and `page_transition`, and
+    /// builds and arranges the destinations; parts the framework builds
+    /// inside it.
+    NavStrip = 86,
 }
 
 impl ControlKind {
     /// Every kind, by discriminant.
-    pub const ALL: [ControlKind; 85] = [
+    pub const ALL: [ControlKind; 87] = [
         ControlKind::Check,
         ControlKind::Slider,
         ControlKind::Select,
@@ -430,6 +440,8 @@ impl ControlKind {
         ControlKind::SplitBar,
         ControlKind::AdaptiveSplit,
         ControlKind::PaneDivider,
+        ControlKind::AdaptiveNavigation,
+        ControlKind::NavStrip,
     ];
 
     /// The kind native widget `widget` is; a Rust widget is
@@ -503,6 +515,7 @@ impl ControlKind {
             "TourStep" => ControlKind::TourStep,
             "Splitter" => ControlKind::Splitter,
             "AdaptiveSplit" => ControlKind::AdaptiveSplit,
+            "AdaptiveNavigation" => ControlKind::AdaptiveNavigation,
             "Video" => ControlKind::Video,
             "CameraView" => ControlKind::Camera,
             "BlurView" => ControlKind::Glass,
@@ -581,6 +594,8 @@ impl ControlKind {
                 | ControlKind::SplitBar
                 | ControlKind::AdaptiveSplit
                 | ControlKind::PaneDivider
+                | ControlKind::AdaptiveNavigation
+                | ControlKind::NavStrip
                 | ControlKind::Banner
                 | ControlKind::EmptyState
                 | ControlKind::SearchField
@@ -643,6 +658,7 @@ impl ControlKind {
                 | ControlKind::Tour
                 | ControlKind::Splitter
                 | ControlKind::AdaptiveSplit
+                | ControlKind::AdaptiveNavigation
                 | ControlKind::Skeleton
                 | ControlKind::Banner
                 | ControlKind::EmptyState
@@ -694,6 +710,8 @@ impl ControlKind {
                     | ControlKind::SplitBar
                     | ControlKind::AdaptiveSplit
                     | ControlKind::PaneDivider
+                    | ControlKind::AdaptiveNavigation
+                    | ControlKind::NavStrip
                     | ControlKind::Skeleton
                     | ControlKind::Placeholder
                     | ControlKind::Banner
@@ -762,7 +780,8 @@ impl ControlKind {
                     | ControlKind::WheelPicker
                     | ControlKind::Breadcrumb
                     | ControlKind::SpeedDial
-                    | ControlKind::Toolbar,
+                    | ControlKind::Toolbar
+                    | ControlKind::AdaptiveNavigation,
                 EventRoute::SelectedChanged
             ) | (
                 ControlKind::Pages | ControlKind::Pagination,
@@ -939,6 +958,7 @@ impl ControlKind {
             | (ControlKind::Tour | ControlKind::TourStep, "step")
             | (ControlKind::Splitter | ControlKind::SplitBar, "at")
             | (ControlKind::AdaptiveSplit | ControlKind::PaneDivider, "detail")
+            | (ControlKind::AdaptiveNavigation | ControlKind::NavStrip, "selected")
             | (
                 ControlKind::Dialog | ControlKind::Sheet | ControlKind::Toast | ControlKind::Popup,
                 "open",
@@ -1156,6 +1176,12 @@ impl ControlKind {
             (ControlKind::AdaptiveSplit | ControlKind::PaneDivider, "page_transition") => {
                 ControlInput::PageTransition
             }
+            (ControlKind::AdaptiveNavigation | ControlKind::NavStrip, "destinations") => {
+                ControlInput::Options
+            }
+            (ControlKind::AdaptiveNavigation | ControlKind::NavStrip, "page_transition") => {
+                ControlInput::PageTransition
+            }
             (ControlKind::RangeSlider, "thumb_labels")
             | (ControlKind::Breadcrumb, "steps")
             | (ControlKind::Timeline, "events")
@@ -1321,6 +1347,8 @@ impl ControlKind {
             ControlKind::SplitBar => "SplitBar",
             ControlKind::AdaptiveSplit => "AdaptiveSplit",
             ControlKind::PaneDivider => "PaneDivider",
+            ControlKind::AdaptiveNavigation => "AdaptiveNavigation",
+            ControlKind::NavStrip => "NavStrip",
         }
     }
 

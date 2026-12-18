@@ -782,6 +782,9 @@ impl Jsx<'_> {
                         Prop::Adaptive(name) => refs.push(format!(
                             "st.effect(() => show.adaptive(el, {v}, \"{name}\"));"
                         )),
+                        Prop::Nav(name) => {
+                            refs.push(format!("st.effect(() => show.nav(el, {v}, \"{name}\"));"))
+                        }
                         Prop::Document(name) => refs.push(format!(
                             "st.effect(() => show.document(el, {v}, \"{name}\"));"
                         )),
@@ -974,6 +977,7 @@ impl Jsx<'_> {
                 Wire::Tour => refs.push("st.touring(el);".to_owned()),
                 Wire::Splitter => refs.push("st.splitting(el);".to_owned()),
                 Wire::Adaptive => refs.push("st.adapting(el);".to_owned()),
+                Wire::Navigation => refs.push("st.navigating(el);".to_owned()),
                 Wire::Document => refs.push("st.documenting(el);".to_owned()),
                 Wire::Placeholder => refs.push("st.placeholding(el);".to_owned()),
                 Wire::Sheet => refs.push("st.sheet(el);".to_owned()),
