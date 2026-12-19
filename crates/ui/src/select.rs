@@ -352,10 +352,13 @@ pub(crate) fn build(
                             );
                             cx.text_request(leaf, request);
                             text = Some(leaf.id());
-                            // Unseen, flat copies of every label hold the
-                            // field as wide as the widest.
+                            // One unseen, flat leaf holding every label on a
+                            // line of its own holds the field as wide as the
+                            // widest.
                             let labels = select.options.iter().map(|o| o.label.as_str());
-                            for text in labels.chain(select.placeholder.as_deref()) {
+                            let all: Vec<&str> =
+                                labels.chain(select.placeholder.as_deref()).collect();
+                            if !all.is_empty() {
                                 let sizer = cx.leaf(LeafStyle {
                                     size: Sizing {
                                         width: Length::Fit,
@@ -363,7 +366,9 @@ pub(crate) fn build(
                                     },
                                     style: BoxStyle::NONE,
                                 });
-                                cx.text_request(sizer, line(text, style.ink, style));
+                                let mut request = line(&all.join("\n"), style.ink, style);
+                                request.style.max_lines = None;
+                                cx.text_request(sizer, request);
                                 cx.structure(|s| {
                                     s.store.set_opacity(sizer.id(), 0.0);
                                     s.store.set_hittable(sizer.id(), false);
