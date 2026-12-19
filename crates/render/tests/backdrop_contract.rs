@@ -485,3 +485,79 @@ fn a_root_moving_under_a_backdrop_blurs_where_it_is_now() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Patches under a capture
+// ---------------------------------------------------------------------------
+
+/// Tiles behind a frosted panel, one far from it, a badge in the panel and
+/// one over it.
+fn panel_scene(behind: Rgba, apart: Rgba, badge: Rgba, behind_at: Rect) -> Vec<Primitive> {
+    vec![
+        background(),
+        tile(behind_at, behind),
+        tile(rect(400.0, 400.0, 40.0, 40.0), apart),
+        frosted(rect(100.0, 100.0, 160.0, 120.0), 6.0),
+        tile(rect(140.0, 130.0, 30.0, 30.0), badge),
+        Primitive::LayerEnd,
+        tile(rect(200.0, 160.0, 30.0, 30.0), badge),
+    ]
+}
+
+fn shown(gpu: &mut CpuRaster, r: &mut Renderer, surface: viso_gpu::SurfaceId) -> Vec<u8> {
+    r.submit(gpu, surface, [0.0, 0.0, 0.0, 1.0], [512.0, 512.0]);
+    gpu.read_pixels_bgra8(surface)
+}
+
+fn fresh_panel(primitives: &[Primitive]) -> Vec<u8> {
+    let (mut gpu, mut r) = renderer(512, 512);
+    let surface = gpu.create_surface(RawWindowHandle::Headless, 512, 512);
+    r.upload(&mut gpu, primitives);
+    shown(&mut gpu, &mut r, surface)
+}
+
+/// A recolor patches whether the capture reads it or not: one behind the
+/// panel is captured and blurred again, one apart or on the panel is not
+/// read by it. A leaf behind it that moves uploads whole.
+#[test]
+fn a_recolor_under_a_backdrop_patches_and_blurs_what_is_there_now() {
+    let (warm, green, sky) = (
+        Rgba::new(0.8, 0.4, 0.2, 1.0),
+        Rgba::new(0.1, 0.8, 0.3, 1.0),
+        Rgba::new(0.2, 0.4, 0.9, 1.0),
+    );
+    let under = rect(120.0, 140.0, 60.0, 50.0);
+    let (mut gpu, mut r) = renderer(512, 512);
+    let surface = gpu.create_surface(RawWindowHandle::Headless, 512, 512);
+    let first = panel_scene(warm, warm, warm, under);
+    r.upload(&mut gpu, &first);
+    assert!(shown(&mut gpu, &mut r, surface) == fresh_panel(&first));
+    let mut scene = first.clone();
+    for (at, now) in [
+        (1, tile(under, green)),
+        (2, tile(rect(400.0, 400.0, 40.0, 40.0), sky)),
+        (6, tile(rect(200.0, 160.0, 30.0, 30.0), sky)),
+        (1, tile(under, warm)),
+    ] {
+        scene[at] = now;
+        assert!(
+            r.patch(&mut gpu, &scene, &[at as u32]),
+            "stream index {at} patches"
+        );
+        assert!(
+            shown(&mut gpu, &mut r, surface) == fresh_panel(&scene),
+            "a patch at {at} draws what a fresh frame does"
+        );
+    }
+    let mut moved = scene.clone();
+    moved[1] = tile(rect(130.0, 140.0, 60.0, 50.0), warm);
+    assert!(
+        !r.patch(&mut gpu, &moved, &[1]),
+        "a leaf behind the capture that moves uploads whole"
+    );
+    scene[4] = tile(rect(140.0, 130.0, 30.0, 30.0), green);
+    assert!(
+        !r.patch(&mut gpu, &scene, &[4]),
+        "content in the backdrop layer uploads whole"
+    );
+}

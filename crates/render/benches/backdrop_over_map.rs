@@ -6,6 +6,8 @@
 //! `pan/place` is the renderer's own work for the move (placing the roots,
 //! and the upload it asks for); `pan/frame` adds drawing the frame on
 //! `CpuRaster`, the capture's draws and its blur rasterized with the rest.
+//! `recolor/place` changes the color of a marker on the map under the bar
+//! each frame, as a hover does, by a patch.
 //! Run release (`cargo bench -p viso-render --bench backdrop_over_map`).
 
 use std::hint::black_box;
@@ -77,6 +79,22 @@ fn dots() -> Primitive {
 }
 
 /// The map in root 0, the frosted bar over it.
+/// The marker on the map, under the bar: its color is all that changes.
+fn marker(on: bool) -> Primitive {
+    Primitive::Quad(Quad {
+        rect: rect(300.0, 12.0, 24.0, 24.0),
+        color: match on {
+            true => Rgba::new(0.2, 0.4, 0.95, 1.0),
+            false => Rgba::new(0.95, 0.8, 0.1, 1.0),
+        },
+        radius: 0.0,
+        border: Border::NONE,
+    })
+}
+
+/// The marker's index in the stream.
+const MARKER: usize = 1 + (TILES * TILES) as usize + 1;
+
 fn scene() -> Vec<Primitive> {
     let mut out = vec![Primitive::Transform(TransformSlot(0))];
     for ty in 0..TILES {
@@ -85,6 +103,7 @@ fn scene() -> Vec<Primitive> {
         }
     }
     out.push(dots());
+    out.push(marker(false));
     out.push(Primitive::TransformEnd);
     out.push(Primitive::Layer(LayerClip {
         clip: rect(0.0, 0.0, W as f32, 32.0),
@@ -145,6 +164,20 @@ impl Map {
     }
 
     /// One frame of a drag: placed, drawn.
+    fn recolor(&mut self) {
+        self.frame += 1;
+        self.scene[MARKER] = marker(self.frame % 2 == 1);
+        if self.renderer.upload_pins_layers()
+            || !self
+                .renderer
+                .patch(&mut self.gpu, &self.scene, &[MARKER as u32])
+        {
+            self.uploads += 1;
+            self.renderer
+                .upload_with_transforms(&mut self.gpu, &self.scene, &[Affine2::IDENTITY]);
+        }
+    }
+
     fn pan(&mut self) {
         self.place();
         self.renderer
@@ -163,6 +196,20 @@ fn bench(c: &mut Criterion) {
          {} bytes",
         map.uploads, stats.draw_calls, stats.instances, stats.gpu_upload_bytes
     );
+    let mut marked = Map::new();
+    for _ in 0..8 {
+        marked.recolor();
+    }
+    eprintln!(
+        "backdrop_over_map: recolor uploaded {} of 8 frames",
+        marked.uploads
+    );
+    c.bench_function("backdrop_over_map/recolor/place", |b| {
+        b.iter(|| {
+            marked.recolor();
+            black_box(marked.frame);
+        })
+    });
     c.bench_function("backdrop_over_map/pan/place", |b| {
         b.iter(|| {
             map.place();

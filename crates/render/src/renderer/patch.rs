@@ -137,7 +137,8 @@ impl Renderer {
     /// patch nor a splice — the stream changed length, a layer changed how it
     /// draws, a leaf that does not fit lies inside a folded group or an
     /// offscreen pass, a rounded clip's children change whether they keep to
-    /// it, or the frame captures a backdrop. Upload the stream whole then.
+    /// it, or a backdrop capture would draw a rewrite behind it as it was
+    /// uploaded (see `edits_keep_captures`). Upload the stream whole then.
     pub fn patch<B: GpuBackend>(
         &mut self,
         backend: &mut B,
@@ -152,7 +153,12 @@ impl Renderer {
             self.gpu_upload_bytes = 0;
             return true;
         }
-        if !self.backdrop_captures.is_empty() {
+        let captures = !self.backdrop_captures.is_empty();
+        if captures
+            && changed
+                .iter()
+                .any(|&i| matches!(primitives.get(i as usize), Some(Primitive::Scene(_))))
+        {
             return false;
         }
         // A rewrite may bring in a color past sRGB; one leaving it out is
@@ -188,6 +194,10 @@ impl Renderer {
         if !self.edits_for(primitives, changed, &mut edits) {
             self.edits = edits;
             return self.splice_rewrites(backend, primitives, changed);
+        }
+        if captures && !self.edits_keep_captures(&edits) {
+            self.edits = edits;
+            return false;
         }
         // A rounded clip rounds in its pass only the children that keep to it.
         let shaped = changed.iter().filter(|&&i| {
@@ -379,6 +389,55 @@ impl Renderer {
         let spliced = self.splice(backend, primitives, &runs);
         self.rewrites = runs;
         spliced
+    }
+
+    /// Whether `edits` leave each backdrop capture drawing what it was
+    /// uploaded with. A capture draws the surface entries behind it over
+    /// their own instances, so one rewritten in place shows in it as on the
+    /// surface, and its re-key captures again. What the capture copied at the
+    /// upload does not follow a rewrite behind it: a leaf's new box (its
+    /// cover culls the copy), a program (lowered again at the capture's
+    /// origin), a fade, or a batch large enough to leave its keys for later.
+    /// The content of a backdrop layer itself is not patched either: a
+    /// partial redraw of it does not draw the blurred backdrop under it.
+    fn edits_keep_captures(&self, edits: &[Edit]) -> bool {
+        let in_backdrop = |source: u32| {
+            self.layers
+                .iter()
+                .any(|l| l.layer.backdrop_sigma > 0.0 && l.source < source && source < l.end)
+        };
+        if edits.iter().any(|edit| match *edit {
+            Edit::Draw { source, .. } => in_backdrop(source),
+            Edit::Fade { .. } => false,
+        }) {
+            return false;
+        }
+        let behind = self
+            .backdrop_captures
+            .iter()
+            .map(|c| c.under)
+            .max()
+            .unwrap_or(0);
+        let entry = |edit: &Edit| match *edit {
+            Edit::Draw { entry, .. } => entry as usize,
+            Edit::Fade { composite, .. } => composite as usize,
+        };
+        if edits.len() >= LAZY_KEYS {
+            return edits.iter().all(|e| entry(e) >= behind);
+        }
+        edits.iter().all(|edit| {
+            entry(edit) >= behind
+                || match *edit {
+                    Edit::Draw { entry, moved, .. } => {
+                        moved.is_none()
+                            && !matches!(
+                                self.scene.paint_order[entry as usize].store,
+                                StoreRef::Shader(_)
+                            )
+                    }
+                    Edit::Fade { .. } => false,
+                }
+        })
     }
 
     /// Every rewrite `changed` asks of the stream last uploaded, into
