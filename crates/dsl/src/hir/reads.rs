@@ -17,11 +17,11 @@
 //! The result is an ordered [`BTreeSet<SymbolId>`] so a binding's dependency set is
 //! deterministic across runs (spec determinism requirement).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::{AstNode, Expr, PathExpr};
-use crate::resolve::{Resolution, ResolvedRef, SymbolId};
-use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
+use crate::resolve::{RefIndex, Resolution, ResolvedRef, SymbolId};
+use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
 
 /// What read-collection needs to know about the surrounding program: whether a resolved
 /// symbol is a reactive source (a `state`, `input`, or `computed`). Supplying this as a
@@ -62,10 +62,7 @@ impl ReadEnv for SourceSet {
 /// Collects the reactive sources an expression reads, given a module's resolved
 /// references and a [`ReadEnv`]. Returns the sources in deterministic (symbol) order.
 pub fn collect_reads(refs: &[ResolvedRef], env: &dyn ReadEnv, expr: &Expr) -> BTreeSet<SymbolId> {
-    let mut index: HashMap<TextRange, Resolution> = HashMap::with_capacity(refs.len());
-    for r in refs {
-        index.insert(r.range, r.to);
-    }
+    let index = RefIndex::new(refs);
     let mut reads = BTreeSet::new();
     walk(&index, env, expr.syntax(), &mut reads);
     reads
@@ -78,10 +75,7 @@ pub fn collect_reads_in(
     env: &dyn ReadEnv,
     node: &SyntaxNode,
 ) -> BTreeSet<SymbolId> {
-    let mut index: HashMap<TextRange, Resolution> = HashMap::with_capacity(refs.len());
-    for r in refs {
-        index.insert(r.range, r.to);
-    }
+    let index = RefIndex::new(refs);
     let mut reads = BTreeSet::new();
     walk(&index, env, node, &mut reads);
     reads
@@ -191,14 +185,14 @@ pub fn tracked_reads(
     env: &dyn ReadEnv,
     node: &SyntaxNode,
 ) -> Vec<(SymbolId, SyntaxToken)> {
-    let index: HashMap<TextRange, Resolution> = refs.iter().map(|r| (r.range, r.to)).collect();
+    let index = RefIndex::new(refs);
     let mut reads = Vec::new();
     tracked(&index, env, node, &mut reads);
     reads
 }
 
 fn tracked(
-    index: &HashMap<TextRange, Resolution>,
+    index: &RefIndex<'_>,
     env: &dyn ReadEnv,
     node: &SyntaxNode,
     reads: &mut Vec<(SymbolId, SyntaxToken)>,
@@ -236,7 +230,7 @@ fn tracked(
 /// Recursively walks a syntax node, recording a reactive read for every path head that
 /// resolves to a reactive source, and descending into every child.
 fn walk(
-    index: &HashMap<TextRange, Resolution>,
+    index: &RefIndex<'_>,
     env: &dyn ReadEnv,
     node: &SyntaxNode,
     reads: &mut BTreeSet<SymbolId>,
@@ -256,7 +250,7 @@ fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::{SyntaxNode, tokenize};
+    use crate::syntax::{SyntaxNode, TextRange, tokenize};
 
     /// A stub read environment: a set of symbols that are reactive sources. Every other
     /// resolution is non-reactive.

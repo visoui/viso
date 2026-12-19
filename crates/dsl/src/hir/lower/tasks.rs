@@ -2,7 +2,7 @@
 //! so it reads no state, input or computed — directly or through a `fn` — once
 //! it may have suspended (`E4102`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use crate::ast::{AstNode, CallExpr, ComponentDecl, Member, PathExpr};
 use crate::diag::Diagnostic;
@@ -10,7 +10,7 @@ use crate::hir::effect::{EffectClass, EffectEnv};
 use crate::hir::infer::unary_op_kind;
 use crate::hir::nodes::ComponentSchema;
 use crate::hir::reads::{ReadEnv, WithDerived, tracked_reads};
-use crate::resolve::{Resolution, ResolvedRef};
+use crate::resolve::{RefIndex, Resolution, ResolvedRef};
 use crate::syntax::{SyntaxKind, SyntaxNode, TextRange};
 
 use super::ModuleEnv;
@@ -42,7 +42,7 @@ fn check_suspended_reads(
     body: &SyntaxNode,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let index: HashMap<TextRange, Resolution> = refs.iter().map(|r| (r.range, r.to)).collect();
+    let index = RefIndex::new(refs);
     let mut suspensions = Vec::new();
     collect_suspensions(&index, env, body, &mut suspensions);
     let Some(first) = suspensions.iter().map(|s| s.end()).min() else {
@@ -110,7 +110,7 @@ fn check_suspended_reads(
 /// The span of every suspension point under `node`: each `await` and each
 /// call of a task.
 fn collect_suspensions(
-    index: &HashMap<TextRange, Resolution>,
+    index: &RefIndex<'_>,
     env: &ModuleEnv<'_>,
     node: &SyntaxNode,
     out: &mut Vec<TextRange>,
@@ -128,11 +128,7 @@ fn collect_suspensions(
     }
 }
 
-pub(super) fn calls_task(
-    index: &HashMap<TextRange, Resolution>,
-    env: &ModuleEnv<'_>,
-    call: &SyntaxNode,
-) -> bool {
+pub(super) fn calls_task(index: &RefIndex<'_>, env: &ModuleEnv<'_>, call: &SyntaxNode) -> bool {
     if let Some((class, _)) = env.native_call(call.text_range()) {
         return class == EffectClass::Task;
     }

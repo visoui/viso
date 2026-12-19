@@ -54,7 +54,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::{AstNode, CallExpr, CastExpr, Expr, PathExpr, TypePath};
 use crate::diag::{Applicability, Diagnostic, Fix, TextEdit};
 use crate::hir::ty::{PackageTypes, Ty, TypeError, WidenError};
-use crate::resolve::{LocalSlot, Resolution, ResolvedRef, SymbolId, SymbolKind};
+use crate::resolve::{LocalSlot, RefIndex, Resolution, ResolvedRef, SymbolId, SymbolKind};
 use crate::syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 use viso_behavior::native::{NativeId, Natives};
 
@@ -337,7 +337,7 @@ struct LoopFrame {
 pub struct InferCx<'a> {
     /// Every resolved name use keyed by its token span, so a `PathExpr` head resolves in
     /// O(1).
-    refs: HashMap<TextRange, Resolution>,
+    refs: RefIndex<'a>,
     /// The surrounding-program type oracle.
     env: &'a dyn TypeEnv,
     /// Diagnostics accumulated during the walk.
@@ -394,13 +394,9 @@ pub struct InferCx<'a> {
 
 impl<'a> InferCx<'a> {
     /// Builds a context from a module's resolved references and a type environment.
-    pub fn new(refs: &[ResolvedRef], env: &'a dyn TypeEnv) -> Self {
-        let mut index = HashMap::with_capacity(refs.len());
-        for r in refs {
-            index.insert(r.range, r.to);
-        }
+    pub fn new(refs: &'a [ResolvedRef], env: &'a dyn TypeEnv) -> Self {
         InferCx {
-            refs: index,
+            refs: RefIndex::new(refs),
             env,
             diagnostics: Vec::new(),
             locals: HashMap::new(),
@@ -1565,7 +1561,7 @@ impl<'a> InferCx<'a> {
     /// Lowers a type annotation node (a `TypePath` or `TupleType`), naming nominal
     /// types by the symbols the resolver bound their heads to.
     fn annotation_ty(&mut self, node: &SyntaxNode, range: TextRange) -> Ty {
-        let refs = &self.refs;
+        let refs = self.refs;
         let env = self.env;
         let nominal = |at: TextRange| {
             env.nominal(at)

@@ -5,7 +5,7 @@
 //! effect whose dependency is the key and whose body starts the loader, with
 //! the entries the view host moves the state through.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use viso_behavior::ResourceLoad;
@@ -18,7 +18,7 @@ use crate::hir::effect::BodyContext;
 use crate::hir::infer::{InferCx, call_args, child_exprs, const_seconds};
 use crate::hir::nodes::ComponentSchema;
 use crate::hir::ty::Ty;
-use crate::resolve::{Resolution, ResolvedRef};
+use crate::resolve::ResolvedRef;
 use crate::syntax::{SyntaxKind, SyntaxNode, TextRange};
 
 use super::tasks::calls_task;
@@ -125,9 +125,7 @@ fn lower_resource(
     }
     if let Some(load) = &load {
         let task = load.syntax().kind() == SyntaxKind::CallExpr && {
-            let index: HashMap<TextRange, Resolution> =
-                refs.iter().map(|r| (r.range, r.to)).collect();
-            calls_task(&index, env, load.syntax())
+            calls_task(&crate::resolve::RefIndex::new(refs), env, load.syntax())
         };
         if !task {
             diagnostics.push(Diagnostic::error(

@@ -1550,11 +1550,7 @@ fn callee_symbols(refs: &[ResolvedRef], node: &SyntaxNode) -> Vec<SymbolId> {
     use crate::ast::{CallExpr, PathExpr};
     use crate::syntax::SyntaxKind;
 
-    // Index refs by head-token span for O(1) callee resolution, mirroring `EffectCx`.
-    let mut index: HashMap<TextRange, Resolution> = HashMap::with_capacity(refs.len());
-    for r in refs {
-        index.insert(r.range, r.to);
-    }
+    let index = crate::resolve::RefIndex::new(refs);
 
     let mut out = Vec::new();
     let mut stack = vec![node.clone()];

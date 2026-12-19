@@ -91,6 +91,48 @@ pub struct ResolvedRef {
     pub to: Resolution,
 }
 
+/// A module's resolved references looked up by span. It views
+/// [`ResolvedModule::refs`], which the resolver leaves sorted by span, so
+/// making one costs nothing and a lookup is a binary search: typing and read
+/// collection make one per member, binding and instance.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RefIndex<'a>(&'a [ResolvedRef]);
+
+impl<'a> RefIndex<'a> {
+    /// Views `refs`, which must be sorted by span (as a module's are).
+    pub fn new(refs: &'a [ResolvedRef]) -> Self {
+        debug_assert!(refs.is_sorted_by_key(|r| span_key(r.range)));
+        RefIndex(refs)
+    }
+
+    /// What the name at `range` resolves to; of two resolutions of one span,
+    /// the later.
+    pub fn get(&self, range: &TextRange) -> Option<&'a Resolution> {
+        let key = span_key(*range);
+        let end = self.0.partition_point(|r| span_key(r.range) <= key);
+        let found = &self.0[end.checked_sub(1)?];
+        (found.range == *range).then_some(&found.to)
+    }
+
+    /// Whether the name at `range` resolved.
+    pub fn contains_key(&self, range: &TextRange) -> bool {
+        self.get(range).is_some()
+    }
+}
+
+/// The order of [`ResolvedModule::refs`]: by start, then end.
+fn span_key(range: TextRange) -> (TextSize, TextSize) {
+    (range.start(), range.end())
+}
+
+/// Sorts a pass's references by span. The pass pushes them nearly in source
+/// order, so this is close to one linear scan; the sort is stable, so of two
+/// resolutions of one span the later stays later.
+fn by_span(mut refs: Vec<ResolvedRef>) -> Vec<ResolvedRef> {
+    refs.sort_by_key(|r| span_key(r.range));
+    refs
+}
+
 /// The definition site of one module symbol: its id paired with the span of the
 /// declaration's name token.
 ///
@@ -116,7 +158,7 @@ pub struct SymbolDecl {
 pub struct ResolvedModule {
     /// The module's own top-level declarations by name and namespace.
     pub table: SymbolTable,
-    /// Every name use the pass resolved, in source order.
+    /// Every name use the pass resolved, sorted by span (see [`RefIndex`]).
     pub refs: Vec<ResolvedRef>,
     /// The definition site (name-token span) of every module symbol this module
     /// declares, in declaration order. The goto/rename target for a [`SymbolId`].
@@ -267,7 +309,7 @@ pub(crate) fn resolve_in(
             deferred,
             ..
         } = pass;
-        passes.push((refs, errors, deferred));
+        passes.push((by_span(refs), errors, deferred));
     }
     drop(members);
     let resolved = tables
@@ -335,7 +377,7 @@ pub(super) fn resolve_standalone(
     drop(members);
     ResolvedModule {
         table,
-        refs,
+        refs: by_span(refs),
         decls,
         errors,
         deferred,

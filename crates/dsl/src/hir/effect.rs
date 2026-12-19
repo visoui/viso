@@ -34,11 +34,9 @@
 //! starting body and its `success` / `error` / `cancelled` handlers as event bodies.
 //! `await` belongs in a task (`E4101`).
 
-use std::collections::HashMap;
-
 use crate::ast::{AstNode, CallExpr, Expr, PathExpr, StartStmt};
 use crate::diag::Diagnostic;
-use crate::resolve::{Resolution, ResolvedRef};
+use crate::resolve::{RefIndex, Resolution, ResolvedRef};
 use crate::syntax::{SyntaxKind, SyntaxNode, TextRange};
 use viso_behavior::native::ThreadDomain;
 
@@ -199,8 +197,8 @@ pub trait EffectEnv {
 /// The effect-checking context for one body walk: the resolved-reference index, the
 /// body's [`BodyContext`], the environment, and the diagnostics sink.
 pub struct EffectCx<'a> {
-    /// Every resolved name use keyed by its head-token span, so a callee resolves in O(1).
-    refs: HashMap<TextRange, Resolution>,
+    /// Every resolved name use, looked up by its head-token span.
+    refs: RefIndex<'a>,
     /// The kind of body being walked.
     context: BodyContext,
     /// The surrounding-program effect oracle.
@@ -212,13 +210,9 @@ pub struct EffectCx<'a> {
 impl<'a> EffectCx<'a> {
     /// Builds a context for a body of kind `context` from a module's resolved references
     /// and an effect environment.
-    pub fn new(refs: &[ResolvedRef], context: BodyContext, env: &'a dyn EffectEnv) -> Self {
-        let mut index = HashMap::with_capacity(refs.len());
-        for r in refs {
-            index.insert(r.range, r.to);
-        }
+    pub fn new(refs: &'a [ResolvedRef], context: BodyContext, env: &'a dyn EffectEnv) -> Self {
         EffectCx {
-            refs: index,
+            refs: RefIndex::new(refs),
             context,
             env,
             diagnostics: Vec::new(),
@@ -574,7 +568,7 @@ impl<'a> EffectCx<'a> {
 
 /// Whether the call `node` is the `untracked(..)` builtin: a callee path of the
 /// one unresolved segment `untracked`.
-pub(crate) fn is_untracked(node: &SyntaxNode, refs: &HashMap<TextRange, Resolution>) -> bool {
+pub(crate) fn is_untracked(node: &SyntaxNode, refs: &RefIndex<'_>) -> bool {
     let Some(call) = CallExpr::cast(node.clone()) else {
         return false;
     };
@@ -629,6 +623,8 @@ fn a(word: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::ast::AstNode;
     use crate::resolve::SymbolId;
