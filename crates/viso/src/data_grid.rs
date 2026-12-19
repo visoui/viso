@@ -74,7 +74,11 @@ impl Table {
         self.sort = sort;
         let mut order: Vec<usize> = (0..self.len()).collect();
         if let Some((column, way)) = sort {
-            order.sort_by(|&a, &b| compare(self.text(a, column), self.text(b, column)));
+            // Each cell read once, not once a comparison.
+            let keys: Vec<SortKey<'_>> = (0..self.len())
+                .map(|row| SortKey::of(self.text(row, column)))
+                .collect();
+            order.sort_by(|&a, &b| keys[a].compare(&keys[b]));
             if way == SortOrder::Descending {
                 order.reverse();
             }
@@ -104,15 +108,33 @@ impl Table {
     }
 }
 
-/// Two cells' text in sort order: as numbers where both read as one, else
-/// by their letters, case aside.
-fn compare(a: &str, b: &str) -> Ordering {
-    match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
-        (Ok(x), Ok(y)) => x.total_cmp(&y),
-        _ => a
-            .to_lowercase()
-            .cmp(&b.to_lowercase())
-            .then_with(|| a.cmp(b)),
+/// A cell's text as it sorts: the number it reads as, if it does, and its
+/// letters with case aside.
+struct SortKey<'a> {
+    number: Option<f64>,
+    folded: String,
+    text: &'a str,
+}
+
+impl<'a> SortKey<'a> {
+    fn of(text: &'a str) -> Self {
+        SortKey {
+            number: text.trim().parse::<f64>().ok(),
+            folded: text.to_lowercase(),
+            text,
+        }
+    }
+
+    /// Two cells in sort order: as numbers where both read as one, else by
+    /// their letters, case aside.
+    fn compare(&self, other: &Self) -> Ordering {
+        match (self.number, other.number) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            _ => self
+                .folded
+                .cmp(&other.folded)
+                .then_with(|| self.text.cmp(other.text)),
+        }
     }
 }
 

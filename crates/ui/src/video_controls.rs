@@ -59,9 +59,19 @@ const BADGE: f32 = 64.0;
 /// How long the bar stays while the video plays and nothing stirs.
 const IDLE: Duration = Duration::from_millis(2500);
 
-/// The high bits of the idle wake's token; its low bits count the stirs, so
-/// a wake a stir since has overtaken is let go.
+/// The token of the idle wake.
 const IDLE_WAKE: u32 = 0x5643_0000;
+
+/// How often the idle wake looks for a stir while the bar shows. The pointer
+/// moving arms no timer of its own: the wake counts the quiet ones in a row,
+/// and the bar fades after [`QUIET`] of them, between [`IDLE`] and a period
+/// past it since the last stir.
+const IDLE_PERIOD: Duration = Duration::from_millis(625);
+
+/// Quiet periods in a row before the bar fades: `QUIET × IDLE_PERIOD = IDLE`.
+const QUIET: u8 = 4;
+
+const _: () = assert!(IDLE_PERIOD.as_millis() * QUIET as u128 == IDLE.as_millis());
 
 /// How the bar fades in and out.
 const FADE: Timing = Timing::eased(Duration::from_millis(200), Easing::EASE_OUT);
@@ -178,8 +188,10 @@ struct Parts {
     cells: Cells,
     style: VideoControlsStyle,
     labels: VideoLabels,
-    /// The stirs counted, the low bits of the idle wake's token.
-    stirs: Cell<u32>,
+    /// The idle wakes in a row since a stir.
+    quiet: Cell<u8>,
+    /// Whether an idle wake is due.
+    armed: Cell<bool>,
     /// The pointer is over the bar, which keeps it.
     over_bar: Cell<bool>,
 }
@@ -257,7 +269,8 @@ impl VideoControls {
             cells,
             style,
             labels,
-            stirs: Cell::new(0),
+            quiet: Cell::new(0),
+            armed: Cell::new(false),
             over_bar: Cell::new(false),
         });
         wire(cx, &parts, &hovers);
@@ -598,9 +611,10 @@ impl Parts {
     /// for a while.
     fn stir(&self, ev: &mut EventCx<'_>) {
         ev.set(self.cells.active, StateValue::Bool(true));
-        let stirs = self.stirs.get().wrapping_add(1) & 0xffff;
-        self.stirs.set(stirs);
-        ev.wake_after(self.root, IDLE, IDLE_WAKE | stirs);
+        self.quiet.set(0);
+        if !self.armed.replace(true) {
+            ev.wake_after(self.root, IDLE_PERIOD, IDLE_WAKE);
+        }
     }
 
     /// The surface over the picture: a click plays or pauses it, a double
@@ -658,7 +672,20 @@ impl Parts {
                 || ev
                     .focused()
                     .is_some_and(|f| f != self.root && ev.is_within(f, self.bar));
-            if token == IDLE_WAKE | self.stirs.get() && !held {
+            if token != IDLE_WAKE {
+                return;
+            }
+            self.armed.set(false);
+            // Held, the bar stays, and the next stir arms the wake again.
+            if held {
+                return;
+            }
+            let quiet = self.quiet.get() + 1;
+            self.quiet.set(quiet);
+            if quiet < QUIET {
+                self.armed.set(true);
+                ev.wake_after(self.root, IDLE_PERIOD, IDLE_WAKE);
+            } else {
                 ev.set(self.cells.active, StateValue::Bool(false));
             }
             return;
@@ -1407,13 +1434,22 @@ mod tests {
         let root = w.parts().root;
         w.pointer(root, PointerPhase::Move);
         assert_eq!(w.store.opacity(bar), 1.0);
+        // Moving on arms no other wake.
+        w.pointer(root, PointerPhase::Move);
         let mut timers = Vec::new();
         w.store.take_timer_requests(&mut timers);
-        let idle = timers.pop().expect("the idle wake");
-        (idle.on_fire)(&mut w.store);
-        KeyRouter::route_wakes(&mut w.store, &mut w.states, &w.bindings, &mut w.edits);
-        w.frame();
-        assert_eq!(w.store.opacity(bar), 0.0);
+        assert_eq!(timers.len(), 1, "one idle wake however the pointer moves");
+        for quiet in 1..=QUIET {
+            let idle = timers.pop().expect("the idle wake");
+            assert_eq!(idle.delay, IDLE_PERIOD);
+            (idle.on_fire)(&mut w.store);
+            KeyRouter::route_wakes(&mut w.store, &mut w.states, &w.bindings, &mut w.edits);
+            w.frame();
+            w.store.take_timer_requests(&mut timers);
+            let faded = w.store.opacity(bar) == 0.0;
+            assert_eq!(faded, quiet == QUIET, "quiet for {quiet} periods");
+        }
+        assert!(timers.is_empty(), "faded, nothing is armed");
 
         // A press on the faded bar only brings it back.
         let play = w.parts().play;
