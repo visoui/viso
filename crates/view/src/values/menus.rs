@@ -12,6 +12,7 @@
 //! once the host is free.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use viso_behavior::Value;
@@ -127,8 +128,8 @@ struct Root {
 #[derive(Default)]
 pub(crate) struct Menus {
     roots: Vec<(NodeId, Root)>,
-    entries: Vec<(NodeId, Entry)>,
-    panels: Vec<(NodeId, StateId)>,
+    entries: HashMap<NodeId, Entry>,
+    panels: HashMap<NodeId, StateId>,
     queue: Rc<RefCell<Vec<(NodeId, EventRoute, Value)>>>,
 }
 
@@ -136,8 +137,8 @@ impl Menus {
     /// Drops what the nodes `live` no longer holds made.
     pub(crate) fn prune(&mut self, live: impl Fn(NodeId) -> bool) {
         self.roots.retain(|&(node, _)| live(node));
-        self.entries.retain(|&(node, _)| live(node));
-        self.panels.retain(|&(node, _)| live(node));
+        self.entries.retain(|&node, _| live(node));
+        self.panels.retain(|&node, _| live(node));
     }
 
     pub(crate) fn clear(&mut self) {
@@ -154,17 +155,11 @@ impl Menus {
     }
 
     fn entry(&self, node: NodeId) -> Option<&Entry> {
-        self.entries
-            .iter()
-            .find(|(n, _)| *n == node)
-            .map(|(_, e)| e)
+        self.entries.get(&node)
     }
 
     fn panel(&self, node: NodeId) -> Option<StateId> {
-        self.panels
-            .iter()
-            .find(|(n, _)| *n == node)
-            .map(|&(_, open)| open)
+        self.panels.get(&node).copied()
     }
 
     fn root(&self, node: NodeId) -> Option<&Root> {
@@ -243,10 +238,7 @@ impl Menus {
     }
 
     fn set_entry(&mut self, node: NodeId, entry: Entry) {
-        match self.entries.iter_mut().find(|(n, _)| *n == node) {
-            Some((_, e)) => *e = entry,
-            None => self.entries.push((node, entry)),
-        }
+        self.entries.insert(node, entry);
     }
 
     /// Puts together again the menus of the root `node` lies in, if it lies
@@ -603,7 +595,7 @@ pub(crate) fn menu_panel(d: &mut Delivery<'_, '_>) {
         let mut build = BuildCx::with_parent(d.cx.store, d.cx.states, d.cx.bindings, d.node);
         let open = build.state(StateValue::Bool(false));
         d.cx.store.set_hidden(d.node, true);
-        d.host.menus.panels.push((d.node, open));
+        d.host.menus.panels.insert(d.node, open);
     }
     d.host.menus.assemble_owner(d.cx, d.node);
 }
