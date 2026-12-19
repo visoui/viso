@@ -254,6 +254,17 @@ impl Row {
         }
     }
 
+    /// Keeps, metric by metric, the better of this value and `other`'s:
+    /// the lower, every metric being a cost.
+    fn keep_best(&mut self, other: &Row) {
+        for (kept, &theirs) in self.values.iter_mut().zip(&other.values) {
+            *kept = match (*kept, theirs) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+    }
+
     #[cfg(test)]
     fn get(&self, key: &str) -> Option<f64> {
         metric_index(key).and_then(|at| self.values[at])
@@ -607,6 +618,10 @@ fn run(options: &Options) -> Result<(), String> {
 /// The rows of the work tree, and of the commit `rev` beside them: its
 /// subjects built from a detached worktree of it, under a target directory
 /// of their own, then the work tree's, on this machine one after the other.
+/// When the work tree comes out worse, both are measured again in the
+/// other order, the work tree first, and each side keeps its better value
+/// of a metric: a shared machine that slowed down between the two sides
+/// does not count against the second.
 fn against(
     rev: &str,
     subjects: &[Subject],
@@ -626,9 +641,8 @@ fn against(
         &scratch.join("base"),
         true,
     )?;
-    drop(tree);
     eprintln!("footprint: measuring the work tree");
-    let rows = measure(
+    let mut rows = measure(
         subjects,
         options,
         root,
@@ -636,7 +650,39 @@ fn against(
         &scratch.join("tree"),
         false,
     )?;
+    let mut base = base;
+    if baseline::paired_worse(&base, &rows) {
+        eprintln!("footprint: worse than {rev}; measuring both again, the work tree first");
+        let again = measure(
+            subjects,
+            options,
+            root,
+            target,
+            &scratch.join("tree"),
+            false,
+        )?;
+        best_of(&mut rows, &again);
+        let again = measure(
+            subjects,
+            options,
+            tree.path(),
+            &dir.join("target"),
+            &scratch.join("base"),
+            true,
+        )?;
+        best_of(&mut base, &again);
+    }
+    drop(tree);
     Ok((rows, base))
+}
+
+/// Keeps in each of `rows` the better values of its row of `again`.
+fn best_of(rows: &mut [Row], again: &[Row]) {
+    for row in rows {
+        if let Some(other) = again.iter().find(|r| r.id() == row.id()) {
+            row.keep_best(other);
+        }
+    }
 }
 
 /// Builds the wanted `subjects` of the workspace at `root` under `target`
@@ -748,6 +794,21 @@ fn medians(runs: &[Values]) -> Values {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measured_again_each_side_keeps_its_better_values() {
+        let mut row = Row::new("viso", "headless", "list");
+        row.set("scroll_frame_us_p50", Some(293.0));
+        row.set("binary_bytes", Some(100.0));
+        let mut again = Row::new("viso", "headless", "list");
+        again.set("scroll_frame_us_p50", Some(71.0));
+        again.set("click_frame_us_p50", Some(40.0));
+        let mut rows = vec![row];
+        best_of(&mut rows, &[again]);
+        assert_eq!(rows[0].get("scroll_frame_us_p50"), Some(71.0));
+        assert_eq!(rows[0].get("binary_bytes"), Some(100.0));
+        assert_eq!(rows[0].get("click_frame_us_p50"), Some(40.0));
+    }
 
     fn args(a: &[&str]) -> Result<Options, String> {
         parse(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>())

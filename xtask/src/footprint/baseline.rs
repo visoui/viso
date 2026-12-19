@@ -453,6 +453,16 @@ pub(super) fn check_paired(rev: &str, base: &[Row], rows: &[Row]) -> Result<(), 
     }
 }
 
+/// Whether any of `rows` is worse than its row of `base` by its paired
+/// tolerance, saying nothing.
+pub(super) fn paired_worse(base: &[Row], rows: &[Row]) -> bool {
+    rows.iter().any(|row| {
+        base.iter()
+            .find(|r| r.id() == row.id())
+            .is_some_and(|old| !regressions(old, row, true, |_| true).is_empty())
+    })
+}
+
 /// How `row`'s binary size moved from `old`'s: both sizes and the change.
 fn size_change(old: &Row, row: &Row) -> Option<String> {
     let at = super::metric_index("binary_bytes")?;

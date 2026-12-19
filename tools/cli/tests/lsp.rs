@@ -16,14 +16,27 @@ fn install(label: &str) -> PathBuf {
     dir
 }
 
+/// Runs the copy of `viso` in `dir`. A test copying it while another test
+/// starts a process may have its write handle inherited by that child until
+/// the child execs, and Linux refuses to run a file open for writing
+/// ("Text file busy"): the start is tried again for a moment.
 fn viso(dir: &Path, args: &[&str]) -> Output {
     let name = if cfg!(windows) { "viso.exe" } else { "viso" };
-    Command::new(dir.join(name))
-        .args(args)
-        .current_dir(dir)
-        .env("PATH", dir.join("empty"))
-        .output()
-        .expect("run viso")
+    let mut tries = 0;
+    loop {
+        let run = Command::new(dir.join(name))
+            .args(args)
+            .current_dir(dir)
+            .env("PATH", dir.join("empty"))
+            .output();
+        match run {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            run => return run.expect("run viso"),
+        }
+    }
 }
 
 fn text(bytes: &[u8]) -> String {
