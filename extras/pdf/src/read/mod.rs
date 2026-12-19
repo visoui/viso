@@ -75,8 +75,53 @@ use syntax::Object;
 #[derive(Default)]
 pub(crate) struct Caches {
     fonts: Mutex<HashMap<u32, Arc<Font>>>,
-    images: Mutex<HashMap<u32, Option<Arc<PageImage>>>>,
+    images: Mutex<ImageCache>,
     off: OnceLock<Arc<HashSet<u32>>>,
+}
+
+/// The bytes of decoded images a document keeps for pages read later.
+const IMAGE_BUDGET: usize = 256 << 20;
+
+/// Images read, by object, kept to [`IMAGE_BUDGET`]: the least lately used
+/// leave first, and one bigger than the whole budget is not kept.
+#[derive(Default)]
+pub(crate) struct ImageCache {
+    /// Each image, what it holds in bytes, and when it was last used.
+    map: HashMap<u32, (Option<Arc<PageImage>>, usize, u64)>,
+    clock: u64,
+    bytes: usize,
+}
+
+impl ImageCache {
+    /// Object `num`'s image, if read: `Some(None)` when it did not decode.
+    pub(crate) fn get(&mut self, num: u32) -> Option<Option<Arc<PageImage>>> {
+        self.clock += 1;
+        let e = self.map.get_mut(&num)?;
+        e.2 = self.clock;
+        Some(e.0.clone())
+    }
+
+    pub(crate) fn insert(&mut self, num: u32, image: Option<Arc<PageImage>>) {
+        let bytes = image.as_ref().map_or(0, |i| match &i.pixels {
+            Pixels::Rgba(p) | Pixels::Jpeg(p) => p.len(),
+        });
+        if bytes > IMAGE_BUDGET {
+            return;
+        }
+        self.clock += 1;
+        if let Some((_, old, _)) = self.map.insert(num, (image, bytes, self.clock)) {
+            self.bytes -= old;
+        }
+        self.bytes += bytes;
+        while self.bytes > IMAGE_BUDGET {
+            let Some((&oldest, _)) = self.map.iter().min_by_key(|(_, e)| e.2) else {
+                break;
+            };
+            if let Some((_, b, _)) = self.map.remove(&oldest) {
+                self.bytes -= b;
+            }
+        }
+    }
 }
 
 /// A page read.
@@ -177,5 +222,36 @@ impl Document {
         let title = self.lookup(info.as_dict()?, "Title")?;
         let t = syntax::text_string(title.as_str()?);
         (!t.trim().is_empty()).then_some(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image(bytes: usize) -> Option<Arc<PageImage>> {
+        Some(Arc::new(PageImage {
+            width: 1,
+            height: 1,
+            pixels: Pixels::Rgba(vec![0; bytes].into()),
+        }))
+    }
+
+    #[test]
+    fn the_image_cache_keeps_to_its_budget_dropping_the_least_lately_used() {
+        let mut c = ImageCache::default();
+        let third = IMAGE_BUDGET / 3;
+        c.insert(1, image(third));
+        c.insert(2, image(third));
+        c.insert(3, image(third));
+        assert!(c.get(1).is_some(), "1 is used again");
+        c.insert(4, image(third));
+        assert!(c.get(2).is_none(), "2 was the least lately used");
+        assert!(c.get(1).is_some() && c.get(3).is_some() && c.get(4).is_some());
+        assert!(c.bytes <= IMAGE_BUDGET);
+        c.insert(5, image(IMAGE_BUDGET + 1));
+        assert!(c.get(5).is_none(), "too big to keep");
+        c.insert(6, None);
+        assert!(matches!(c.get(6), Some(None)), "a failed decode is kept");
     }
 }

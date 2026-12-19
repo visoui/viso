@@ -1254,7 +1254,7 @@ impl<'a> Interp<'a> {
                 let r = x.as_ref();
                 let cached = r
                     .filter(|_| !stencil)
-                    .and_then(|r| self.doc.cache.images.lock().unwrap().get(&r.num).cloned());
+                    .and_then(|r| self.doc.cache.images.lock().unwrap().get(r.num));
                 let image = match cached {
                     Some(i) => i,
                     None => {
