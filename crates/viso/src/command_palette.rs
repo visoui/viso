@@ -98,14 +98,7 @@ impl Shown {
                 .collect(),
             _ => Vec::new(),
         };
-        for id in commands.ids() {
-            if !given.iter().any(|c| *c.id() == id) {
-                commands.remove(&id);
-            }
-        }
-        for c in given {
-            commands.add(c);
-        }
+        commands.set(given);
     }
 }
 

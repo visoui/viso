@@ -301,6 +301,42 @@ impl Commands {
         r.reindex();
     }
 
+    /// Make the registry hold just `commands`, indexing once: those not
+    /// among them leave, forgetting what the user bound to them; those
+    /// already registered are replaced in place and keep their place among
+    /// those run lately; the rest join at the end, in the order given.
+    pub fn set(&self, commands: impl IntoIterator<Item = Command>) {
+        let mut r = self.0.borrow_mut();
+        let mut given: Vec<Option<Command>> = commands.into_iter().map(Some).collect();
+        let slot: HashMap<Arc<str>, usize> = given
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.as_ref().map(|c| (Arc::clone(&c.id), i)))
+            .collect();
+        let old = std::mem::take(&mut r.commands);
+        let mut moved = vec![None; old.len()];
+        for (i, c) in old.into_iter().enumerate() {
+            match slot.get(&c.id).and_then(|&g| given[g].take()) {
+                Some(c) => {
+                    moved[i] = Some(r.commands.len());
+                    r.commands.push(c);
+                }
+                None => {
+                    r.user.remove(&c.id);
+                }
+            }
+        }
+        for (i, c) in given.into_iter().enumerate() {
+            if let Some(c) = c
+                && slot.get(&c.id) == Some(&i)
+            {
+                r.commands.push(c);
+            }
+        }
+        r.recent = r.recent.iter().filter_map(|&j| moved[j]).collect();
+        r.reindex();
+    }
+
     /// Unregister command `id`, forgetting what the user bound to it.
     pub fn remove(&self, id: &str) {
         let mut r = self.0.borrow_mut();
@@ -1579,6 +1615,32 @@ mod tests {
         assert!(
             !ids("").contains(&"edit.find".to_owned()),
             "a disabled command is not listed"
+        );
+    }
+
+    #[test]
+    fn a_new_set_keeps_the_place_and_recency_of_those_staying() {
+        let c = registry();
+        c.rebind("file.open", [chord(Key::K)]);
+        c.rebind("file.save", [chord(Key::J)]);
+        c.0.borrow_mut().recent = vec![3, 0];
+        c.set([
+            command("new.one", "New"),
+            command("edit.find", "Find").shortcut(chord(Key::G)),
+            command("file.save", "Save"),
+        ]);
+        assert_eq!(
+            c.ids(),
+            ["file.save", "edit.find", "new.one"].map(Arc::<str>::from)
+        );
+        assert_eq!(c.0.borrow().recent, [1], "file.open left");
+        assert_eq!(c.command_for(chord(Key::G)).as_deref(), Some("edit.find"));
+        assert_eq!(c.command_for(chord(Key::J)).as_deref(), Some("file.save"));
+        c.set([command("file.open", "Open File").shortcut(chord(Key::O))]);
+        assert_eq!(
+            c.command_for(chord(Key::O)).as_deref(),
+            Some("file.open"),
+            "what the user bound to a command that left is forgotten"
         );
     }
 
