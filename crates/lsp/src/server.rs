@@ -460,7 +460,7 @@ impl Server {
         else {
             return Json::Arr(Vec::new());
         };
-        let actions = actions::code_actions(&edit_doc, range)
+        let actions = actions::code_actions(edit_doc, range)
             .into_iter()
             .map(|a| {
                 let edits = a
@@ -496,7 +496,7 @@ impl Server {
         else {
             return Json::Null;
         };
-        actions::addresses(&edit_doc, offset)
+        actions::addresses(edit_doc, offset)
     }
 
     /// `viso/structuredEdit`: `{textDocument, edit}` to `{edit: WorkspaceEdit,
@@ -531,14 +531,12 @@ impl Server {
     ) -> Option<(
         String,
         &crate::source_map::OpenDoc,
-        viso_dsl::edit::Document,
+        &viso_dsl::edit::Document,
     )> {
         let uri = params?.get("textDocument")?.get("uri")?.as_str()?;
         let &id = self.id_of.get(uri)?;
         let doc = self.docs.get(id)?;
-        let origin = actions::origin(&module_path_of(uri));
-        let edit_doc = viso_dsl::edit::Document::new(doc.source.clone(), &origin);
-        Some((uri.to_string(), doc, edit_doc))
+        Some((uri.to_string(), doc, doc.edit_doc()))
     }
 
     // --- shared helpers -----------------------------------------------------

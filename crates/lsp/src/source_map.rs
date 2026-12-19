@@ -17,6 +17,7 @@
 //! simpler full path is the right cold-path choice here; switching to
 //! incremental is a transparent optimization behind this same interface.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -69,12 +70,25 @@ pub struct OpenDoc {
     pub diagnostics: Vec<Diagnostic>,
     /// The native registry the document resolved against.
     pub natives: Arc<Natives>,
+    /// The module path the document compiles as.
+    module: Vec<String>,
+    /// The structured-edit view of `source`, made by the first request that
+    /// needs it and kept while the text stays: a code action on every cursor
+    /// move reuses its compile.
+    edit: OnceCell<viso_dsl::edit::Document>,
 }
 
 impl OpenDoc {
     /// Every diagnostic of the document.
     pub fn diagnostics(&self) -> impl Iterator<Item = &Diagnostic> {
         self.diagnostics.iter()
+    }
+
+    /// The structured-edit view of the current text.
+    pub fn edit_doc(&self) -> &viso_dsl::edit::Document {
+        self.edit.get_or_init(|| {
+            viso_dsl::edit::Document::new(self.source.clone(), &origin(&self.module))
+        })
     }
 
     /// Derives every artifact from source text, resolving it as a single-module
@@ -133,6 +147,8 @@ impl OpenDoc {
             index,
             diagnostics,
             natives,
+            module,
+            edit: OnceCell::new(),
         }
     }
 }
