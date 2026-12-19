@@ -31,9 +31,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ::windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
+use ::windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use ::windows::Win32::System::Threading::GetCurrentThreadId;
+use ::windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThreadId, INFINITE,
+    SetWaitableTimer, TIMER_ALL_ACCESS,
+};
 use ::windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
     SetProcessDpiAwarenessContext,
@@ -629,6 +632,63 @@ fn peek(msg: &mut MSG) -> bool {
     unsafe { PeekMessageW(msg, None, 0, 0, PM_REMOVE).as_bool() }
 }
 
+/// The most messages a turn after a beat takes: all that queued while the
+/// frame was made, unless a flood (raw input, say) would hold the next one.
+const YIELD_MESSAGES: usize = 256;
+
+/// This thread's high-resolution waitable timer, made on first use: a timed
+/// wait on the queue alone wakes on the system tick, ~15.6 ms late.
+fn wait_timer() -> Option<HANDLE> {
+    thread_local! {
+        // SAFETY: no attributes, no name; the handle lives as long as the
+        // thread pumps.
+        static TIMER: Option<HANDLE> = unsafe {
+            CreateWaitableTimerExW(
+                None,
+                PCWSTR::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+        }
+        .ok();
+    }
+    TIMER.with(|t| *t)
+}
+
+/// Sleeps until a message is queued or `deadline` passes.
+fn wait_until(deadline: Instant) {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return;
+    }
+    if let Some(timer) = wait_timer() {
+        // Relative due times are negative, in 100 ns units.
+        let due = -i64::try_from(left.as_nanos().div_ceil(100)).unwrap_or(i64::MAX);
+        // SAFETY: `timer` is this thread's timer; `due` outlives the call.
+        if unsafe { SetWaitableTimer(timer, &due, 0, None, None, false) }.is_ok() {
+            // SAFETY: waits on the live timer and this thread's queue.
+            unsafe {
+                MsgWaitForMultipleObjectsEx(
+                    Some(&[timer]),
+                    INFINITE,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                );
+            }
+            return;
+        }
+    }
+    // Rounded up: a wait of zero would return at once and spin.
+    let ms = left
+        .as_micros()
+        .div_ceil(1000)
+        .min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: no handles; waits on this thread's queue.
+    unsafe {
+        MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+}
+
 /// How one OS turn of the pump ended.
 enum Turn {
     /// A message was dispatched, or nothing is due yet.
@@ -642,13 +702,21 @@ enum Turn {
 }
 
 /// Take and dispatch one OS message, blocking or polling per `flow`. After a
-/// beat (`yielding`) only what is already queued is taken.
+/// beat (`yielding`) what is already queued is taken, all of it up to
+/// [`YIELD_MESSAGES`], so input lands before the next frame.
 fn os_turn(shared: &Shared, yielding: bool, flow: ControlFlow) -> Turn {
     let mut msg = MSG::default();
     if yielding {
-        if !peek(&mut msg) {
-            return Turn::Done;
+        for _ in 0..YIELD_MESSAGES {
+            if !peek(&mut msg) {
+                break;
+            }
+            if msg.message == WM_QUIT {
+                return Turn::Quit;
+            }
+            WinApp::dispatch(shared, &msg);
         }
+        return Turn::Done;
     } else {
         match flow {
             // Sleep until input arrives or the timer deadline passes; a
@@ -656,14 +724,7 @@ fn os_turn(shared: &Shared, yielding: bool, flow: ControlFlow) -> Turn {
             // `Wakeup` beat lets the runtime fire it.
             ControlFlow::WaitUntil(deadline) => {
                 if !peek(&mut msg) {
-                    let ms = deadline
-                        .saturating_duration_since(Instant::now())
-                        .as_millis()
-                        .min(u128::from(u32::MAX - 1)) as u32;
-                    // SAFETY: no handles; waits on this thread's queue.
-                    unsafe {
-                        MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-                    }
+                    wait_until(deadline);
                     if !peek(&mut msg) {
                         return if Instant::now() >= deadline {
                             Turn::Due
