@@ -184,7 +184,7 @@ impl Session {
             s.tokens(l, &mut tokens);
             let mut found = None;
             let mut visit = |j: usize, ch: char| {
-                if !in_code(&tokens, j) {
+                if (ch != c && ch != other) || !in_code(&tokens, j) {
                     return false;
                 }
                 if ch == c {

@@ -314,6 +314,40 @@ pub fn kind_at(tokens: &[Token], at: usize) -> TokenKind {
     TokenKind::Text
 }
 
+/// Token kinds looked up at rising byte offsets of a line in one walk over
+/// its tokens; an offset before the last looked up starts the walk over.
+pub struct KindCursor<'a> {
+    tokens: &'a [Token],
+    next: usize,
+    start: usize,
+}
+
+impl<'a> KindCursor<'a> {
+    pub fn new(tokens: &'a [Token]) -> KindCursor<'a> {
+        KindCursor {
+            tokens,
+            next: 0,
+            start: 0,
+        }
+    }
+
+    /// The kind of token at byte `at`.
+    pub fn at(&mut self, at: usize) -> TokenKind {
+        if at < self.start {
+            (self.next, self.start) = (0, 0);
+        }
+        while let Some(t) = self.tokens.get(self.next) {
+            let end = self.start + t.len as usize;
+            if at < end {
+                return t.kind;
+            }
+            self.start = end;
+            self.next += 1;
+        }
+        TokenKind::Text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +467,9 @@ mod tests {
         );
         assert_eq!(kind_at(&tokens, 5), TokenKind::Function);
         assert_eq!(kind_at(&tokens, 9), TokenKind::Text);
+        let mut walk = KindCursor::new(&tokens);
+        for at in [0, 5, 9, 5, 2, 9] {
+            assert_eq!(walk.at(at), kind_at(&tokens, at), "at {at}");
+        }
     }
 }

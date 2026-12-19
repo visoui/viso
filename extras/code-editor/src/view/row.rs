@@ -333,6 +333,7 @@ fn draw_text(
                 });
             }
         };
+        let mut kinds = crate::highlight::KindCursor::new(&key.tokens);
         for mut item in layout::items(&key.text, *span, &inl.spans, tab) {
             // Past ASCII, a face that draws in a fallback's widths would
             // move the rest of the run off the grid.
@@ -355,7 +356,7 @@ fn draw_text(
                     let (shown, color) = if item.kind == ItemKind::Control {
                         (control_picture(g), theme.line_number)
                     } else {
-                        let kind = crate::highlight::kind_at(&key.tokens, item.start);
+                        let kind = kinds.at(item.start);
                         (g.to_owned(), theme.token(kind).color)
                     };
                     segs.push(Seg {
