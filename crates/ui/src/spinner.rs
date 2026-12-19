@@ -374,7 +374,7 @@ impl NodeStore {
                 return;
             }
             // Spokes out of sight keep their step without moving.
-            if store.shows(id) {
+            if store.in_view(id) {
                 store.set_rotation(id, (step % SPOKES) as f32 * TAU / SPOKES as f32);
             }
             store.queue_step(id, chain, (step + 1) % SPOKES);
@@ -384,7 +384,7 @@ impl NodeStore {
     /// Whether an arc that shows spins: the frame loop beats while one does.
     #[inline]
     pub fn is_spinning(&self) -> bool {
-        self.spinners.arcs.iter().any(|&id| self.shows(id))
+        self.spinners.arcs.iter().any(|&id| self.in_view(id))
     }
 
     /// Advance every spinning arc by a frame of `delta`, repainting it.
@@ -398,7 +398,7 @@ impl NodeStore {
                 self.spinners.arcs.swap_remove(i);
                 continue;
             }
-            if self.shows(id) {
+            if self.in_view(id) {
                 self.change_spinner(id, |s| s.time += dt);
             }
         }
@@ -480,5 +480,38 @@ mod tests {
         store.set_spinning(ring, false);
         assert!(!store.is_spinning());
         assert_eq!(store.spinner(ring).unwrap().time, 0.0);
+    }
+
+    #[test]
+    fn an_arc_out_of_the_window_beats_no_frames() {
+        let mut store = NodeStore::new();
+        let mut ring = None;
+        let root = {
+            let mut cx = BuildCx::new(&mut store);
+            cx.flex(
+                crate::FlexStyle {
+                    axis: crate::Axis::Column,
+                    ..crate::FlexStyle::default()
+                },
+                |cx| {
+                    cx.leaf(LeafStyle {
+                        size: crate::Sizing::fixed(100.0, 400.0),
+                        ..LeafStyle::default()
+                    });
+                    ring = Some(cx.spinner(SpinnerLook::Arc, 20.0, WHITE).id());
+                },
+            )
+            .id()
+        };
+        let ring = ring.unwrap();
+        store.set_spinning(ring, true);
+        let mut scratch = Vec::new();
+        store.layout(root, crate::Rect::new(0.0, 0.0, 200.0, 100.0), &mut scratch);
+        assert!(!store.is_spinning(), "below the window's edge");
+        store.clear_dirty();
+        store.tick_spinners(Duration::from_millis(16));
+        assert_eq!(store.spinner(ring).unwrap().time, 0.0, "it waits");
+        store.layout(root, crate::Rect::new(0.0, 0.0, 200.0, 600.0), &mut scratch);
+        assert!(store.is_spinning(), "in the window, it spins");
     }
 }

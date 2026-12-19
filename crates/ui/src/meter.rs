@@ -840,7 +840,7 @@ impl NodeStore {
     /// does.
     #[inline]
     pub fn is_metering(&self) -> bool {
-        self.meters.moving.iter().any(|&id| self.shows(id))
+        self.meters.moving.iter().any(|&id| self.in_view(id))
     }
 
     /// Advance every moving meter by a frame of `delta`, repainting it; one
@@ -852,7 +852,7 @@ impl NodeStore {
         while i > 0 {
             i -= 1;
             let id = self.meters.moving[i];
-            if !self.shows(id) {
+            if !self.in_view(id) {
                 if self.meter(id).is_none() {
                     self.meters.moving.swap_remove(i);
                 }

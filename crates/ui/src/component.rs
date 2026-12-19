@@ -5629,6 +5629,18 @@ impl NodeStore {
         true
     }
 
+    /// Whether node `id` is in view: it [`shows`](Self::shows), and neither an
+    /// ancestor that clips nor the window's edge cuts it away. What runs only
+    /// to be seen — a spinner, a shimmer, a progress sweep — beats no frames
+    /// while it is scrolled out of view or clipped away. Before a layout
+    /// knows the window, whether it shows.
+    pub fn in_view(&self, id: NodeId) -> bool {
+        self.shows(id)
+            && self
+                .layer_surface()
+                .is_none_or(|surface| self.on_screen(id, surface))
+    }
+
     /// Marks row host `id` parked out of the tree for reuse, or back in it:
     /// nothing under a parked host [`shows`](Self::shows).
     pub(crate) fn set_parked(&mut self, id: NodeId, parked: bool) {

@@ -284,7 +284,7 @@ impl NodeStore {
     /// while one does.
     #[inline]
     pub fn is_progressing(&self) -> bool {
-        self.progresses.moving.iter().any(|&id| self.shows(id))
+        self.progresses.moving.iter().any(|&id| self.in_view(id))
     }
 
     /// Advance every moving progress indicator by a frame of `delta`,
@@ -296,7 +296,7 @@ impl NodeStore {
             i -= 1;
             let id = self.progresses.moving[i];
             // One out of sight waits where it is until it shows again.
-            if !self.shows(id) {
+            if !self.in_view(id) {
                 if self.progress(id).is_none() {
                     self.progresses.moving.swap_remove(i);
                 }

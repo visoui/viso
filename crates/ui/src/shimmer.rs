@@ -209,7 +209,7 @@ impl NodeStore {
     /// does, unless motion is reduced.
     #[inline]
     pub fn is_shimmering(&self) -> bool {
-        !self.reduced_motion() && self.shimmers.nodes.iter().any(|&id| self.shows(id))
+        !self.reduced_motion() && self.shimmers.nodes.iter().any(|&id| self.in_view(id))
     }
 
     /// Run the shimmers' clock on by a frame of `delta`, repainting the ones
@@ -229,7 +229,7 @@ impl NodeStore {
                 self.shimmers.nodes.swap_remove(i);
                 continue;
             }
-            if self.shows(id)
+            if self.in_view(id)
                 && let Some(Content::Shimmer(s)) = self.content_payload_mut(id)
             {
                 s.time = time;
