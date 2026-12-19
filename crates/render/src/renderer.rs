@@ -671,9 +671,19 @@ struct LayerHeld {
     key: u64,
     /// Whether that key matched the one before: content that holds still.
     still: bool,
+    /// How many encodes in a row the key held.
+    still_for: u8,
+    /// Whether this stretch of stillness already asked for the whole upload
+    /// that pins it.
+    asked: bool,
     /// The content its pinned target holds, if it is pinned and drawn.
     drawn: Option<u64>,
 }
+
+/// How many encodes in a row a layer's content holds before a frame that
+/// patches, splices or moves transforms uploads whole to pin it: one still
+/// frame between changes is an animation, not content at rest.
+const LAYER_STILL_ENCODES: u8 = 3;
 
 /// A layer's composite through a program: the draw, and which of its
 /// textures is the layer's content.
@@ -1878,6 +1888,13 @@ pub struct Renderer {
     /// The textures of the pinned layer targets, whose pixels the backend is
     /// told to keep.
     kept_textures: Vec<TextureId>,
+    /// A layer's content held still since the last whole upload, which pins
+    /// layers: see [`Renderer::upload_pins_layers`].
+    repin: bool,
+    /// The transient targets were assigned since the last encode. Until the
+    /// next whole upload they are not, so a pinned target holds what the last
+    /// encode drew into it.
+    targets_assigned: bool,
     /// Scratch quad instance data, reused each frame.
     quad_scratch: LoweredArray<QuadInstance>,
     /// Scratch analytic rounded-rectangle instance data, reused each frame.
@@ -3087,6 +3104,8 @@ impl Renderer {
             captures_drawn: Vec::new(),
             capture_reuse: Vec::new(),
             layers_held: Vec::new(),
+            repin: false,
+            targets_assigned: false,
             layer_reuse: Vec::new(),
             kept_textures: Vec::new(),
             quad_scratch: LoweredArray::with_capacity(256),
@@ -4977,6 +4996,8 @@ impl Renderer {
         // resolve their sampled bind groups from the assignment.
         self.graph.apply_lifetimes(&mut self.transient);
         self.pin_still_layers();
+        self.repin = false;
+        self.targets_assigned = true;
         self.transient
             .assign(backend, self.sampler, self.graph.surface_slot());
         // A layer program's bind groups name the pooled textures they read:
@@ -5128,6 +5149,15 @@ impl Renderer {
             + self.line_meshes.last_upload_bytes()
             + self.paint_meshes.last_upload_bytes()
             + program_bytes;
+    }
+
+    /// Whether a whole upload now would pin an offscreen layer: its content
+    /// held still for a few frames since the last one, and the frames that
+    /// patched, spliced or moved transforms since drew it every frame. The
+    /// layer asks once per stretch of stillness; once pinned, a frame draws
+    /// and blurs nothing of it.
+    pub fn upload_pins_layers(&self) -> bool {
+        self.repin
     }
 
     /// Take each transform root's place now, indexed by its
@@ -8419,7 +8449,9 @@ impl Renderer {
             let pass = &self.offscreen_passes[i];
             let kept = pass.parent.is_some_and(|p| layers[p as usize].1)
                 || (pass.pinned
-                    && pass.sample.is_some_and(|s| self.transient.kept(s))
+                    && pass
+                        .sample
+                        .is_some_and(|s| !self.targets_assigned || self.transient.kept(s))
                     && self.layers_held.get(i).and_then(|h| h.drawn) == Some(key));
             layers.push((key, kept));
         }
@@ -8714,10 +8746,33 @@ impl Renderer {
             .zip(&layers)
         {
             held.still = held.key == key;
+            held.still_for = match held.still {
+                true => held.still_for.saturating_add(1),
+                false => 0,
+            };
+            held.asked &= held.still;
             held.key = key;
             held.drawn = pass.pinned.then_some(key);
         }
+        // Only a whole upload pins: one that held still since, and is not
+        // drawn inside a pinned layer, asks for it once.
+        for (i, pass) in self.offscreen_passes.iter().enumerate() {
+            let held = &mut self.layers_held[i];
+            let inside = pass
+                .parent
+                .is_some_and(|p| self.offscreen_passes[p as usize].pinned);
+            if pass.sample.is_some()
+                && !pass.pinned
+                && !inside
+                && !held.asked
+                && held.still_for >= LAYER_STILL_ENCODES
+            {
+                held.asked = true;
+                self.repin = true;
+            }
+        }
         self.layer_reuse = layers;
+        self.targets_assigned = false;
 
         // Return the buffers so their capacity is reused next frame.
         self.commands = commands;

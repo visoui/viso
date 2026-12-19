@@ -112,6 +112,47 @@ fn a_still_layer_keeps_its_drawn_target() {
     assert_eq!(draw(&scene(GREEN, 0.6, WARM)), 2, "held again");
 }
 
+#[test]
+fn a_layer_still_through_patched_frames_asks_for_the_upload_that_pins_it() {
+    let (mut gpu, surface, mut r) = renderer();
+    let mut uploads = 0;
+    let mut kept = 0;
+    let mut frame = |primitives: &[Primitive], first: bool| {
+        // What the window driver does: patch the tile that changed, unless
+        // the renderer asks for the whole upload that pins its layers.
+        if first || r.upload_pins_layers() || !r.patch(&mut gpu, primitives, &[8]) {
+            r.upload(&mut gpu, primitives);
+            uploads += 1;
+        }
+        r.submit(
+            &mut gpu,
+            surface,
+            [0.0, 0.0, 0.0, 1.0],
+            [W as f32, H as f32],
+        );
+        assert!(gpu.read_pixels_bgra8(surface) == fresh(primitives));
+        let now = r.damage_stats().layers_kept;
+        let this = now - kept;
+        kept = now;
+        this
+    };
+    frame(&scene(WARM, 1.0, WARM), true);
+    let mut drawn = 0;
+    for i in 0..12 {
+        let apart = if i % 2 == 0 { GREEN } else { WARM };
+        drawn += 2 - frame(&scene(WARM, 1.0, apart), false);
+    }
+    assert_eq!(uploads, 2, "one whole upload pinned the card");
+    assert!(
+        drawn <= 2 * (LAYER_STILL_ENCODES + 2),
+        "the card and its badge stopped drawing: drawn {drawn} times"
+    );
+    assert!(!r.upload_pins_layers(), "nothing more to pin");
+}
+
+/// How many still frames a layer waits before asking to be pinned.
+const LAYER_STILL_ENCODES: u64 = 3;
+
 /// A faded group of overlapping tiles: a layer a raster that draws only
 /// what is composited would fold into its composite.
 fn group(opacity: f32, apart: Rgba) -> Vec<Primitive> {

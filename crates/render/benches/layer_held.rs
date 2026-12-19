@@ -3,7 +3,8 @@
 //! that changes color every frame. A renderer that keeps a still layer's
 //! target composites it without drawing, blurring or filtering it again,
 //! and a card that only turns in perspective composites the target it drew
-//! through its new homography.
+//! through its new homography. The `patched` frames change the tile by a
+//! patch, as a window does for a hover or a caret, rather than a whole upload.
 //!
 //! `CpuRaster` timing: the work the frame does on the CPU, not device time.
 //! Run release (`cargo bench -p viso-render --bench layer_held`).
@@ -88,10 +89,13 @@ struct Harness {
     renderer: Renderer,
     scenes: [Vec<Primitive>; 2],
     tick: usize,
+    /// Change the tile by a patch, uploading whole only when the renderer
+    /// asks for it.
+    patched: bool,
 }
 
 impl Harness {
-    fn new(opacity: f32, sigma: f32, turns: [Option<f32>; 2]) -> Harness {
+    fn new(opacity: f32, sigma: f32, turns: [Option<f32>; 2], patched: bool) -> Harness {
         let mut gpu = CpuRaster::new();
         let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
         let format: TextureFormat = gpu.surface_format(surface);
@@ -106,8 +110,11 @@ impl Harness {
                 scene(opacity, sigma, turns[1], true),
             ],
             tick: 0,
+            patched: false,
         };
-        for _ in 0..4 {
+        h.frame();
+        h.patched = patched;
+        for _ in 0..8 {
             h.frame();
         }
         h
@@ -116,7 +123,13 @@ impl Harness {
     fn frame(&mut self) {
         self.tick ^= 1;
         let scene = &self.scenes[self.tick];
-        self.renderer.upload(&mut self.gpu, scene);
+        let tile = scene.len() as u32 - 1;
+        if !self.patched
+            || self.renderer.upload_pins_layers()
+            || !self.renderer.patch(&mut self.gpu, scene, &[tile])
+        {
+            self.renderer.upload(&mut self.gpu, scene);
+        }
         self.renderer.submit(
             &mut self.gpu,
             self.surface,
@@ -127,15 +140,19 @@ impl Harness {
 }
 
 fn bench(c: &mut Criterion) {
-    let mut blurred = Harness::new(1.0, 6.0, [None; 2]);
+    let mut blurred = Harness::new(1.0, 6.0, [None; 2], false);
     c.bench_function("held_blurred_cards_frame", |b| {
         b.iter(|| black_box(&mut blurred).frame())
     });
-    let mut faded = Harness::new(0.8, 0.0, [None; 2]);
+    let mut patched = Harness::new(1.0, 6.0, [None; 2], true);
+    c.bench_function("held_blurred_cards_patched_frame", |b| {
+        b.iter(|| black_box(&mut patched).frame())
+    });
+    let mut faded = Harness::new(0.8, 0.0, [None; 2], false);
     c.bench_function("held_faded_cards_frame", |b| {
         b.iter(|| black_box(&mut faded).frame())
     });
-    let mut turning = Harness::new(0.8, 0.0, [Some(0.3), Some(0.35)]);
+    let mut turning = Harness::new(0.8, 0.0, [Some(0.3), Some(0.35)], false);
     c.bench_function("turning_cards_frame", |b| {
         b.iter(|| black_box(&mut turning).frame())
     });

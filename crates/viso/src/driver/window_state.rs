@@ -1080,22 +1080,27 @@ impl WindowState {
             gpu.renderer.release_scene_model(&mut gpu.backend, &model);
         }
         let painted = std::mem::replace(&mut self.painted, viso_ui::Painted::Nothing);
-        self.uploaded = !matches!(
-            painted,
-            viso_ui::Painted::Nothing | viso_ui::Painted::Patched(0)
-        );
-        let whole = match painted {
-            viso_ui::Painted::Nothing | viso_ui::Painted::Patched(0) => false,
-            viso_ui::Painted::Whole(_) => true,
-            viso_ui::Painted::Patched(_) => {
-                !gpu.renderer
-                    .patch(&mut gpu.backend, &self.primitives, self.store.patched())
-            }
-            viso_ui::Painted::Spliced(_) => {
-                !gpu.renderer
-                    .splice(&mut gpu.backend, &self.primitives, self.store.splices())
-            }
-        };
+        // A layer that held still since the last whole upload is pinned by
+        // the next one, and then draws nothing frame after frame.
+        let repin = gpu.renderer.upload_pins_layers();
+        self.uploaded = repin
+            || !matches!(
+                painted,
+                viso_ui::Painted::Nothing | viso_ui::Painted::Patched(0)
+            );
+        let whole = repin
+            || match painted {
+                viso_ui::Painted::Nothing | viso_ui::Painted::Patched(0) => false,
+                viso_ui::Painted::Whole(_) => true,
+                viso_ui::Painted::Patched(_) => {
+                    !gpu.renderer
+                        .patch(&mut gpu.backend, &self.primitives, self.store.patched())
+                }
+                viso_ui::Painted::Spliced(_) => {
+                    !gpu.renderer
+                        .splice(&mut gpu.backend, &self.primitives, self.store.splices())
+                }
+            };
         self.wholes.upload |= whole;
         if whole {
             gpu.renderer.upload_with_transforms(
