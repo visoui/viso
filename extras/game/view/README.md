@@ -10,8 +10,8 @@ run games; the headless runtime underneath is `viso-game`, re-exported as
 
 ```toml
 [dependencies]
-viso = "0.2"
-viso-game-view = "0.2"
+viso = "0.3"
+viso-game-view = "0.3"
 ```
 
 ```text

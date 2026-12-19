@@ -239,9 +239,15 @@ pub fn boot(sdk: &Sdk, profile: &DeviceProfile, window: bool) -> Result<String, 
     let serial = match serial(sdk, name) {
         Some(serial) => serial,
         None => {
-            // What it says goes to a log of its own: the reason it stopped,
-            // when it does.
-            let log = std::env::temp_dir().join(format!("viso-emulator-{name}.log"));
+            // What it says goes to a log of its own, one per SDK and AVD: the
+            // reason it stopped, when it does.
+            let sdk_key = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                sdk.root.hash(&mut h);
+                h.finish()
+            };
+            let log = std::env::temp_dir().join(format!("viso-emulator-{name}-{sdk_key:016x}.log"));
             let file = std::fs::File::create(&log)
                 .map_err(|e| format!("cannot write `{}`: {e}", log.display()))?;
             let mut emulator = Command::new(&sdk.emulator);
