@@ -176,9 +176,14 @@ impl Many {
     /// anything.
     fn set(&self, w: &mut dyn PartWrites, indices: &[usize]) -> bool {
         let mut chosen = self.chosen.borrow_mut();
+        let mut wanted = vec![false; chosen.len()];
+        for &i in indices {
+            if let Some(w) = wanted.get_mut(i) {
+                *w = true;
+            }
+        }
         let mut changed = false;
-        for (i, c) in chosen.iter_mut().enumerate() {
-            let on = indices.contains(&i);
+        for (i, (c, &on)) in chosen.iter_mut().zip(&wanted).enumerate() {
             if *c != on {
                 *c = on;
                 w.set(self.on[i], StateValue::Bool(on));
