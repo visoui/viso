@@ -1762,7 +1762,9 @@ impl SemanticProjector {
         Self::default()
     }
 
-    /// Register a projection that writes `node`'s live semantic state. The
+    /// Register a projection that writes `node`'s live semantic state, in
+    /// place of the one it had: each writes the whole state, so a node has
+    /// one, and a part built again binds without piling them up. The
     /// `project` body is stored but not run until [`project`](Self::project); the
     /// returned [`ProjectId`] is the handle.
     pub fn alloc(
@@ -1770,6 +1772,7 @@ impl SemanticProjector {
         node: NodeId,
         project: impl FnMut(&mut ComputeCx<'_>) -> SemanticState + 'static,
     ) -> ProjectId {
+        self.free_for_node(node);
         let project: ProjectFn = Box::new(project);
         let at = node.index() as usize;
         if at >= self.by_node.len() {
@@ -2635,9 +2638,8 @@ mod tests {
         store.free_tree(nodes[1], &mut effects, &mut Vec::new());
         projectors.sweep(&mut store);
         for (at, ids) in ids.iter().enumerate() {
-            for &id in ids {
-                assert_eq!(projectors.is_live(id), at != 1, "node {at}");
-            }
+            assert!(!projectors.is_live(ids[0]), "the second replaced the first");
+            assert_eq!(projectors.is_live(ids[1]), at != 1, "node {at}");
         }
         // A node taking the freed slot carries projections of its own.
         let reused = sink_node(&mut store);
@@ -2645,8 +2647,8 @@ mod tests {
         projectors.project(id, &states, &mut store);
         assert_eq!(projectors.free_for_node(nodes[1]), 0);
         assert_eq!(projectors.free_for_node(reused), 1);
-        assert_eq!(projectors.free_for_node(nodes[2]), 2);
-        assert!(projectors.is_live(ids[0][0]) && projectors.is_live(ids[3][1]));
+        assert_eq!(projectors.free_for_node(nodes[2]), 1);
+        assert!(projectors.is_live(ids[0][1]) && projectors.is_live(ids[3][1]));
     }
 
     #[test]
