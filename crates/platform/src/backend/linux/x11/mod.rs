@@ -414,6 +414,8 @@ struct WinState {
     maximized: bool,
     /// Minimized (`_NET_WM_STATE_HIDDEN`).
     hidden: bool,
+    /// Mapped: a window manager may unmap a window it iconifies.
+    mapped: bool,
     /// The last `ConfigureNotify`'s position and whether the window manager
     /// sent it, to tell a move from a resize.
     configured: (i16, i16, bool),
@@ -433,6 +435,13 @@ struct WinState {
     /// Keys whose press reached the app, so their release does too (and a
     /// focus loss can release them).
     delivered: KeySet,
+}
+
+impl WinState {
+    /// Whether it shows: mapped and not minimized.
+    fn shows(&self) -> bool {
+        self.mapped && !self.hidden
+    }
 }
 
 struct Monitor {
@@ -932,6 +941,7 @@ impl X11 {
             fullscreen: false,
             maximized: config.maximized,
             hidden: false,
+            mapped: true,
             configured: (x as i16, y as i16, false),
             drag: Vec::new(),
             cursor: CursorIcon::Default,
@@ -1265,6 +1275,8 @@ impl X11 {
                 }
             }
             Event::ConfigureNotify(e) => self.on_configure(&e),
+            Event::MapNotify(e) => self.on_mapped(e.window, true),
+            Event::UnmapNotify(e) => self.on_mapped(e.window, false),
             Event::ClientMessage(e) => self.on_client_message(&e),
             Event::FocusIn(e) => self.on_focus(e.event, e.detail, true),
             Event::FocusOut(e) => self.on_focus(e.event, e.detail, false),
@@ -1577,6 +1589,26 @@ impl X11 {
         }
     }
 
+    fn on_mapped(&mut self, xid: xproto::Window, mapped: bool) {
+        if let Some(i) = self.index_xid(xid) {
+            let was = self.windows[i].shows();
+            self.windows[i].mapped = mapped;
+            self.tell_visible(i, was);
+        }
+    }
+
+    /// Tells whether window `i` shows, if that is no longer `was`.
+    fn tell_visible(&mut self, i: usize, was: bool) {
+        let win = &self.windows[i];
+        let visible = win.shows();
+        if visible != was {
+            self.pump.push(RawEvent::WindowVisible {
+                window: win.id,
+                visible,
+            });
+        }
+    }
+
     fn read_wm_state(&mut self, i: usize) {
         let xid = self.windows[i].xid;
         let Ok(Ok(reply)) = self
@@ -1594,7 +1626,10 @@ impl X11 {
         let hidden = states.contains(&atoms._NET_WM_STATE_HIDDEN);
         let win = &mut self.windows[i];
         win.maximized = maximized;
+        let was = win.shows();
         win.hidden = hidden;
+        self.tell_visible(i, was);
+        let win = &mut self.windows[i];
         if win.fullscreen != fullscreen {
             win.fullscreen = fullscreen;
             self.pump.push(RawEvent::FullscreenChanged {
