@@ -422,9 +422,7 @@ impl Plot {
                 0.0,
             ));
         }
-        for layer in self.layers.iter() {
-            paint_layer(layer, frame, self.mark.as_ref(), out);
-        }
+        paint_layers(&self.layers, frame, self.mark.as_ref(), out);
         for guide in self.guides.iter() {
             let y = (frame.y(guide.y) - 0.5).round() + 0.5;
             if y < world.y || y > world.y + world.h {
@@ -578,6 +576,78 @@ fn faded(color: Rgba, by: f32) -> Rgba {
         a: color.a * by,
         ..color
     }
+}
+
+/// The layers last painted unmarked, by their data and the frame they were
+/// painted in: a mark that moves over a plot repaints its layers from here,
+/// without walking their points again.
+struct PaintedLayers {
+    /// Holds the layers' allocation, so no other data takes its address.
+    layers: std::sync::Weak<[PlotLayer]>,
+    world: Rect,
+    rtl: bool,
+    view: PlotView,
+    out: Vec<Primitive>,
+}
+
+thread_local! {
+    static PAINTED: core::cell::RefCell<Vec<PaintedLayers>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// How many plots' layers are kept painted.
+const PAINTED_KEPT: usize = 8;
+
+/// Paints `layers` in `frame`. Layers no mark singles a part of out are
+/// painted once per frame and data, and copied after.
+fn paint_layers(
+    layers: &Arc<[PlotLayer]>,
+    frame: Frame,
+    mark: Option<&PlotMark>,
+    out: &mut Vec<Primitive>,
+) {
+    if mark.is_some_and(|m| m.part.is_some()) || layers.is_empty() {
+        for layer in layers.iter() {
+            paint_layer(layer, frame, mark, out);
+        }
+        return;
+    }
+    let same = |p: &PaintedLayers| {
+        p.layers.strong_count() > 0
+            && core::ptr::addr_eq(p.layers.as_ptr(), Arc::as_ptr(layers))
+            && p.world == frame.world
+            && p.rtl == frame.rtl
+            && p.view == frame.view
+    };
+    let found = PAINTED.with_borrow_mut(|painted| {
+        painted.retain(|p| p.layers.strong_count() > 0);
+        let at = painted.iter().position(same)?;
+        out.extend_from_slice(&painted[at].out);
+        // The most lately painted last.
+        let hit = painted.remove(at);
+        painted.push(hit);
+        Some(())
+    });
+    if found.is_some() {
+        return;
+    }
+    let start = out.len();
+    for layer in layers.iter() {
+        paint_layer(layer, frame, None, out);
+    }
+    let painted = PaintedLayers {
+        layers: Arc::downgrade(layers),
+        world: frame.world,
+        rtl: frame.rtl,
+        view: frame.view,
+        out: out[start..].to_vec(),
+    };
+    PAINTED.with_borrow_mut(|kept| {
+        if kept.len() >= PAINTED_KEPT {
+            kept.remove(0);
+        }
+        kept.push(painted);
+    });
 }
 
 fn paint_layer(layer: &PlotLayer, frame: Frame, mark: Option<&PlotMark>, out: &mut Vec<Primitive>) {
@@ -1529,6 +1599,44 @@ mod tests {
                 PathCmd::Close => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_moving_mark_repaints_the_layers_as_they_were_and_new_data_anew() {
+        let line = |k: usize| PlotLayer::Line {
+            points: (0..1000)
+                .map(|i| Point::new(i as f32 / 999.0, ((i * k) % 13) as f32 / 13.0))
+                .collect(),
+            color: INK,
+            width: 2.0,
+            smooth: false,
+        };
+        let mut plot = Plot {
+            layers: Arc::from([line(3)]),
+            ..Plot::default()
+        };
+        let bare = paint(&plot, 300.0, 100.0);
+        plot.mark = Some(PlotMark {
+            band: None,
+            line: Some(0.5),
+            color: INK,
+            dots: vec![(Point::new(0.5, 0.5), INK)],
+            radius: 3.0,
+            ring: INK,
+            part: None,
+        });
+        let marked = paint(&plot, 300.0, 100.0);
+        assert_eq!(marked[..bare.len()], bare[..], "the layers as they were");
+        assert!(marked.len() > bare.len(), "and the mark over them");
+        plot.layers = Arc::from([line(5)]);
+        let other = paint(&plot, 300.0, 100.0);
+        assert_ne!(other[..bare.len()], bare[..], "new data painted anew");
+        let wider = paint(&plot, 600.0, 100.0);
+        assert_ne!(
+            wider[..bare.len()],
+            other[..bare.len()],
+            "and at a new size"
+        );
     }
 
     #[test]
