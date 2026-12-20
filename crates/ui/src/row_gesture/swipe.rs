@@ -153,16 +153,25 @@ enum Pad {
 /// A window's swipe rows.
 #[derive(Debug, Default)]
 pub(crate) struct Swipes {
+    /// The swipe rows, in the order of their nodes' [`key`]s.
     list: Vec<Swipe>,
-    /// The nodes marked as an edge's panel of the row they are a child of.
+    /// The nodes marked as an edge's panel of the row they are a child of,
+    /// in the order of their [`key`]s.
     panels: Vec<(NodeId, SwipeEdge)>,
     /// The rows made of their own children as they come and go, with the
-    /// edges a full swipe runs on.
+    /// edges a full swipe runs on, in the order of their [`key`]s.
     auto: Vec<(NodeId, bool, bool)>,
     pad: Option<Pad>,
     /// The travel a trackpad's swipe of a row summed, and its speed.
     pad_at: f32,
     pad_track: VelocityTracker,
+}
+
+/// What the swipe tables are ordered and searched by: a node's slot and
+/// generation, so a freed node's entry never stands for the one reusing its
+/// slot.
+fn key(id: NodeId) -> (u32, u32) {
+    (id.index(), id.generation())
 }
 
 impl Swipes {
@@ -198,7 +207,7 @@ impl NodeStore {
         }
         let Some(parts) = parts.filter(|_| self.arena().is_live(id)) else {
             if let Some(i) = at {
-                self.row_gestures.swipes.list.swap_remove(i);
+                self.row_gestures.swipes.list.remove(i);
             }
             self.set_draggable(id, false);
             self.set_drag_axis(id, None);
@@ -212,20 +221,25 @@ impl NodeStore {
             None => {
                 self.set_draggable(id, true);
                 self.set_drag_axis(id, Some(crate::layout::Axis::Row));
-                self.row_gestures.swipes.list.push(Swipe {
-                    node: id,
-                    parts,
-                    offset: 0.0,
-                    raw: 0.0,
-                    run: Run::Still,
-                    full: None,
-                    by_focus: false,
-                    acting: None,
-                    armed: false,
-                    arm: 0.0,
-                    arm_shown: false,
-                });
-                self.row_gestures.swipes.list.len() - 1
+                let list = &mut self.row_gestures.swipes.list;
+                let i = list.partition_point(|s| key(s.node) < key(id));
+                list.insert(
+                    i,
+                    Swipe {
+                        node: id,
+                        parts,
+                        offset: 0.0,
+                        raw: 0.0,
+                        run: Run::Still,
+                        full: None,
+                        by_focus: false,
+                        acting: None,
+                        armed: false,
+                        arm: 0.0,
+                        arm_shown: false,
+                    },
+                );
+                i
             }
         };
         let s = self.row_gestures.swipes.list[i];
@@ -243,17 +257,21 @@ impl NodeStore {
     /// A panel lies below the row's content filling the row, and a flex one
     /// packs its actions against the content's side.
     pub fn set_swipe_panel(&mut self, id: NodeId, edge: Option<SwipeEdge>) {
+        let live = self.arena().is_live(id);
         let panels = &mut self.row_gestures.swipes.panels;
-        let was = panels.iter().find(|&&(n, _)| n == id).map(|&(_, e)| e);
+        let at = panels.binary_search_by_key(&key(id), |&(n, _)| key(n));
+        let was = at.ok().map(|k| panels[k].1);
         if was == edge {
             return;
         }
-        let mut panels = std::mem::take(panels);
-        panels.retain(|&(n, _)| n != id && self.arena().is_live(n));
-        if let Some(edge) = edge.filter(|_| self.arena().is_live(id)) {
-            panels.push((id, edge));
+        match (at, edge.filter(|_| live)) {
+            (Ok(k), Some(edge)) => panels[k].1 = edge,
+            (Ok(k), None) => {
+                panels.remove(k);
+            }
+            (Err(k), Some(edge)) => panels.insert(k, (id, edge)),
+            (Err(_), None) => {}
         }
-        self.row_gestures.swipes.panels = panels;
         if let Some(row) = self.arena().parent(id) {
             self.refit_swipe_row(row);
         }
@@ -282,12 +300,17 @@ impl NodeStore {
     /// they come and go; or no longer one with `None`. Until it has content
     /// it is none.
     pub fn set_swipe_row_of_children(&mut self, id: NodeId, full: Option<(bool, bool)>) {
-        let mut auto = std::mem::take(&mut self.row_gestures.swipes.auto);
-        auto.retain(|&(n, ..)| n != id && self.arena().is_live(n));
-        if let Some((leading, trailing)) = full.filter(|_| self.arena().is_live(id)) {
-            auto.push((id, leading, trailing));
+        let live = self.arena().is_live(id);
+        let auto = &mut self.row_gestures.swipes.auto;
+        let at = auto.binary_search_by_key(&key(id), |&(n, ..)| key(n));
+        match (at, full.filter(|_| live)) {
+            (Ok(k), Some((leading, trailing))) => auto[k] = (id, leading, trailing),
+            (Ok(k), None) => {
+                auto.remove(k);
+            }
+            (Err(k), Some((leading, trailing))) => auto.insert(k, (id, leading, trailing)),
+            (Err(_), None) => {}
         }
-        self.row_gestures.swipes.auto = auto;
         if full.is_some() {
             self.refit_swipe_row(id);
         } else {
@@ -297,15 +320,17 @@ impl NodeStore {
 
     /// Re-reads the parts of row `id` if it is made of its own children.
     fn refit_swipe_row(&mut self, id: NodeId) {
-        let Some(&(_, leading, trailing)) = self
-            .row_gestures
-            .swipes
-            .auto
-            .iter()
-            .find(|&&(n, ..)| n == id)
-        else {
+        let auto = &self.row_gestures.swipes.auto;
+        let Ok(k) = auto.binary_search_by_key(&key(id), |&(n, ..)| key(n)) else {
             return;
         };
+        let (_, leading, trailing) = auto[k];
+        self.refit_swipe_row_with(id, leading, trailing);
+    }
+
+    /// Re-reads the parts of row `id`, made of its own children, a full
+    /// swipe running on the edges `leading` and `trailing` say.
+    fn refit_swipe_row_with(&mut self, id: NodeId, leading: bool, trailing: bool) {
         let parts = self.swipe_parts_of(id, leading, trailing);
         let now = self
             .swipe_index(id)
@@ -317,12 +342,11 @@ impl NodeStore {
 
     /// The edge whose panel node `id` is marked as.
     pub fn swipe_panel_edge(&self, id: NodeId) -> Option<SwipeEdge> {
-        self.row_gestures
-            .swipes
-            .panels
-            .iter()
-            .find(|&&(n, _)| n == id)
-            .map(|&(_, e)| e)
+        let panels = &self.row_gestures.swipes.panels;
+        panels
+            .binary_search_by_key(&key(id), |&(n, _)| key(n))
+            .ok()
+            .map(|k| panels[k].1)
     }
 
     /// The parts node `id`'s children make as a swipe row: the first child
@@ -399,7 +423,7 @@ impl NodeStore {
         if list.is_empty() {
             return None;
         }
-        list.iter().position(|s| s.node == id)
+        list.binary_search_by_key(&key(id), |s| key(s.node)).ok()
     }
 
     /// The swipe row at or above `node`.
@@ -934,7 +958,7 @@ impl NodeStore {
             i -= 1;
             let s = self.row_gestures.swipes.list[i];
             if !self.arena().is_live(s.node) {
-                self.row_gestures.swipes.list.swap_remove(i);
+                self.row_gestures.swipes.list.remove(i);
                 continue;
             }
             let aim = f32::from(u8::from(s.armed));
@@ -986,18 +1010,18 @@ impl NodeStore {
     /// far as its actions now reach, and each shows where it stands in the
     /// width it now has.
     pub(crate) fn fit_swipes(&mut self) {
-        for k in 0..self.row_gestures.swipes.auto.len() {
-            let row = self.row_gestures.swipes.auto[k].0;
-            if self.arena().is_live(row) {
-                self.refit_swipe_row(row);
-            }
-        }
-        if self.row_gestures.swipes.list.is_empty() {
+        if self.row_gestures.swipes.auto.is_empty() && self.row_gestures.swipes.list.is_empty() {
             return;
         }
-        let mut list = std::mem::take(&mut self.row_gestures.swipes.list);
-        list.retain(|s| self.arena().is_live(s.node));
-        self.row_gestures.swipes.list = list;
+        let mut swipes = std::mem::take(&mut self.row_gestures.swipes);
+        swipes.auto.retain(|&(n, ..)| self.arena().is_live(n));
+        swipes.panels.retain(|&(n, _)| self.arena().is_live(n));
+        swipes.list.retain(|s| self.arena().is_live(s.node));
+        self.row_gestures.swipes = swipes;
+        for k in 0..self.row_gestures.swipes.auto.len() {
+            let (row, leading, trailing) = self.row_gestures.swipes.auto[k];
+            self.refit_swipe_row_with(row, leading, trailing);
+        }
         for i in 0..self.row_gestures.swipes.list.len() {
             let s = self.row_gestures.swipes.list[i];
             if s.run == Run::Still && s.offset != 0.0 && !self.dragging(s.node) {
