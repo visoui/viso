@@ -135,7 +135,7 @@ struct Runtime {
     id: String,
     /// The build it runs, as the events spell it.
     build: String,
-    writer: Sender<HostMessage>,
+    writer: Sender<link::Outgoing>,
     /// What its connection carried.
     traffic: Arc<Traffic>,
     /// The revision it matches.
@@ -506,7 +506,7 @@ impl DevSession {
             .collect();
         if app
             .writer
-            .send(HostMessage::Snapshot(Some(redactions)))
+            .send(HostMessage::Snapshot(Some(redactions)).into())
             .is_err()
         {
             return false;
@@ -1476,7 +1476,7 @@ impl DevSession {
         };
         let app = &self.runtimes[at];
         self.snapshot_from = Some(app.hello.runtime_session);
-        app.writer.send(HostMessage::Snapshot(None)).is_ok()
+        app.writer.send(HostMessage::Snapshot(None).into()).is_ok()
     }
 
     /// Where the next app's launch window opens: where the first window of
@@ -1562,18 +1562,23 @@ impl DevSession {
             }
         }
         for chunk in blob_chunks(&held.bytes) {
-            if runtime.writer.send(HostMessage::Blob(chunk)).is_err() {
+            if runtime
+                .writer
+                .send(HostMessage::Blob(chunk).into())
+                .is_err()
+            {
                 return;
             }
         }
-        let _ = runtime
-            .writer
-            .send(HostMessage::Restore(Box::new(RestoreBundle {
+        let _ = runtime.writer.send(
+            HostMessage::Restore(Box::new(RestoreBundle {
                 dev_session: runtime.hello.dev_session,
                 target_runtime: runtime.hello.runtime_session,
                 snapshot: BlobRef::of(&held.bytes),
                 ui,
-            })));
+            }))
+            .into(),
+        );
     }
 
     /// Reports what the restore carried, which lands the restart.
@@ -1677,8 +1682,8 @@ impl DevSession {
         };
         let sent = blob_chunks(script.as_bytes())
             .chain(blob_chunks(&sources))
-            .all(|chunk| runtime.writer.send(HostMessage::Blob(chunk)).is_ok())
-            && runtime.writer.send(message).is_ok();
+            .all(|chunk| runtime.writer.send(HostMessage::Blob(chunk).into()).is_ok())
+            && runtime.writer.send(message.into()).is_ok();
         if !sent {
             return refuse(reply);
         }
@@ -1706,7 +1711,9 @@ impl DevSession {
                 files.push((mount.file, text));
             }
         }
-        let _ = runtime.writer.send(HostMessage::Sources { id, files });
+        let _ = runtime
+            .writer
+            .send(HostMessage::Sources { id, files }.into());
     }
 
     /// Writes runtime `at`'s rewrite of `file` where the host read it,
@@ -1798,7 +1805,7 @@ impl DevSession {
         self.next_query = self.next_query.wrapping_add(1);
         if runtime
             .writer
-            .send(HostMessage::Inspect { id, ask })
+            .send(HostMessage::Inspect { id, ask }.into())
             .is_err()
         {
             let _ = reply.send(ControlReply::refused(
@@ -1918,7 +1925,11 @@ impl DevSession {
             file,
             ask: ask.clone(),
         };
-        if runtime.writer.send(HostMessage::Session(query)).is_err() {
+        if runtime
+            .writer
+            .send(HostMessage::Session(query).into())
+            .is_err()
+        {
             return refuse(
                 control::GAME_NOT_RUNNING,
                 "the app is not connected to `viso run`".into(),
@@ -2095,10 +2106,13 @@ impl DevSession {
                 mount.failing = false;
                 mount.settled = None;
                 cleared = true;
-                let _ = runtime.writer.send(HostMessage::Failure {
-                    file: mount.file,
-                    lines: Vec::new(),
-                });
+                let _ = runtime.writer.send(
+                    HostMessage::Failure {
+                        file: mount.file,
+                        lines: Vec::new(),
+                    }
+                    .into(),
+                );
             }
         }
         let candidates = self.sources.candidates(&runtime.mounts);
@@ -2176,10 +2190,13 @@ impl DevSession {
             if self.apply {
                 mount.failing = true;
                 failed = true;
-                let _ = runtime.writer.send(HostMessage::Failure {
-                    file: mount.file,
-                    lines: failure_lines(source.name(), &text, &diagnostics),
-                });
+                let _ = runtime.writer.send(
+                    HostMessage::Failure {
+                        file: mount.file,
+                        lines: failure_lines(source.name(), &text, &diagnostics),
+                    }
+                    .into(),
+                );
             }
             let event = ReloadEvent {
                 base_revision: base.0,
@@ -2385,8 +2402,10 @@ impl DevSession {
         // A patch no frame holds would end the connection's writer and
         // leave its answer awaited forever: it is refused here instead, and
         // the app keeps its last good.
-        let len = viso_dev_protocol::wire::encode(&message).len();
-        if len > MAX_FRAME {
+        // Framed once: its length is known, and the writer sends the bytes.
+        let mut enc = viso_ende::Encoder::new();
+        let framed = viso_dev_protocol::wire::frame_into(&message, &mut enc).map(Box::<[u8]>::from);
+        if let Err(viso_dev_protocol::wire::WireError::FrameTooLarge { len }) = framed {
             runtime.in_flight = Some(InFlight {
                 base,
                 next,
@@ -2425,13 +2444,21 @@ impl DevSession {
                 blobs.push(sent.hash);
                 let bytes = &self.sources.asset(&sent.asset).bytes;
                 for chunk in blob_chunks(bytes) {
-                    if runtime.writer.send(HostMessage::Blob(chunk)).is_err() {
+                    if runtime
+                        .writer
+                        .send(HostMessage::Blob(chunk).into())
+                        .is_err()
+                    {
                         return;
                     }
                 }
             }
         }
-        if runtime.writer.send(message).is_err() {
+        let outgoing = match framed {
+            Ok(frame) => link::Outgoing::Frame(frame),
+            Err(_) => message.into(),
+        };
+        if runtime.writer.send(outgoing).is_err() {
             return;
         }
         runtime.in_flight = Some(InFlight {
@@ -2600,7 +2627,7 @@ fn check_asset(bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::mpsc::{self, Receiver};
+    use std::sync::mpsc::{self, Receiver, TryRecvError};
 
     use viso_dev_protocol::wire::{
         BLOB_CHUNK, BuildId, DevSessionId, Domains, FileCommit, FileId, MountEntry, PatchTimings,
@@ -2613,12 +2640,36 @@ mod tests {
     use super::*;
     use crate::report::Counted;
 
+    /// What a connected runtime is sent, each frame read back as the
+    /// message it holds.
+    struct Sent(Receiver<link::Outgoing>);
+
+    impl Sent {
+        fn message(outgoing: link::Outgoing) -> HostMessage {
+            match outgoing {
+                link::Outgoing::Message(message) => message,
+                link::Outgoing::Frame(frame) => {
+                    <HostMessage as viso_dev_protocol::wire::Message>::from_frame(&frame[4..])
+                        .expect("a frame reads back")
+                }
+            }
+        }
+
+        fn try_recv(&self) -> Result<HostMessage, TryRecvError> {
+            self.0.try_recv().map(Sent::message)
+        }
+
+        fn try_iter(&self) -> impl Iterator<Item = HostMessage> + '_ {
+            self.0.try_iter().map(Sent::message)
+        }
+    }
+
     const VIEW: &str = "component Counter {\n    state count = 0;\n    view {\n        Column {\n            Text { width: 120dp; }\n        }\n    }\n}\n";
 
     struct Fixture {
         dev: DevSession,
         out: Counted,
-        sent: Receiver<HostMessage>,
+        sent: Sent,
         path: PathBuf,
     }
 
@@ -2926,11 +2977,7 @@ mod tests {
     }
 
     /// Connects the runtime `hello` describes, and returns what it is sent.
-    fn connect(
-        dev: &mut DevSession,
-        out: &mut dyn Reporter,
-        hello: RuntimeHello,
-    ) -> Receiver<HostMessage> {
+    fn connect(dev: &mut DevSession, out: &mut dyn Reporter, hello: RuntimeHello) -> Sent {
         let (writer, sent) = mpsc::channel();
         let connection = Connection {
             hello,
@@ -2938,7 +2985,7 @@ mod tests {
             traffic: Arc::default(),
         };
         dev.link(LinkEvent::Connected(connection), out);
-        sent
+        Sent(sent)
     }
 
     /// `text` compiled as the build compiles `view.vs`.
@@ -4166,7 +4213,7 @@ mod tests {
     /// `f` with a page of its web lane, a build of its own, connected
     /// beside its desktop app, mounting `view.vs` as built; returns what
     /// the page is sent.
-    fn with_web(f: &mut Fixture) -> Receiver<HostMessage> {
+    fn with_web(f: &mut Fixture) -> Sent {
         let page = RuntimeHello {
             build_id: BuildId(3),
             ..hello(11, RuntimeTarget::Web, Domains::NONE)

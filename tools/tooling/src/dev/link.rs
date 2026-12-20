@@ -39,12 +39,27 @@ pub struct Expect {
     pub schema: SchemaFingerprint,
 }
 
+/// What a connection's writer sends: a message, or one already framed
+/// ([`frame_into`](viso_dev_protocol::wire::frame_into)), as a patch is to
+/// learn its length.
+#[derive(Debug)]
+pub enum Outgoing {
+    Message(HostMessage),
+    Frame(Box<[u8]>),
+}
+
+impl From<HostMessage> for Outgoing {
+    fn from(message: HostMessage) -> Outgoing {
+        Outgoing::Message(message)
+    }
+}
+
 /// An accepted runtime: its hello, the channel its writer sends from, and
 /// what its connection carried.
 #[derive(Debug)]
 pub struct Connection {
     pub hello: RuntimeHello,
-    pub writer: Sender<HostMessage>,
+    pub writer: Sender<Outgoing>,
     pub traffic: Arc<Traffic>,
 }
 
@@ -241,12 +256,16 @@ pub fn serve(mut stream: impl DevStream, expect: &Expect, deliver: &dyn Fn(LinkE
         traffic: Arc::clone(&traffic),
     };
     let launch = hello.runtime_session;
-    let (writer, to_send) = mpsc::channel::<HostMessage>();
+    let (writer, to_send) = mpsc::channel::<Outgoing>();
     let spawned = thread::Builder::new()
         .name("viso-dev-write".into())
         .spawn(move || {
-            for message in to_send {
-                if write_frame(&mut write_half, &message).is_err() {
+            for outgoing in to_send {
+                let written = match outgoing {
+                    Outgoing::Message(message) => write_frame(&mut write_half, &message),
+                    Outgoing::Frame(frame) => write_half.write_all(&frame),
+                };
+                if written.is_err() {
                     return;
                 }
             }
@@ -433,7 +452,7 @@ mod tests {
             file: wire::FileId(1),
             lines: vec!["line".into()],
         };
-        connection.writer.send(failure.clone()).unwrap();
+        connection.writer.send(failure.clone().into()).unwrap();
         assert_eq!(
             read_frame::<HostMessage>(&mut app, &mut buf).unwrap(),
             Some(failure)

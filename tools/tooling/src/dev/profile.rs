@@ -71,11 +71,14 @@ impl DevSession {
         let runtime = &mut self.runtimes[at];
         if runtime
             .writer
-            .send(HostMessage::Profile {
-                id,
-                hud: true,
-                drive: None,
-            })
+            .send(
+                HostMessage::Profile {
+                    id,
+                    hud: true,
+                    drive: None,
+                }
+                .into(),
+            )
             .is_ok()
         {
             runtime.capture = Some(Capture {
@@ -133,11 +136,14 @@ impl DevSession {
             let runtime = &mut self.runtimes[0];
             if runtime
                 .writer
-                .send(HostMessage::Profile {
-                    id,
-                    hud: false,
-                    drive,
-                })
+                .send(
+                    HostMessage::Profile {
+                        id,
+                        hud: false,
+                        drive,
+                    }
+                    .into(),
+                )
                 .is_err()
             {
                 return refuse(wait.reply);
@@ -300,7 +306,7 @@ impl DevSession {
             capture.ending = true;
             let _ = runtime
                 .writer
-                .send(HostMessage::ProfileEnd { id: capture.id });
+                .send(HostMessage::ProfileEnd { id: capture.id }.into());
         }
     }
 
