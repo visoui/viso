@@ -528,12 +528,11 @@ impl NodeStore {
     /// Re-place every shown anchored layer whose anchor or size moved it,
     /// as a scroll or a translate of the anchor does.
     pub fn follow_anchors(&mut self) {
-        if self.anchors.entries.is_empty() {
-            return;
-        }
-        let layers: Vec<NodeId> = self.anchors.entries.iter().map(|e| e.layer).collect();
-        for layer in layers {
+        // By index: placing a layer may anchor or drop others.
+        let mut at = 0;
+        while let Some(layer) = self.anchors.entries.get(at).map(|e| e.layer) {
             self.place_anchored_layer(layer);
+            at += 1;
         }
     }
 

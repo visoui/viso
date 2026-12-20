@@ -1688,10 +1688,7 @@ fn apply_pointer_side_effects(
 /// focused nodes (the focus-ring repaint and the accessibility re-fold) and
 /// updates the focus slot.
 ///
-/// The focusable list is collected into a small local `Vec`: focus traversal is
-/// a cold, once-per-Tab action, not a per-frame hot path, so the allocation is
-/// acceptable. If a huge focusable set ever makes this hot, it moves to a cached
-/// ordered index — a style/semantics concern, not this path's.
+/// The focusable list is collected into one local `Vec` per Tab press.
 pub fn focus_next(store: &mut NodeStore, root: NodeId, forward: bool) -> Option<NodeId> {
     // When a focus scope is installed (an open modal traps the ring), traverse
     // its subtree instead of the passed root, so Tab cycles only inside the
@@ -1735,15 +1732,11 @@ pub fn focus_next(store: &mut NodeStore, root: NodeId, forward: bool) -> Option<
         if store.focusable(node) {
             order.push(node);
         }
-        // Push children so the first child is visited next: gather them, then
-        // push in reverse so the leftmost is popped first.
-        let mut kids: Vec<NodeId> = Vec::new();
-        for c in store.arena().children(node) {
-            kids.push(c);
-        }
-        for &c in kids.iter().rev() {
-            stack.push(c);
-        }
+        // Push children so the first child is visited next: push them, then
+        // reverse them in place so the leftmost is popped first.
+        let at = stack.len();
+        stack.extend(store.arena().children(node));
+        stack[at..].reverse();
     }
     if order.is_empty() {
         return None;
