@@ -111,3 +111,25 @@ fn a_hundred_thousand_lines_open_and_edit_quickly() {
     }
     setup(None);
 }
+
+#[test]
+#[ignore = "a measurement, for release builds"]
+fn a_minified_line_edits_quickly() {
+    setup(Some(|e| {
+        e.language(viso_code_editor::lang::for_path("a.json"))
+    }));
+    let mut text = String::new();
+    while text.len() < 1 << 20 {
+        text.push_str("{\"id\":12,\"name\":\"a b\",\"tags\":[1,2,3],\"ok\":true},");
+    }
+    let base = timed(&text, &[focus()], 3);
+    const KEYS: usize = 20;
+    let mut steps = vec![focus()];
+    steps.extend(std::iter::repeat_n(typed("x"), KEYS));
+    let all = timed(&text, &steps, 3);
+    let ms = (all - base) / KEYS as f64 * 1e3;
+    eprintln!("open a 1 MiB line: {:.1} ms", base * 1e3);
+    eprintln!("keystroke to frame on it: {ms:.3} ms");
+    assert!(ms < 16.0, "a keystroke within a frame: {ms} ms");
+    setup(None);
+}

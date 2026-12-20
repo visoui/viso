@@ -98,6 +98,34 @@ fn find_stats(e: CodeEditor) -> CodeEditor {
 }
 
 #[test]
+fn a_long_line_draws_the_cells_in_view_and_those_it_scrolls_to() {
+    setup(None);
+    let line: String = (0..2000).map(|i| format!("{i:09} ")).collect();
+    let (cell, _, x) = metrics();
+    let drawn_run = |h: &EditorHandle| {
+        let drawn = h.drawn();
+        assert_eq!(drawn[0].text.len(), 1, "one run for the line");
+        let (_, at, _, text) = drawn[0].text[0].clone();
+        let col = ((at - x) / cell).round() as usize;
+        assert_eq!(text, line[col..col + text.len()], "the line's text there");
+        (col, col + text.len())
+    };
+    let _app = run(&line, &[focus()]);
+    let (from, to) = drawn_run(&handle());
+    assert_eq!(from, 0);
+    assert!(
+        to < line.len() / 4,
+        "a window of the line: {to} of {}",
+        line.len()
+    );
+    // The caret at the line's end scrolls the text there, and draws it.
+    let _app = run(&line, &[focus(), key(Key::End)]);
+    let (from, to) = drawn_run(&handle());
+    assert!(from > line.len() / 2, "from {from}");
+    assert_eq!(to, line.len());
+}
+
+#[test]
 fn marks_sit_on_the_glyphs_at_the_far_end_of_a_long_line() {
     setup(Some(find_stats));
     let theme = Theme::default();

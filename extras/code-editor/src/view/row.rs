@@ -72,6 +72,8 @@ struct TextKey {
     grid_wide: bool,
     text_x: f32,
     font_size: f32,
+    /// The cells drawn of a long line, `None` for all of it.
+    window: Option<(u32, u32)>,
 }
 
 /// Where an inlay or a fold's placeholder sits in a row: its row, cell,
@@ -196,9 +198,47 @@ pub(super) fn build_row(shared: &Rc<Shared>, index: usize, cx: &mut BuildCx<'_>)
 /// sideways.
 pub(super) fn pin_gutters(shared: &Shared, s: &mut StructureCx<'_>, offset: f32) {
     shared.across.set(offset);
+    let mut session = shared.session.try_borrow_mut().ok();
     for view in shared.rows.borrow_mut().iter_mut() {
         pin_gutter(s, view, offset);
+        // A long line draws the cells around the view: scrolled past them,
+        // it draws the ones it scrolled to.
+        if let Some(session) = session.as_deref_mut()
+            && view.key.window.is_some()
+            && window(shared, view.key.text.len(), view.rows) != view.key.window
+        {
+            let line = view.line;
+            draw_row(shared, session, s, view, line);
+        }
     }
+}
+
+/// A line this many bytes long, on one row, draws only the cells around
+/// the view.
+const LONG: usize = 4096;
+
+/// The cells a window of a long line moves by.
+const CHUNK: u32 = 512;
+
+/// The cells drawn of a line `len` bytes long on `rows` rows: the chunks
+/// of cells the view shows and one either side, `None` for all of them.
+fn window(shared: &Shared, len: usize, rows: usize) -> Option<(u32, u32)> {
+    if rows != 1 || len < LONG {
+        return None;
+    }
+    let m = shared.metrics.get();
+    let across = shared.across.get();
+    let width = match shared.viewport.get().x {
+        w if w > 0.0 => w,
+        _ => 4096.0,
+    };
+    let cell = m.cell.max(1.0);
+    let lo = ((across - m.text_x()) / cell).max(0.0) as u32;
+    let hi = ((across + width) / cell).ceil().max(0.0) as u32 + 1;
+    Some((
+        (lo / CHUNK).saturating_sub(1) * CHUNK,
+        (hi / CHUNK + 2) * CHUNK,
+    ))
 }
 
 fn pin_gutter(s: &mut StructureCx<'_>, view: &mut RowView, offset: f32) {
@@ -283,6 +323,7 @@ fn draw_text(
         .preedit()
         .filter(|p| session.doc().line_of(p.at) == line)
         .map(|p| (p.at - start, p.text.clone()));
+    let len = text.len();
     let key = TextKey {
         text,
         tokens,
@@ -301,6 +342,7 @@ fn draw_text(
         grid_wide: m.grid_wide,
         text_x: m.text_x(),
         font_size: m.font_size,
+        window: window(shared, len, rows.len()),
     };
     if key == view.key {
         return;
@@ -316,10 +358,11 @@ fn draw_text(
             _ => None,
         });
     }
+    let mut spans_at = SpanCursor::default();
     for (r, span) in rows.iter().enumerate() {
         let y = r as f32 * lh;
         let mut run: Option<(usize, u32)> = None;
-        let flush = |run: &mut Option<(usize, u32)>, end: usize, segs: &mut Vec<Seg>| {
+        let mut flush = |run: &mut Option<(usize, u32)>, end: usize, segs: &mut Vec<Seg>| {
             if let Some((a, col)) = run.take()
                 && end > a
             {
@@ -328,13 +371,24 @@ fn draw_text(
                     y,
                     text: key.text[a..end].to_owned(),
                     color: theme.text,
-                    spans: token_spans(theme, &key.tokens, a..end),
+                    spans: token_spans(theme, &key.tokens, a..end, &mut spans_at),
                     cells_w: None,
                 });
             }
         };
         let mut kinds = crate::highlight::KindCursor::new(&key.tokens);
+        // Where the row stops being drawn: its end, or the window's.
+        let mut end = span.end;
         for mut item in layout::items(&key.text, *span, &inl.spans, tab) {
+            if let Some((from, to)) = key.window {
+                if item.col >= to {
+                    end = item.start;
+                    break;
+                }
+                if item.col + item.cells.max(1) <= from {
+                    continue;
+                }
+            }
             // Past ASCII, a face that draws in a fallback's widths would
             // move the rest of the run off the grid.
             if item.kind == ItemKind::Grid
@@ -424,7 +478,7 @@ fn draw_text(
                 }
             }
         }
-        flush(&mut run, span.end, &mut segs);
+        flush(&mut run, end, &mut segs);
     }
     sync_segs(shared, s, view.text, &mut view.segs, segs);
     view.inlay_boxes = boxes;
@@ -713,14 +767,33 @@ fn control_picture(g: &str) -> String {
 
 /// The token spans of bytes `range` of a line, in its own offsets: plain
 /// text left to the text's own color.
-fn token_spans(theme: &Theme, tokens: &[Token], range: Range<usize>) -> Vec<TextSpan> {
+fn token_spans(
+    theme: &Theme,
+    tokens: &[Token],
+    range: Range<usize>,
+    from: &mut SpanCursor,
+) -> Vec<TextSpan> {
+    if range.start < from.at {
+        *from = SpanCursor::default();
+    }
+    // Past the tokens that end before the range, for the next range too.
+    while let Some(t) = tokens.get(from.token)
+        && from.at + t.len as usize <= range.start
+    {
+        from.at += t.len as usize;
+        from.token += 1;
+    }
     let mut out = Vec::new();
-    for (r, kind) in crate::highlight::spans(tokens, range.end) {
-        if kind == TokenKind::Text || r.end <= range.start {
-            continue;
-        }
+    let mut at = from.at;
+    for t in &tokens[from.token.min(tokens.len())..] {
+        let r = at..at + t.len as usize;
+        at = r.end;
+        let kind = t.kind;
         if r.start >= range.end {
             break;
+        }
+        if kind == TokenKind::Text || r.end <= range.start {
+            continue;
         }
         let look = theme.token(kind);
         let (a, b) = (r.start.max(range.start), r.end.min(range.end));
@@ -738,6 +811,14 @@ fn token_spans(theme: &Theme, tokens: &[Token], range: Range<usize>) -> Vec<Text
         });
     }
     out
+}
+
+/// Where [`token_spans`] left off in a line's tokens: the first token that
+/// may reach the next range, and the byte it starts at.
+#[derive(Default)]
+struct SpanCursor {
+    token: usize,
+    at: usize,
 }
 
 /// A line's rows, to find where its bytes are drawn.
