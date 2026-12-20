@@ -767,26 +767,61 @@ fn selected_chars(blocks: &[Block], sel: DocSelection) -> usize {
         .sum()
 }
 
-/// The blocks a document past this many tells assistive technology of
-/// round the caret, in place of all its text.
+/// The most blocks, and bytes, of a document assistive technology is told
+/// of round the caret, in place of all its text.
 const SAID_BLOCKS: usize = 2000;
+const SAID_BYTES: usize = 64 << 10;
 
 /// What assistive technology reads as the editor's value: the document's
-/// text, or past [`SAID_BLOCKS`] blocks those round the caret.
-fn said_text(blocks: &[Block], head: usize) -> String {
-    let range = if blocks.len() <= SAID_BLOCKS {
-        0..blocks.len()
-    } else {
-        let from = head.saturating_sub(SAID_BLOCKS / 2);
-        let to = (from + SAID_BLOCKS).min(blocks.len());
-        to.saturating_sub(SAID_BLOCKS)..to
+/// text, or past [`SAID_BLOCKS`] blocks or [`SAID_BYTES`] bytes the blocks
+/// round the caret, a block longer than that cut round it.
+fn said_text(blocks: &[Block], head: DocPos) -> String {
+    let Some(last) = blocks.len().checked_sub(1) else {
+        return String::new();
     };
-    let mut out = String::new();
-    for (k, b) in blocks[range].iter().enumerate() {
-        if k > 0 {
+    let at = head.block.min(last);
+    let own = blocks[at].text();
+    let mut part = 0..own.len();
+    if own.len() > SAID_BYTES {
+        let floor = |mut i: usize| {
+            while !own.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        let from = floor(head.offset.min(own.len()).saturating_sub(SAID_BYTES / 2));
+        part = from..floor((from + SAID_BYTES).min(own.len()));
+    }
+    // Out from the caret's block, a block a side at a time, while they fit.
+    let (mut lo, mut hi, mut size) = (at, at + 1, part.len());
+    loop {
+        let mut grew = false;
+        for after in [true, false] {
+            let next = if after { hi } else { lo.wrapping_sub(1) };
+            if hi - lo < SAID_BLOCKS
+                && next <= last
+                && size + 1 + blocks[next].text().len() <= SAID_BYTES
+            {
+                size += 1 + blocks[next].text().len();
+                if after {
+                    hi += 1
+                } else {
+                    lo -= 1
+                }
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let mut out = String::with_capacity(size);
+    for (i, b) in blocks.iter().enumerate().take(hi).skip(lo) {
+        if i > lo {
             out.push('\n');
         }
-        out.push_str(b.text());
+        let text = b.text();
+        out.push_str(if i == at { &text[part.clone()] } else { text });
     }
     out
 }
@@ -1007,7 +1042,7 @@ pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
             nodes.root,
             Semantics::role(Role::TextField)
                 .with_label(parts.label.clone())
-                .with_value(said_text(blocks, head.block))
+                .with_value(said_text(blocks, head))
                 .with_hint(hint),
         );
     }
@@ -1049,5 +1084,31 @@ pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
             }
             Some(_) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assistive_text_is_the_document_round_the_caret_within_its_bounds() {
+        let blocks: Vec<Block> = ["one", "two", "three"].map(Block::paragraph).into();
+        assert_eq!(said_text(&blocks, DocPos::new(1, 0)), "one\ntwo\nthree");
+        // Many blocks: those round the caret.
+        let many: Vec<Block> = (0..5000).map(|i| Block::paragraph(i.to_string())).collect();
+        let said = said_text(&many, DocPos::new(4000, 0));
+        assert_eq!(said.lines().count(), SAID_BLOCKS);
+        assert!(said.lines().any(|l| l == "4000"));
+        // A long block: cut round the caret, on a character boundary.
+        let long = vec![Block::paragraph("é".repeat(SAID_BYTES))];
+        let said = said_text(&long, DocPos::new(0, SAID_BYTES));
+        assert!(said.len() <= SAID_BYTES && said.len() > SAID_BYTES - 4);
+        // Long blocks beside the caret's are left out.
+        let mixed = vec![
+            Block::paragraph("x".repeat(SAID_BYTES)),
+            Block::paragraph("here"),
+        ];
+        assert_eq!(said_text(&mixed, DocPos::new(1, 0)), "here");
     }
 }
