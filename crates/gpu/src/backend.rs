@@ -623,6 +623,14 @@ pub trait GpuBackend: 'static {
     /// system memory keeps reading them where they are, so an image embedded
     /// in the binary costs no RAM.
     fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId {
+        self.create_texture_filled(desc, texels)
+    }
+
+    /// Create a sampled texture of `desc` holding `texels`, laid out as
+    /// [`write_texture`](Self::write_texture) takes the whole of it: every
+    /// texel is given, so a backend writes them once and clears nothing
+    /// first.
+    fn create_texture_filled(&mut self, desc: &TextureDesc, texels: &[u8]) -> TextureId {
         let texture = self.create_texture(desc);
         self.write_texture(texture, 0, 0, desc.width, desc.height, texels);
         texture

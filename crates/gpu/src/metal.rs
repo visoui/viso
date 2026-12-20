@@ -2101,6 +2101,10 @@ impl GpuBackend for MetalBackend {
     }
 
     fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId {
+        self.create_texture_filled(desc, texels)
+    }
+
+    fn create_texture_filled(&mut self, desc: &TextureDesc, texels: &[u8]) -> TextureId {
         // Every texel is written: nothing to clear first. A shared texture
         // is fresh, so nothing reads it yet.
         let texture = self.new_texture(desc);

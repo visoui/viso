@@ -311,6 +311,10 @@ impl GpuBackend for AndroidBackend {
         each!(self, b => b.create_texture_static(desc, texels))
     }
 
+    fn create_texture_filled(&mut self, desc: &TextureDesc, texels: &[u8]) -> TextureId {
+        each!(self, b => b.create_texture_filled(desc, texels))
+    }
+
     fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId {
         each!(self, b => b.create_texture_mipped(desc, levels))
     }

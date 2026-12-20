@@ -828,7 +828,7 @@ impl Assets {
         }
         self.scratch = todo;
         if let Some((backend, renderer)) = gpu {
-            self.upload(store, backend, renderer);
+            deferred |= self.upload(store, backend, renderer);
         }
         Served { deferred, inline }
     }
@@ -875,11 +875,7 @@ impl Assets {
         // device sampling it in place never copies it.
         let texture = match image.texels.as_static() {
             Some(texels) => backend.create_texture_static(&desc, texels),
-            None => {
-                let texture = backend.create_texture(&desc);
-                backend.write_texture(texture, 0, 0, image.width, image.height, &image.texels);
-                texture
-            }
+            None => backend.create_texture_filled(&desc, &image.texels),
         };
         self.counters.uploads += 1;
         self.counters.upload_bytes += image.texels.len() as u64;
@@ -892,13 +888,16 @@ impl Assets {
     }
 
     /// Uploads the rasters of `store` not resident into `backend`, releasing
-    /// what they replace through `renderer`.
+    /// what they replace through `renderer`: [`UPLOAD_SLICE_BYTES`] of them a
+    /// frame, at least one. Whether some wait for the next frame.
     pub(crate) fn upload<B: GpuBackend>(
         &mut self,
         store: &mut NodeStore,
         backend: &mut B,
         renderer: &mut Renderer,
-    ) {
+    ) -> bool {
+        let mut room = UPLOAD_SLICE_BYTES;
+        let mut deferred = false;
         self.rasters.clear();
         self.rasters.extend(
             store
@@ -908,6 +907,11 @@ impl Assets {
         );
         let sampled = backend.caps().sampled;
         for (id, revision, image) in std::mem::take(&mut self.rasters).drain(..) {
+            if room == 0 {
+                deferred = true;
+                break;
+            }
+            room = room.saturating_sub(image.texels.len() as u64);
             let Some(texture) = self.texture_of(backend, renderer, &image, sampled, id, revision)
             else {
                 continue;
@@ -925,6 +929,11 @@ impl Assets {
                 .map(|(id, revision, scene)| (id, revision, Arc::clone(scene))),
         );
         for (id, revision, scene) in std::mem::take(&mut self.vectors).drain(..) {
+            if room == 0 {
+                deferred = true;
+                break;
+            }
+            room = room.saturating_sub(scene.rasters.iter().map(|r| r.texels.len() as u64).sum());
             let mut textures = Vec::with_capacity(scene.rasters.len());
             for image in scene.rasters.iter() {
                 match self.texture_of(backend, renderer, image, sampled, id, revision) {
@@ -956,8 +965,14 @@ impl Assets {
                 renderer.release_scene_model(backend, &unused);
             }
         }
+        deferred
     }
 }
+
+/// The image bytes a frame uploads at most: past them the rest wait for the
+/// next frame, so a screen of new images spreads over frames instead of
+/// holding one.
+const UPLOAD_SLICE_BYTES: u64 = 32 << 20;
 
 #[cfg(test)]
 mod tests {

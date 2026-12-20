@@ -1438,17 +1438,19 @@ impl VulkanBackend {
 
     /// A texture of `levels` mip levels, every one cleared.
     fn new_texture_levels(&mut self, desc: &TextureDesc, mutable: bool, levels: u32) -> TextureId {
-        self.new_image(desc, mutable, levels, 1)
+        self.new_image(desc, mutable, levels, 1, None)
     }
 
     /// A texture of `levels` mip levels and `layers` layers, every one
-    /// cleared; an array's view spans its layers.
+    /// cleared; an array's view spans its layers. A one-level, one-layer
+    /// color texture given `fill`, every texel of it, takes those instead.
     fn new_image(
         &mut self,
         desc: &TextureDesc,
         mutable: bool,
         levels: u32,
         layers: u32,
+        fill: Option<&[u8]>,
     ) -> TextureId {
         let layers = layers.max(1);
         let format = vk_format(desc.format);
@@ -1535,7 +1537,28 @@ impl VulkanBackend {
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             );
             let range = [layer_range(aspect, (0, layers))];
-            if desc.format.is_compressed() {
+            let (w, h) = (desc.width.max(1), desc.height.max(1));
+            let fill = fill.filter(|texels| {
+                levels <= 1 && layers == 1 && !depth && texels.len() >= desc.format.data_size(w, h)
+            });
+            if let Some(texels) = fill {
+                let (buffer, offset) = self.stage(&texels[..desc.format.data_size(w, h)]);
+                let region = vk::BufferImageCopy::default()
+                    .buffer_offset(offset)
+                    .image_subresource(subresource_layers(aspect))
+                    .image_extent(vk::Extent3D {
+                        width: w,
+                        height: h,
+                        depth: 1,
+                    });
+                self.device.cmd_copy_buffer_to_image(
+                    cmd,
+                    buffer,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[region],
+                );
+            } else if desc.format.is_compressed() {
                 // A block-compressed image takes no clear: its blocks are
                 // copied in from zero bytes, which decode to black.
                 let (w, h) = (desc.width.max(1), desc.height.max(1));
@@ -3911,8 +3934,12 @@ impl GpuBackend for VulkanBackend {
         self.new_texture(desc, false)
     }
 
+    fn create_texture_filled(&mut self, desc: &TextureDesc, texels: &[u8]) -> TextureId {
+        self.new_image(desc, false, 1, 1, Some(texels))
+    }
+
     fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId {
-        let id = self.new_image(desc, false, 1, layers);
+        let id = self.new_image(desc, false, 1, layers, None);
         let t = self.texture(id);
         let (image, format, aspect) = (t.image, vk_format(t.format), aspect_of(t.format));
         let layer_ids = (0..layers.max(1))
