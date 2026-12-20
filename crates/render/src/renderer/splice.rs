@@ -786,9 +786,15 @@ impl Renderer {
     /// what those layers request of the planner, by their index in `layers`,
     /// and what the offscreen ones' content covers, by pass.
     fn splices(&self, primitives: &[Primitive], splices: &[Splice]) -> Option<Accepted> {
-        if !self.backdrop_captures.is_empty() {
-            return None;
-        }
+        // A run over every backdrop capture and the composites that draw
+        // them leaves what they copied as it was; one under or among them,
+        // or in a backdrop layer's own content, does not.
+        let above = self.above_captures();
+        let in_backdrop = |old: u32| {
+            self.layers
+                .iter()
+                .any(|l| l.layer.backdrop_sigma > 0.0 && l.source < old && old <= l.end)
+        };
         let mut requests = Vec::new();
         let mut len = self.stream_len as i64;
         let mut end = 0;
@@ -804,6 +810,12 @@ impl Renderer {
             len += s.shift();
             let old = (i64::from(s.at) - before) as u32;
             before += s.shift();
+            if let Some(above) = above {
+                let from = self.scene.paint_order.partition_point(|e| e.source < old);
+                if from < above || in_backdrop(old) {
+                    return None;
+                }
+            }
             let mark = self.marks.partition_point(|&(at, _)| at < old);
             if self
                 .marks
@@ -902,6 +914,23 @@ impl Renderer {
 
     /// The context of a leaf at old stream index `at`: the one the last mark
     /// before it left.
+    /// The first entry over every backdrop capture of the frame and every
+    /// composite drawing one; `None` for a frame that captures none.
+    fn above_captures(&self) -> Option<usize> {
+        if self.backdrop_captures.is_empty() {
+            return None;
+        }
+        let under = self.backdrop_captures.iter().map(|c| c.under).max();
+        let composite = self.scene.paint_order.iter().rposition(|e| {
+            matches!(
+                e.store,
+                crate::scene::store::StoreRef::BackdropComposite { .. }
+                    | crate::scene::store::StoreRef::MaterialComposite { .. }
+            )
+        });
+        Some(under.unwrap_or(0).max(composite.map_or(0, |i| i + 1)))
+    }
+
     fn context_before(&self, at: u32) -> EmitContext {
         match self.marks.partition_point(|&(m, _)| m < at) {
             0 => self.root_context,
@@ -1136,9 +1165,13 @@ mod tests {
         // A length the runs do not account for, and runs out of order.
         refused(&mut gpu, &before, &before, &[at(3, 1, 0)]);
         refused(&mut gpu, &before, &before, &[at(5, 1, 1), at(3, 1, 1)]);
-        // A frame capturing a backdrop.
+    }
+
+    #[test]
+    fn a_run_over_a_backdrop_capture_splices_and_one_under_or_in_it_does_not() {
         let frosted = vec![
             quad(rect(0.0, 0.0, SIZE, SIZE), rgba(0.1, 1.0)),
+            quad(rect(14.0, 14.0, 30.0, 6.0), rgba(0.8, 1.0)),
             Primitive::Layer(LayerClip {
                 clip: rect(10.0, 10.0, 50.0, 50.0),
                 opacity: 1.0,
@@ -1147,10 +1180,22 @@ mod tests {
             }),
             quad(rect(20.0, 20.0, 10.0, 10.0), rgba(0.5, 1.0)),
             Primitive::LayerEnd,
+            quad(rect(70.0, 4.0, 8.0, 8.0), rgba(0.3, 1.0)),
         ];
-        let mut after = frosted.clone();
-        after.push(quad(rect(0.0, 0.0, 4.0, 4.0), rgba(0.2, 1.0)));
-        refused(&mut gpu, &frosted, &after, &[at(4, 0, 1)]);
+        // Over the glass: what it blurs is as it was.
+        let mut over = frosted.clone();
+        over.push(quad(rect(0.0, 0.0, 4.0, 4.0), rgba(0.2, 1.0)));
+        presents_alike(&frosted, &over, &[at(6, 0, 1)]);
+        let mut recolored = frosted.clone();
+        recolored[5] = quad(rect(70.0, 4.0, 8.0, 8.0), rgba(0.9, 1.0));
+        presents_alike(&frosted, &recolored, &[at(5, 1, 1)]);
+        // Under it, what it blurs changes; in it, its content.
+        let mut under = frosted.clone();
+        under[1] = quad(rect(14.0, 14.0, 30.0, 6.0), rgba(0.2, 1.0));
+        refused(&frosted, &under, &[at(1, 1, 1)]);
+        let mut inside = frosted.clone();
+        inside.insert(4, quad(rect(30.0, 30.0, 4.0, 4.0), rgba(0.9, 1.0)));
+        refused(&frosted, &inside, &[at(4, 0, 1)]);
     }
 
     /// Uploads `before`, and the splice to `after` is refused, the frame as

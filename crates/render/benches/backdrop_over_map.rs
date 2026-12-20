@@ -7,7 +7,8 @@
 //! and the upload it asks for); `pan/frame` adds drawing the frame on
 //! `CpuRaster`, the capture's draws and its blur rasterized with the rest.
 //! `recolor/place` changes the color of a marker on the map under the bar
-//! each frame, as a hover does, by a patch.
+//! each frame, as a hover does, by a patch. `badge/place` grows and shrinks
+//! a count badge over the bar each frame, as a label does, by a splice.
 //! Run release (`cargo bench -p viso-render --bench backdrop_over_map`).
 
 use std::hint::black_box;
@@ -16,7 +17,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId};
 use viso_math::Affine2;
 use viso_render::{
-    Border, LayerClip, Mesh, MeshVertex, Primitive, Quad, QuadBatch, Rect, Renderer, Rgba,
+    Border, LayerClip, Mesh, MeshVertex, Primitive, Quad, QuadBatch, Rect, Renderer, Rgba, Splice,
     TransformSlot, TransformUpdate,
 };
 
@@ -121,11 +122,27 @@ fn scene() -> Vec<Primitive> {
     out
 }
 
+/// A badge's `n` pips over the bar, at its right end.
+fn badge(n: usize) -> Vec<Primitive> {
+    (0..n)
+        .map(|i| {
+            Primitive::Quad(Quad {
+                rect: rect(W as f32 - 12.0 - i as f32 * 10.0, 12.0, 8.0, 8.0),
+                color: Rgba::new(0.9, 0.2, 0.2, 1.0),
+                radius: 4.0,
+                border: Border::NONE,
+            })
+        })
+        .collect()
+}
+
 struct Map {
     gpu: CpuRaster,
     surface: SurfaceId,
     renderer: Renderer,
     scene: Vec<Primitive>,
+    /// Where the badge starts: the scene's end without it.
+    base: usize,
     frame: u32,
     uploads: u32,
 }
@@ -144,6 +161,7 @@ impl Map {
             gpu,
             surface,
             renderer,
+            base: scene.len(),
             scene,
             frame: 0,
             uploads: 0,
@@ -171,6 +189,27 @@ impl Map {
             || !self
                 .renderer
                 .patch(&mut self.gpu, &self.scene, &[MARKER as u32])
+        {
+            self.uploads += 1;
+            self.renderer
+                .upload_with_transforms(&mut self.gpu, &self.scene, &[Affine2::IDENTITY]);
+        }
+    }
+
+    /// One frame of a badge over the bar gaining or losing a pip.
+    fn badge(&mut self) {
+        self.frame += 1;
+        let at = self.base;
+        let (was, now) = (self.scene.len() - at, 1 + self.frame as usize % 2);
+        self.scene.truncate(at);
+        self.scene.extend(badge(now));
+        let splice = Splice {
+            at: at as u32,
+            removed: was as u32,
+            inserted: now as u32,
+        };
+        if self.renderer.upload_pins_layers()
+            || !self.renderer.splice(&mut self.gpu, &self.scene, &[splice])
         {
             self.uploads += 1;
             self.renderer
@@ -208,6 +247,20 @@ fn bench(c: &mut Criterion) {
         b.iter(|| {
             marked.recolor();
             black_box(marked.frame);
+        })
+    });
+    let mut badged = Map::new();
+    for _ in 0..8 {
+        badged.badge();
+    }
+    eprintln!(
+        "backdrop_over_map: badge uploaded {} of 8 frames",
+        badged.uploads
+    );
+    c.bench_function("backdrop_over_map/badge/place", |b| {
+        b.iter(|| {
+            badged.badge();
+            black_box(badged.frame);
         })
     });
     c.bench_function("backdrop_over_map/pan/place", |b| {
