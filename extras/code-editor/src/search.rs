@@ -45,8 +45,11 @@ impl Query {
 pub enum Matcher {
     /// A literal that matches case: found across lines.
     Literal(String),
-    /// Anything else, found a line at a time.
+    /// A regular expression, found a line at a time.
     Regex(regex::Regex),
+    /// A literal ignoring case or matching whole words, on one line: found a
+    /// block of whole lines at a time, as no match can cross a line break.
+    Text(regex::Regex),
 }
 
 impl Matcher {
@@ -66,12 +69,17 @@ impl Matcher {
         if query.word {
             pattern = format!(r"\b(?:{pattern})\b");
         }
+        let in_lines = !query.regex && !query.text.contains('\n');
         regex::RegexBuilder::new(&pattern)
             .case_insensitive(!query.case)
             .multi_line(true)
             .size_limit(1 << 22)
             .build()
-            .map(Matcher::Regex)
+            .map(if in_lines {
+                Matcher::Text
+            } else {
+                Matcher::Regex
+            })
             .map_err(|e| match e {
                 regex::Error::Syntax(s) => s.lines().last().unwrap_or("bad pattern").to_owned(),
                 other => other.to_string(),
@@ -85,6 +93,13 @@ impl Matcher {
             return;
         }
         match self {
+            Matcher::Literal(needle) if !needle.contains('\n') => {
+                in_blocks(doc, lines, |start, block| {
+                    for (i, _) in block.match_indices(needle.as_str()) {
+                        out.push(start + i..start + i + needle.len());
+                    }
+                });
+            }
             Matcher::Literal(needle) => {
                 let from = doc.line_start(lines.start);
                 // Matches starting in these lines; one may run on past them.
@@ -110,6 +125,13 @@ impl Matcher {
                     }
                 }
             }
+            Matcher::Text(re) => in_blocks(doc, lines, |start, block| {
+                for m in re.find_iter(block) {
+                    if !m.is_empty() {
+                        out.push(start + m.start()..start + m.end());
+                    }
+                }
+            }),
         }
     }
 
@@ -125,7 +147,7 @@ impl Matcher {
     pub fn replacement(&self, doc: &Document, range: Range<usize>, with: &str) -> String {
         match self {
             Matcher::Literal(_) => with.to_owned(),
-            Matcher::Regex(re) => {
+            Matcher::Regex(re) | Matcher::Text(re) => {
                 let l = doc.line_of(range.start);
                 let start = doc.line_start(l);
                 let line = doc.line(l);
@@ -152,6 +174,22 @@ impl Matcher {
                 }
             }
         }
+    }
+}
+
+/// Lines `lines` of `doc` in blocks of whole lines, some 64 KiB each, with
+/// where each starts: a search call per line costs more than the search,
+/// and one per match more again.
+fn in_blocks(doc: &Document, lines: Range<usize>, mut f: impl FnMut(usize, &str)) {
+    const BLOCK: usize = 64 << 10;
+    let mut l = lines.start;
+    while l < lines.end {
+        let start = doc.line_start(l);
+        let last = doc
+            .line_of((start + BLOCK).min(doc.len()))
+            .clamp(l, lines.end - 1);
+        f(start, &doc.slice(start..doc.line_end(last)));
+        l = last + 1;
     }
 }
 
@@ -351,7 +389,7 @@ impl Search {
             // A literal over lines may start a line or two above the edit.
             let reach = match matcher {
                 Matcher::Literal(n) => crate::rope::count_newlines(n.as_bytes()),
-                Matcher::Regex(_) => 0,
+                Matcher::Regex(_) | Matcher::Text(_) => 0,
             };
             let from = s.new.saturating_sub(reach);
             let to = (s.new + s.added).min(doc.line_count());
@@ -421,6 +459,43 @@ mod tests {
         let rope = Rope::from(t.as_str());
         assert!(rope.depth() > 0);
         assert_eq!(find_literal(&rope, "Q", 10), Some(5000));
+    }
+
+    #[test]
+    fn blocks_of_lines_find_what_a_line_at_a_time_does() {
+        let mut text = String::new();
+        for i in 0..20_000 {
+            text.push_str(&format!("Line {i} of the State: state, STATE.\n"));
+        }
+        let doc = Document::new(&text);
+        let per_line = |pattern: &str, case: bool| {
+            let re = regex::RegexBuilder::new(pattern)
+                .case_insensitive(!case)
+                .build()
+                .unwrap();
+            let mut out = Vec::new();
+            for l in 0..doc.line_count() {
+                let start = doc.line_start(l);
+                for m in re.find_iter(&doc.line(l)) {
+                    out.push(start + m.start()..start + m.end());
+                }
+            }
+            out
+        };
+        let found = |text: &str, case: bool, word: bool| {
+            let q = Query {
+                text: text.into(),
+                regex: false,
+                case,
+                word,
+            };
+            Matcher::new(&q).unwrap().find_all(&doc)
+        };
+        assert!(text.len() > 3 << 16);
+        assert_eq!(found("state", false, false), per_line("state", false));
+        assert_eq!(found("state", false, true), per_line(r"\bstate\b", false));
+        assert_eq!(found("e", true, false), per_line("e", true));
+        assert_eq!(found("State", true, false), per_line("State", true));
     }
 
     #[test]
