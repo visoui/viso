@@ -305,7 +305,8 @@ struct UserDraw {
 }
 
 impl UserDraw {
-    fn new(program: &Program, native: Option<&'static NativeKernel>) -> UserDraw {
+    /// The panel and its cards when `panel`, else one card on the bare target.
+    fn new(program: &Program, native: Option<&'static NativeKernel>, panel: bool) -> UserDraw {
         let interface = program.interface();
         let mut gpu = CpuRaster::new();
         let shader = match native {
@@ -330,11 +331,21 @@ impl UserDraw {
             .uniforms
             .encode(
                 &program.uniforms,
-                &[Value::floats(&[W as f32, H as f32]), Value::f32(3.0)],
+                &program
+                    .uniforms
+                    .iter()
+                    .map(|u| match &*u.name {
+                        "viewport_size" => Value::floats(&[W as f32, H as f32]),
+                        _ => Value::f32(3.0),
+                    })
+                    .collect::<Vec<_>>(),
             )
             .expect("uniforms encode");
         let mut rows = vec![(0.0, 0.0, W as f32, H as f32, 0.0, [0.1, 0.1, 0.12, 1.0])];
-        for row in 0..3 {
+        if !panel {
+            rows = vec![(16.0, 72.0, 180.0, 120.0, 12.0, [0.3, 0.5, 0.8, 0.9])];
+        }
+        for row in 0..3 * usize::from(panel) {
             for col in 0..4 {
                 let (x, y) = (16.0 + col as f32 * 196.0, 72.0 + row as f32 * 136.0);
                 rows.push((x, y, 180.0, 120.0, 12.0, [0.3, 0.5, 0.8, 0.9]));
@@ -414,8 +425,8 @@ impl UserDraw {
 fn bench(c: &mut Criterion) {
     for (name, (source, kernel)) in [("rounded", ROUNDED), ("ripple", RIPPLE)] {
         let program = user_program(source);
-        let mut interpreted = UserDraw::new(&program, None);
-        let mut native = UserDraw::new(&program, Some(kernel));
+        let mut interpreted = UserDraw::new(&program, None, true);
+        let mut native = UserDraw::new(&program, Some(kernel), true);
         interpreted.draw();
         native.draw();
         assert!(
@@ -431,6 +442,10 @@ fn bench(c: &mut Criterion) {
         );
         c.bench_function(&format!("cpu_raster_800x480_user_{name}_native"), |b| {
             b.iter(|| native.draw());
+        });
+        let mut card = UserDraw::new(&program, Some(kernel), false);
+        c.bench_function(&format!("cpu_raster_800x480_user_{name}_one_card"), |b| {
+            b.iter(|| card.draw());
         });
     }
 

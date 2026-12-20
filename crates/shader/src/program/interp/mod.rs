@@ -110,21 +110,72 @@ impl CpuProgram for CpuShader {
     fn draw(&self, target: &mut CpuTarget<'_>, draw: &CpuDraw<'_>, blend: BlendMode) {
         let mut machine = Machine::new(&self.code, draw.textures, draw.samplers, self.native);
         machine.bind_words(&self.uniforms, draw.uniforms);
-        let count = draw
-            .instances
-            .len()
-            .checked_div(self.stride)
-            .map_or(draw.count as usize, |rows| rows.min(draw.count as usize));
+        let count = self.count(draw);
         draw_into(target, &self.code, &mut machine, count, blend, |m, iid| {
-            if self.stride > 0 {
-                let at = iid * self.stride;
-                m.bind_words(&self.instance, &draw.instances[at..at + self.stride]);
-            }
+            self.bind_instance(m, draw, iid);
         });
+    }
+
+    fn bounds(&self, draw: &CpuDraw<'_>, width: u32, height: u32) -> Option<[f32; 4]> {
+        let (Some(vertex), Some(_)) = (&self.code.vertex, &self.code.fragment) else {
+            return Some([0.0; 4]);
+        };
+        let mut machine = Machine::new(&self.code, draw.textures, draw.samplers, self.native);
+        machine.bind_words(&self.uniforms, draw.uniforms);
+        let count = self.count(draw);
+        let (w, h) = (width as f32, height as f32);
+        let mut bounds = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for iid in 0..count {
+            self.bind_instance(&mut machine, draw, iid);
+            for clip in machine.vertex(vertex, [0, 1, 2, 3], 4, iid as u32) {
+                // Corners map to pixels as the rasterizer maps them; a
+                // triangle with a corner that maps nowhere finite draws
+                // nothing, so that corner bounds nothing.
+                let x = (clip[0] / clip[3] * 0.5 + 0.5) * w;
+                let y = (0.5 - clip[1] / clip[3] * 0.5) * h;
+                if !(x.is_finite() && y.is_finite()) {
+                    continue;
+                }
+                bounds = [
+                    bounds[0].min(x),
+                    bounds[1].min(y),
+                    bounds[2].max(x),
+                    bounds[3].max(y),
+                ];
+            }
+        }
+        Some(if bounds[0] <= bounds[2] {
+            bounds
+        } else {
+            [0.0; 4]
+        })
     }
 
     fn is_native(&self) -> bool {
         CpuShader::is_native(self)
+    }
+}
+
+impl CpuShader {
+    /// How many instances `draw` holds whole.
+    fn count(&self, draw: &CpuDraw<'_>) -> usize {
+        draw.instances
+            .len()
+            .checked_div(self.stride)
+            .map_or(draw.count as usize, |rows| rows.min(draw.count as usize))
+    }
+
+    /// Binds instance `iid` of `draw`.
+    fn bind_instance<'a>(&self, machine: &mut Machine<'a>, draw: &CpuDraw<'_>, iid: usize) {
+        if self.stride > 0 {
+            let at = iid * self.stride;
+            machine.bind_words(&self.instance, &draw.instances[at..at + self.stride]);
+        }
     }
 }
 
@@ -626,17 +677,20 @@ mod tests {
             scissor: [3, 2, 8, 8],
             unorm8: false,
         };
-        CpuShader::new(program).draw(
-            &mut target,
-            &CpuDraw {
-                uniforms: &bytes,
-                instances: &[],
-                count: 1,
-                textures: &[],
-                samplers: &[],
-            },
-            BlendMode::PremultipliedOver,
+        let draw = CpuDraw {
+            uniforms: &bytes,
+            instances: &[],
+            count: 1,
+            textures: &[],
+            samplers: &[],
+        };
+        let shader = CpuShader::new(program);
+        assert_eq!(
+            shader.bounds(&draw, 8, 8),
+            Some([1.5, 1.5, 6.5, 4.5]),
+            "the quad's corners bound what it draws"
         );
+        shader.draw(&mut target, &draw, BlendMode::PremultipliedOver);
         let clipped: Vec<(u32, u32)> = (0..64)
             .filter(|i| pixels[*i as usize] != [0.0; 4])
             .map(|i| (i % 8, i / 8))

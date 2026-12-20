@@ -163,6 +163,15 @@ pub trait CpuProgram: Send + Sync + 'static {
     /// Draws `draw.count` instances into `target`, blending with `blend`.
     fn draw(&self, target: &mut CpuTarget<'_>, draw: &CpuDraw<'_>, blend: BlendMode);
 
+    /// The box `[x0, y0, x1, y1]`, in pixels of a `width` × `height` target,
+    /// holding every pixel `draw` can write (empty when it writes none), so
+    /// the raster visits only that much of the scissor; `None` when the
+    /// program cannot tell, and every pixel of the scissor is visited.
+    fn bounds(&self, draw: &CpuDraw<'_>, width: u32, height: u32) -> Option<[f32; 4]> {
+        let _ = (draw, width, height);
+        None
+    }
+
     /// Whether it runs as machine code built for it rather than interpreted.
     fn is_native(&self) -> bool {
         false

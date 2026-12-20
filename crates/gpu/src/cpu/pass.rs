@@ -346,11 +346,11 @@ fn collect(res: &Resources, commands: &[DrawCommand], w: u32, h: u32, scratch: &
         let pipe = pipeline(res, cmd);
         let cmd_index = ci as u32;
         if pipe.program.is_some() {
-            if matches!(cmd.geometry, Geometry::Generated { .. }) {
+            if let Some(rect) = program_rect(res, cmd, clip, [w, h]) {
                 scratch.items.push(Item {
                     cmd: cmd_index,
                     draw: Draw::Program,
-                    rect: clip,
+                    rect,
                 });
             }
             continue;
@@ -925,31 +925,23 @@ fn region_into<P: Px>(
     *program = window.program;
 }
 
-/// A user program's draw over `clip`: the pixels read into an `f32` window,
-/// drawn by the program, written back.
-fn program<P: Px>(
+/// Calls `f` with the program `cmd` draws and the draw as it reads it: its
+/// uniforms, instances, and its bind group's textures and samplers. `None`
+/// when `cmd` draws no program.
+fn with_program_draw<R>(
     res: &Resources,
     cmd: &DrawCommand,
-    rows: &mut Band<'_, P>,
-    clip: PxRect,
-    [width, height]: [u32; 2],
-    unorm8: bool,
-    window: &mut Vec<[f32; 4]>,
-) {
+    f: impl FnOnce(&super::CpuRasterProgram, &CpuDraw<'_>) -> R,
+) -> Option<R> {
     let Geometry::Generated { count } = cmd.geometry else {
-        return;
+        return None;
     };
     let pipe = pipeline(res, cmd);
-    let Some(program) = &pipe.program else {
-        return;
-    };
+    let program = pipe.program.as_ref()?;
     let span = count as usize * program.abi.instance_stride as usize;
-    let Some(instances) = res
+    let instances = res
         .buffer(cmd.instance_buffer)
-        .get(cmd.instance_offset..cmd.instance_offset + span)
-    else {
-        return;
-    };
+        .get(cmd.instance_offset..cmd.instance_offset + span)?;
     let bindings = cmd
         .bind_group
         .and_then(|bg| res.bind_groups.get(bg.into()))
@@ -990,22 +982,8 @@ fn program<P: Px>(
             _ => {}
         }
     }
-    let w = (clip[2] - clip[0]) as usize;
-    window.resize(w * (clip[3] - clip[1]) as usize, [0.0; 4]);
-    for (k, y) in (clip[1]..clip[3]).enumerate() {
-        rows.load(y, clip[0], &mut window[k * w..(k + 1) * w]);
-    }
-    let mut target = CpuTarget {
-        pixels: window,
-        width,
-        height,
-        origin: [clip[0], clip[1]],
-        stride: w as u32,
-        scissor: clip,
-        unorm8,
-    };
-    program.cpu.draw(
-        &mut target,
+    Some(f(
+        program,
         &CpuDraw {
             uniforms,
             instances,
@@ -1013,11 +991,67 @@ fn program<P: Px>(
             textures: &textures[..t],
             samplers: &samplers[..s],
         },
-        program.blend,
-    );
-    for (k, y) in (clip[1]..clip[3]).enumerate() {
-        rows.replace(y, clip[0], &window[k * w..(k + 1) * w]);
+    ))
+}
+
+/// The pixels of `clip` a user program's draw can write, as the program
+/// bounds it: all of `clip` when it cannot tell, `None` when it writes none.
+fn program_rect(
+    res: &Resources,
+    cmd: &DrawCommand,
+    clip: PxRect,
+    [w, h]: [u32; 2],
+) -> Option<PxRect> {
+    let bounds = with_program_draw(res, cmd, |program, draw| program.cpu.bounds(draw, w, h))?;
+    let Some([x0, y0, x1, y1]) = bounds else {
+        return Some(clip);
+    };
+    if !(x0 < x1 && y0 < y1) {
+        return None;
     }
+    // Wider by a pixel each way than the corners' box: a quad of pixels
+    // starts on an even pixel and its helper lanes write nothing.
+    let px = |v: f32, hi: u32| v.clamp(0.0, hi as f32) as u32;
+    let rect = [
+        px(x0.floor() - 1.0, w),
+        px(y0.floor() - 1.0, h),
+        px(x1.ceil() + 1.0, w),
+        px(y1.ceil() + 1.0, h),
+    ];
+    intersect(rect, clip)
+}
+
+/// A user program's draw over `clip`: the pixels read into an `f32` window,
+/// drawn by the program, written back.
+fn program<P: Px>(
+    res: &Resources,
+    cmd: &DrawCommand,
+    rows: &mut Band<'_, P>,
+    clip: PxRect,
+    [width, height]: [u32; 2],
+    unorm8: bool,
+    window: &mut Vec<[f32; 4]>,
+) {
+    with_program_draw(res, cmd, |program, draw| {
+        let w = (clip[2] - clip[0]) as usize;
+        window.resize(w * (clip[3] - clip[1]) as usize, [0.0; 4]);
+        for (k, y) in (clip[1]..clip[3]).enumerate() {
+            rows.load(y, clip[0], &mut window[k * w..(k + 1) * w]);
+        }
+        let mut target = CpuTarget {
+            pixels: window,
+            width,
+            height,
+            origin: [clip[0], clip[1]],
+            stride: w as u32,
+            scissor: clip,
+            unorm8,
+        };
+        program.cpu.draw(&mut target, draw, program.blend);
+        for (k, y) in (clip[1]..clip[3]).enumerate() {
+            rows.replace(y, clip[0], &window[k * w..(k + 1) * w]);
+        }
+    });
 }
 
 #[cfg(test)]
