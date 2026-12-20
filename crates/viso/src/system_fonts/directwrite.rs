@@ -7,7 +7,7 @@
 //! the face, with the same locale and script rules platform text applies.
 //! The chosen face's file is returned as-is with its collection index.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH, DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC,
@@ -297,7 +297,7 @@ fn face_of(font: &IDWriteFont) -> Option<SystemFontResult> {
 
 /// A font file's contents: read from disk for a local file, else streamed
 /// from its loader.
-fn file_bytes(file: &IDWriteFontFile) -> Option<Vec<u8>> {
+fn file_bytes(file: &IDWriteFontFile) -> Option<Arc<[u8]>> {
     // SAFETY: the key pointer and size come from `file` and stay valid while
     // it lives; the path buffer is sized from the loader's reported length plus
     // the terminator; a stream fragment is copied out before it is released.
@@ -311,7 +311,7 @@ fn file_bytes(file: &IDWriteFontFile) -> Option<Vec<u8>> {
             let mut path = vec![0u16; length as usize + 1];
             local.GetFilePathFromKey(key, key_size, &mut path).ok()?;
             path.truncate(length as usize);
-            return std::fs::read(String::from_utf16_lossy(&path)).ok();
+            return super::read_font_file(std::path::Path::new(&String::from_utf16_lossy(&path)));
         }
         let stream = loader.CreateStreamFromKey(key, key_size).ok()?;
         let size = stream.GetFileSize().ok()?;
@@ -320,7 +320,10 @@ fn file_bytes(file: &IDWriteFontFile) -> Option<Vec<u8>> {
         stream
             .ReadFileFragment(&mut fragment, 0, size, &mut context)
             .ok()?;
-        let bytes = std::slice::from_raw_parts(fragment.cast::<u8>(), size as usize).to_vec();
+        let bytes = Arc::from(std::slice::from_raw_parts(
+            fragment.cast::<u8>(),
+            size as usize,
+        ));
         stream.ReleaseFileFragment(context);
         Some(bytes)
     }

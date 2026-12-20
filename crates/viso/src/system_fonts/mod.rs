@@ -86,6 +86,35 @@ pub use android::AndroidFontProvider as PlatformFontProvider;
 #[cfg(any(not(any(target_os = "windows", unix)), viso_no_system_fonts))]
 pub use no_system::NoSystemFonts as PlatformFontProvider;
 
+/// A system font file's contents, shared by every window and shaper in the
+/// process: a file still held anywhere is handed out again instead of being
+/// read once more, and one no longer held is read afresh.
+#[cfg(all(
+    any(
+        target_os = "windows",
+        all(unix, not(any(target_os = "macos", target_os = "ios")))
+    ),
+    not(viso_no_system_fonts)
+))]
+fn read_font_file(path: &std::path::Path) -> Option<std::sync::Arc<[u8]>> {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+    static FILES: OnceLock<Mutex<HashMap<PathBuf, Weak<[u8]>>>> = OnceLock::new();
+    let files = FILES.get_or_init(Default::default);
+    if let Some(held) = files.lock().ok()?.get(path).and_then(Weak::upgrade) {
+        return Some(held);
+    }
+    let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
+    let mut files = files.lock().ok()?;
+    if let Some(held) = files.get(path).and_then(Weak::upgrade) {
+        return Some(held);
+    }
+    files.retain(|_, file| file.strong_count() > 0);
+    files.insert(path.to_path_buf(), Arc::downgrade(&bytes));
+    Some(bytes)
+}
+
 /// Whether the platform's own text is drawn smoothed, so text drawn here is
 /// grown to match: on macOS unless the user turned `AppleFontSmoothing` to
 /// `0` (for this app or every app), as AppKit reads it; never elsewhere, and
@@ -225,7 +254,7 @@ pub(crate) fn svg_face(
             held.index == f.index && held.bytes.len() == f.bytes.len() && *held.bytes == *f.bytes
         });
         viso_render::svg::SvgFace {
-            bytes: held.map_or_else(|| f.bytes.into(), |held| held.bytes.clone()),
+            bytes: held.map_or_else(|| f.bytes.clone(), |held| held.bytes.clone()),
             index: f.index,
             variations,
         }

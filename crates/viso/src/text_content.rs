@@ -4957,7 +4957,7 @@ mod tests {
             let mut bytes = TEST_FONT.to_vec();
             bytes.resize(bytes.len() + answered, 0);
             Some(viso_text::SystemFontResult {
-                bytes,
+                bytes: bytes.into(),
                 index: 0,
                 postscript_name: None,
                 variations: None,

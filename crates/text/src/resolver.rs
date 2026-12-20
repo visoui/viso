@@ -539,7 +539,7 @@ impl FontResolver {
                         slant: request.slant,
                         lang: lang.to_owned(),
                     },
-                    Some(result.bytes.into()),
+                    Some(result.bytes),
                     result.index,
                     variations,
                 );
@@ -590,7 +590,7 @@ mod tests {
         fn resolve_system_face(&self, _query: &SystemFontQuery) -> Option<SystemFontResult> {
             self.calls.set(self.calls.get() + 1);
             self.answer.then(|| SystemFontResult {
-                bytes: vec![0u8; 4],
+                bytes: vec![0u8; 4].into(),
                 index: 0,
                 postscript_name: None,
                 variations: None,
@@ -685,7 +685,7 @@ mod tests {
         fn resolve_system_face(&self, query: &SystemFontQuery) -> Option<SystemFontResult> {
             self.asked.borrow_mut().push(query.family.clone());
             (query.family.as_deref() == Some("Helvetica")).then(|| SystemFontResult {
-                bytes: vec![1u8; 4],
+                bytes: vec![1u8; 4].into(),
                 index: 0,
                 postscript_name: None,
                 variations: Some(Variations::from_axes([(*b"wght", 700.0)])),
@@ -796,7 +796,7 @@ mod tests {
         impl SystemFontProvider for Named {
             fn resolve_system_face(&self, _: &SystemFontQuery) -> Option<SystemFontResult> {
                 Some(SystemFontResult {
-                    bytes: DEJAVU.to_vec(),
+                    bytes: DEJAVU.into(),
                     index: 0,
                     postscript_name: Some("DejaVuSans-Bold".to_owned()),
                     variations: None,

@@ -288,7 +288,7 @@ impl SystemFontProvider for AndroidFontProvider {
             }
             Source::Configured(configured) => configured.match_face(query, first.unwrap_or('a'))?,
         };
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = super::read_font_file(std::path::Path::new(&path))?;
         Some(SystemFontResult {
             bytes,
             index,

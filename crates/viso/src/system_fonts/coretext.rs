@@ -752,7 +752,7 @@ mod imp {
                 self.live.insert(name.clone(), covering);
             }
             Some(SystemFontResult {
-                bytes,
+                bytes: bytes.into(),
                 index: 0,
                 postscript_name,
                 // CoreText does not move every variable family along its

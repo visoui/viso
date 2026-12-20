@@ -383,7 +383,7 @@ fn fontconfig() -> Option<&'static Fontconfig> {
 impl SystemFontProvider for FontconfigProvider {
     fn resolve_system_face(&self, query: &SystemFontQuery) -> Option<SystemFontResult> {
         let (path, index, postscript_name) = fontconfig()?.match_face(query)?;
-        let bytes = std::fs::read(Path::new(OsStr::from_bytes(path.as_bytes()))).ok()?;
+        let bytes = super::read_font_file(Path::new(OsStr::from_bytes(path.as_bytes())))?;
         Some(SystemFontResult {
             bytes,
             index,

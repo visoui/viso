@@ -13,6 +13,7 @@ use crate::FontFaceId;
 use crate::GlyphId;
 use crate::font_request::{FontRole, FontSlant, FontWeight, FontWidth};
 use crate::variation::Variations;
+use std::sync::Arc;
 
 /// A query for a system face: what the resolver needs the platform to supply.
 ///
@@ -44,7 +45,7 @@ pub struct SystemFontQuery {
 pub struct SystemFontResult {
     /// Owned sfnt bytes for the resolved face. A platform that synthesizes a
     /// single face (assembling tables in memory) returns a self-contained sfnt.
-    pub bytes: Vec<u8>,
+    pub bytes: Arc<[u8]>,
     /// Face index within the returned bytes if they form a collection; 0 for a
     /// single face.
     pub index: u32,

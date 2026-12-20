@@ -383,7 +383,7 @@ impl FontFallback {
     /// bytes so the same face reused across runs keeps one id.
     fn intern(
         &mut self,
-        bytes: Vec<u8>,
+        bytes: Arc<[u8]>,
         index: u32,
         postscript_name: Option<String>,
         variations: Variations,
@@ -397,7 +397,7 @@ impl FontFallback {
         self.faces.insert(
             id,
             Candidate {
-                bytes: bytes.into(),
+                bytes,
                 index,
                 postscript_name,
                 variations,
@@ -592,7 +592,7 @@ mod tests {
         fn resolve_system_face(&self, _query: &SystemFontQuery) -> Option<SystemFontResult> {
             self.calls.set(self.calls.get() + 1);
             self.answer.then(|| SystemFontResult {
-                bytes: DEJAVU.to_vec(),
+                bytes: DEJAVU.into(),
                 index: 0,
                 postscript_name: None,
                 variations: None,
@@ -643,7 +643,7 @@ mod tests {
         fn resolve_system_face(&self, query: &SystemFontQuery) -> Option<SystemFontResult> {
             self.seen_locales.borrow_mut().push(query.lang.clone());
             Self::face_bytes_for(&query.lang).map(|bytes| SystemFontResult {
-                bytes,
+                bytes: bytes.into(),
                 index: 0,
                 postscript_name: None,
                 variations: None,
@@ -1052,7 +1052,12 @@ mod tests {
         let provider = CountingProvider::new(true);
         let mut fb = FontFallback::new(1000);
         let k = key(7, Script::Latin, "en");
-        let stale = fb.intern(b"not a face".to_vec(), 0, None, Variations::DEFAULT);
+        let stale = fb.intern(
+            b"not a face".as_slice().into(),
+            0,
+            None,
+            Variations::DEFAULT,
+        );
         fb.plans.insert(k.clone(), stale);
 
         let FallbackPlan::Mapped { face, mapped_len } = fb.plan_run(&k, "AV", &provider) else {
@@ -1159,7 +1164,7 @@ mod tests {
     #[test]
     fn a_retired_face_is_handed_out_no_more_until_it_is_forgotten() {
         let mut fallback = FontFallback::new(1 << 30);
-        let face = fallback.intern(vec![9, 8, 7], 0, None, Variations::DEFAULT);
+        let face = fallback.intern(vec![9, 8, 7].into(), 0, None, Variations::DEFAULT);
         assert_eq!(fallback.faces_of(&[9, 8, 7]), [face]);
         fallback.retire(face);
         assert!(fallback.faces_of(&[9, 8, 7]).is_empty());
@@ -1167,7 +1172,7 @@ mod tests {
             fallback.face_bytes(face).is_some(),
             "drawn layouts still read it"
         );
-        let again = fallback.intern(vec![9, 8, 7], 0, None, Variations::DEFAULT);
+        let again = fallback.intern(vec![9, 8, 7].into(), 0, None, Variations::DEFAULT);
         assert_ne!(again, face, "the same bytes resolve afresh");
         fallback.forget(face);
         assert!(fallback.face_bytes(face).is_none());

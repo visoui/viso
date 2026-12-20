@@ -361,7 +361,7 @@ pub struct PackagedFirst<'a> {
 impl SystemFontProvider for PackagedFirst<'_> {
     fn resolve_system_face(&self, query: &SystemFontQuery) -> Option<SystemFontResult> {
         let result = |face: &PackagedFace| SystemFontResult {
-            bytes: self.replaced.bytes_of(face).to_vec(),
+            bytes: self.replaced.bytes_of(face).into(),
             index: face.face_index,
             postscript_name: None,
             variations: None,
@@ -490,7 +490,7 @@ mod tests {
         impl SystemFontProvider for Marker {
             fn resolve_system_face(&self, _: &SystemFontQuery) -> Option<SystemFontResult> {
                 Some(SystemFontResult {
-                    bytes: vec![7],
+                    bytes: vec![7].into(),
                     index: 0,
                     postscript_name: None,
                     variations: None,
@@ -503,11 +503,11 @@ mod tests {
             system: &Marker,
         };
         let packaged = provider.resolve_system_face(&query("A", 400)).unwrap();
-        assert_eq!(packaged.bytes, DEJAVU);
+        assert_eq!(*packaged.bytes, *DEJAVU);
         let system = provider
             .resolve_system_face(&query("\u{4F60}", 400))
             .unwrap();
-        assert_eq!(system.bytes, [7]);
+        assert_eq!(*system.bytes, [7]);
     }
 
     #[test]
@@ -529,7 +529,7 @@ mod tests {
         };
         // ...but with nothing from the platform, its cmap still draws it.
         let last = provider.resolve_system_face(&query("A", 400)).unwrap();
-        assert_eq!(last.bytes, DEJAVU);
+        assert_eq!(*last.bytes, *DEJAVU);
         assert!(
             provider
                 .resolve_system_face(&query("\u{4F60}", 400))
