@@ -164,6 +164,29 @@ pub fn discover_in(manifest: &Path, deps: Deps) -> Result<Arc<[NativePackage]>, 
     if let Some(packages) = known(manifest, deps, stamp) {
         return Ok(packages);
     }
+    let text = match kept_metadata(manifest, stamp) {
+        Some(text) => text,
+        None => {
+            let text = cargo_metadata(manifest)?;
+            keep_metadata(manifest, stamp, &text);
+            text
+        }
+    };
+    let metadata = JsonValue::parse(&text)
+        .map_err(|error| format!("`cargo metadata` wrote no JSON: {error}"))?;
+    let packages: Arc<[NativePackage]> = packages(&metadata, deps, |path| {
+        std::fs::read_to_string(path).map_err(|e| format!("`{}`: {e}", path.display()))
+    })?
+    .into();
+    found()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert((manifest.to_owned(), deps), (stamp, packages.clone()));
+    Ok(packages)
+}
+
+/// What `cargo metadata` says of the package whose manifest is `manifest`.
+fn cargo_metadata(manifest: &Path) -> Result<String, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = std::process::Command::new(cargo)
         .args(["metadata", "--format-version", "1", "--manifest-path"])
@@ -176,17 +199,51 @@ pub fn discover_in(manifest: &Path, deps: Deps) -> Result<Arc<[NativePackage]>, 
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    let metadata = JsonValue::parse(&String::from_utf8_lossy(&output.stdout))
-        .map_err(|error| format!("`cargo metadata` wrote no JSON: {error}"))?;
-    let packages: Arc<[NativePackage]> = packages(&metadata, deps, |path| {
-        std::fs::read_to_string(path).map_err(|e| format!("`{}`: {e}", path.display()))
-    })?
-    .into();
-    found()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert((manifest.to_owned(), deps), (stamp, packages.clone()));
-    Ok(packages)
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Where the answer of `cargo metadata` for `manifest` is kept between
+/// processes: each crate's compile expands its views in a process of its
+/// own, and the language server and the CLI start anew.
+fn metadata_file(manifest: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    manifest.hash(&mut hasher);
+    std::env::temp_dir()
+        .join("viso-cargo-metadata")
+        .join(format!("{:016x}.json", hasher.finish()))
+}
+
+/// The first line of a kept answer: the stamp it was made at.
+fn stamp_line(stamp: Stamp) -> String {
+    let nanos = |t: Option<SystemTime>| {
+        t.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or_else(|| "-".to_owned(), |d| d.as_nanos().to_string())
+    };
+    format!("{} {}", nanos(stamp.0), nanos(stamp.1))
+}
+
+/// The answer kept for `manifest` as it is at `stamp`, if one is.
+fn kept_metadata(manifest: &Path, stamp: Stamp) -> Option<String> {
+    let text = std::fs::read_to_string(metadata_file(manifest)).ok()?;
+    let (first, rest) = text.split_once('\n')?;
+    (first == stamp_line(stamp)).then(|| rest.to_owned())
+}
+
+/// Keeps `text`, the answer for `manifest` at `stamp`, for the next
+/// process; one that cannot write it asks Cargo again.
+fn keep_metadata(manifest: &Path, stamp: Stamp, text: &str) {
+    let file = metadata_file(manifest);
+    let Some(dir) = file.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    // Written beside and moved in, so a reader never sees half of it.
+    let part = file.with_extension(format!("{}.part", std::process::id()));
+    let body = format!("{}\n{text}", stamp_line(stamp));
+    if std::fs::write(&part, body).is_ok() && std::fs::rename(&part, &file).is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
 }
 
 /// What [`discover`] found for each manifest, and when.
@@ -317,8 +374,16 @@ fn link_in<T>(
             unlinked: Some(why),
         }
     };
-    let packages = match known(manifest, deps, stamp(manifest)) {
+    let now = stamp(manifest);
+    let packages = match known(manifest, deps, now) {
         Some(packages) => packages,
+        // Another process asked Cargo for this package as it is: its
+        // packages are known at once, without a compile against the
+        // standard libraries alone first.
+        None if kept_metadata(manifest, now).is_some() => match discover_in(manifest, deps) {
+            Ok(packages) => packages,
+            Err(why) => return unlinked(make(Natives::standard()), why),
+        },
         None => {
             let mut made = make(Natives::standard());
             if !unresolved(&mut made) {
