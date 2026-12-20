@@ -87,7 +87,14 @@ fn drag(from: (f64, f64), to: (f64, f64)) -> Vec<RawEvent> {
     out
 }
 
+/// One run at a time: a headless build reads pages inline, in a frame's
+/// share of time, from a queue every test's thread draws from.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn run(script: Vec<RawEvent>) -> (DrivenApp<Viewer>, Vec<String>) {
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     SELECTED.with(|s| s.borrow_mut().clear());
     let mut all = vec![redraw(), redraw(), redraw()];
     all.extend(script);

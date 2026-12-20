@@ -2,8 +2,9 @@
 //! that scrolls, zooms and selects text.
 //!
 //! Its pages are a virtual list's rows, so only the pages about the ones
-//! shown are read and built, whatever the document's length; a page read is
-//! kept while it stays near, and read again when it comes back. Each page is
+//! shown are read and built, whatever the document's length. A page is read
+//! on the worker pool, its sheet blank until then; a page read is kept while
+//! it stays near, and read again when it comes back. Each page is
 //! drawn as vectors in its own points — its text as its fonts' outlines —
 //! and mapped onto its box at any zoom, so a zoom moves no vertex until the
 //! renderer draws it at the new size, sharp. Images are the app's assets,
@@ -25,10 +26,10 @@ use viso::render::{Border, Path, PathPaint, Primitive, Quad};
 use viso::ui::adaptive::{AnchorId, EnvField, LayoutDirection};
 use viso::ui::{
     AbsoluteInsets, AbsoluteStyle, Align, Asset, AssetFit, Axis, BoxStyle, BuildCx, Component,
-    ControlId, Controls, CursorIcon, DispatchPhase, Drawing, EventCx, FlexStyle, Inset, Justify,
-    Key, LeafStyle, Length, NodeId, Placement, PointerButtons, PointerPhase, Role, ScrollBars,
-    ScrollRequest, Semantics, Shadow, Sizing, Span, StateId, StateValue, StructureCx, Vec2,
-    VirtualListStyle, primary_is_logo,
+    ControlId, Controls, CursorIcon, DirtyClass, DispatchPhase, Drawing, EventCx, FlexStyle, Inset,
+    Justify, Key, LeafStyle, Length, NodeId, Placement, PointerButtons, PointerPhase, Role,
+    ScrollBars, ScrollRequest, Semantics, Shadow, Sizing, Span, StateId, StateValue, StructureCx,
+    Vec2, VirtualListStyle, primary_is_logo,
 };
 
 use crate::read::{Document, Mark, Page, PageImage, Pixels, TextLayer};
@@ -291,6 +292,8 @@ struct Built {
 struct RowNodes {
     row: NodeId,
     page: NodeId,
+    /// What holds the page's layers, under its highlight.
+    content: NodeId,
     highlight: NodeId,
 }
 
@@ -329,6 +332,10 @@ struct Viewer {
     tops: RefCell<Vec<f32>>,
     /// The pages read, the most recently shown last.
     shown: RefCell<Vec<(usize, Rc<Shown>)>>,
+    /// The pages being read on the worker pool.
+    reading: RefCell<Vec<usize>>,
+    /// The pages read since the last structure pass, to show in their rows.
+    arrived: RefCell<Vec<usize>>,
     rows: RefCell<HashMap<usize, RowNodes>>,
     /// The selection's ends, in order.
     range: Cell<Option<(PdfCaret, PdfCaret)>>,
@@ -407,27 +414,24 @@ impl Viewer {
         }
     }
 
-    /// Page `i` read, kept while it is among the last pages shown.
-    fn shown(&self, i: usize) -> Rc<Shown> {
+    /// Page `i` read, if it is kept: kept the longer for being asked.
+    fn kept(&self, i: usize) -> Option<Rc<Shown>> {
         let mut kept = self.shown.borrow_mut();
-        if let Some(at) = kept.iter().position(|(p, _)| *p == i) {
-            let entry = kept.remove(at);
-            let shown = Rc::clone(&entry.1);
-            kept.push(entry);
-            return shown;
-        }
-        let shown = Rc::new(match self.doc.page(i) {
-            Some(page) => make_shown(page),
-            None => Shown {
-                layers: Vec::new(),
-                text: Arc::default(),
-            },
-        });
+        let at = kept.iter().position(|(p, _)| *p == i)?;
+        let entry = kept.remove(at);
+        let shown = Rc::clone(&entry.1);
+        kept.push(entry);
+        Some(shown)
+    }
+
+    /// Keeps page `i` read, while it is among the last pages shown.
+    fn keep(&self, i: usize, shown: Rc<Shown>) {
+        let mut kept = self.shown.borrow_mut();
+        kept.retain(|(p, _)| *p != i);
         if kept.len() >= KEPT {
             kept.remove(0);
         }
-        kept.push((i, Rc::clone(&shown)));
-        shown
+        kept.push((i, shown));
     }
 
     /// Page `i`'s text, read for it alone when it is not kept.
@@ -842,12 +846,92 @@ fn highlight(viewer: &Viewer, i: usize) -> Drawing {
     Drawing::new(prims, Vec2 { x: w, y: h })
 }
 
+/// Page `i` made into layers on the worker pool, once however often it is
+/// asked; shown in its row in the structure pass after it is read.
+fn read(viewer: &Rc<Viewer>, s: &mut StructureCx<'_>, i: usize) {
+    let Some(built) = viewer.built.get() else {
+        return;
+    };
+    if viewer.reading.borrow().contains(&i) {
+        return;
+    }
+    let doc = Arc::clone(&viewer.doc);
+    let weak = Rc::downgrade(viewer);
+    let revision = built.revision;
+    let task: viso::ui::TaskFuture = Box::pin(async move {
+        let shown = viso::ui::work::run(move || doc.page(i).map(make_shown)).await;
+        let then: viso::ui::Continuation =
+            Box::new(move |cx: &mut viso::ui::context::UpdateCx<'_>| {
+                let Some(viewer) = weak.upgrade() else {
+                    return;
+                };
+                viewer.reading.borrow_mut().retain(|&p| p != i);
+                let shown = shown.unwrap_or_else(|| Shown {
+                    layers: Vec::new(),
+                    text: Arc::default(),
+                });
+                viewer.keep(i, Rc::new(shown));
+                viewer.arrived.borrow_mut().push(i);
+                let n = match cx.get(revision) {
+                    Some(StateValue::Int(n)) => n,
+                    _ => 0,
+                };
+                cx.set(revision, StateValue::Int(n.wrapping_add(1)));
+            });
+        Some(then)
+    });
+    if s.store.spawn_task(built.viewport, task).is_some() {
+        viewer.reading.borrow_mut().push(i);
+    }
+}
+
+/// Page `i`'s layers, built under `cx`'s parent: the sheet's box.
+fn layers(cx: &mut BuildCx<'_>, [w, h]: [f32; 2], shown: &Shown) {
+    let all = Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+    };
+    for layer in &shown.layers {
+        match &layer.what {
+            Content::Vector(drawing) => {
+                put(cx, [w, h], layer.clip, all, |cx, size| {
+                    cx.drawing(size, drawing.clone());
+                });
+            }
+            Content::Image { asset, at, tint } => {
+                put(cx, [w, h], layer.clip, *at, |cx, size| {
+                    let leaf = cx.leaf(LeafStyle {
+                        size,
+                        style: BoxStyle::NONE,
+                    });
+                    cx.asset(leaf, asset, AssetFit::Fill, *tint);
+                });
+            }
+        }
+    }
+}
+
+/// What a reader hears of page `i`: its place and, read, its text.
+fn page_semantics(viewer: &Viewer, i: usize, shown: Option<&Shown>) -> Semantics {
+    let label = format!("Page {} of {}", i + 1, viewer.count());
+    let semantics = Semantics::role(Role::Group).with_label(label);
+    match shown {
+        Some(shown) => semantics.with_value(shown.text.text.clone()),
+        None => semantics,
+    }
+}
+
 fn build_row(viewer: &Rc<Viewer>, i: usize, cx: &mut BuildCx<'_>) {
     let style = viewer.style;
     let z = viewer.zoom.get();
     let [w, h] = viewer.sizes[i];
-    let shown = viewer.shown(i);
-    let (mut page, mut marks) = (None, None);
+    let shown = viewer.kept(i);
+    if shown.is_none() {
+        cx.structure(|s| read(viewer, s, i));
+    }
+    let (mut page, mut content, mut marks) = (None, None, None);
     let row = cx.flex(
         FlexStyle {
             axis: Axis::Column,
@@ -871,30 +955,21 @@ fn build_row(viewer: &Rc<Viewer>, i: usize, cx: &mut BuildCx<'_>) {
                     style: BoxStyle::solid(style.paper),
                 },
                 |cx| {
-                    let all = Rect {
-                        x: 0.0,
-                        y: 0.0,
-                        w,
-                        h,
-                    };
-                    for layer in &shown.layers {
-                        match &layer.what {
-                            Content::Vector(drawing) => {
-                                put(cx, [w, h], layer.clip, all, |cx, size| {
-                                    cx.drawing(size, drawing.clone());
-                                });
+                    let (place, size) = whole();
+                    cx.place(place);
+                    let held = cx.absolute(
+                        AbsoluteStyle {
+                            padding: Inset::default(),
+                            size,
+                            style: BoxStyle::NONE,
+                        },
+                        |cx| {
+                            if let Some(shown) = &shown {
+                                layers(cx, [w, h], shown);
                             }
-                            Content::Image { asset, at, tint } => {
-                                put(cx, [w, h], layer.clip, *at, |cx, size| {
-                                    let leaf = cx.leaf(LeafStyle {
-                                        size,
-                                        style: BoxStyle::NONE,
-                                    });
-                                    cx.asset(leaf, asset, AssetFit::Fill, *tint);
-                                });
-                            }
-                        }
-                    }
+                        },
+                    );
+                    content = Some(held.id());
                     let (place, size) = whole();
                     cx.place(place);
                     marks = Some(cx.drawing(size, highlight(viewer, i)).id());
@@ -904,17 +979,11 @@ fn build_row(viewer: &Rc<Viewer>, i: usize, cx: &mut BuildCx<'_>) {
                 cx.shadow(sheet, shadow);
             }
             cx.cursor(sheet, CursorIcon::Text);
-            let label = format!("Page {} of {}", i + 1, viewer.count());
-            cx.semantics(
-                sheet,
-                Semantics::role(Role::Group)
-                    .with_label(label)
-                    .with_value(shown.text.text.clone()),
-            );
+            cx.semantics(sheet, page_semantics(viewer, i, shown.as_deref()));
             page = Some(sheet.id());
         },
     );
-    let (Some(page), Some(highlight)) = (page, marks) else {
+    let (Some(page), Some(content), Some(highlight)) = (page, content, marks) else {
         return;
     };
     // Its images are placed from its left, whatever the app's direction.
@@ -927,6 +996,7 @@ fn build_row(viewer: &Rc<Viewer>, i: usize, cx: &mut BuildCx<'_>) {
         RowNodes {
             row: row.id(),
             page,
+            content,
             highlight,
         },
     );
@@ -943,6 +1013,24 @@ fn apply(viewer: &Viewer, s: &mut StructureCx<'_>) {
         .rows
         .borrow_mut()
         .retain(|_, nodes| s.store.arena().is_live(nodes.page));
+    // The pages read since: into the rows showing them.
+    let arrived = std::mem::take(&mut *viewer.arrived.borrow_mut());
+    for i in arrived {
+        let Some(nodes) = viewer.rows.borrow().get(&i).copied() else {
+            continue;
+        };
+        let Some(shown) = viewer.kept(i) else {
+            continue;
+        };
+        if s.store.arena().children(nodes.content).next().is_some() {
+            continue;
+        }
+        let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, nodes.content);
+        layers(&mut cx, viewer.sizes[i], &shown);
+        s.store.mark_dirty(nodes.content, DirtyClass::LAYOUT);
+        s.store
+            .set_semantics(nodes.page, page_semantics(viewer, i, Some(&shown)));
+    }
     let width = s
         .states
         .env()
@@ -1186,6 +1274,8 @@ impl Component for PdfView {
             reveal: Cell::new(None),
             built: Cell::new(None),
             pending: Cell::new(Pending::default()),
+            reading: RefCell::new(Vec::new()),
+            arrived: RefCell::new(Vec::new()),
             on_selection: RefCell::new(self.on_selection.borrow_mut().take()),
         });
         if let PdfZoom::Scale(scale) = self.zoom {
