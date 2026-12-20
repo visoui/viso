@@ -2268,21 +2268,28 @@ pub fn reconcile(
             }
         }
     }
-    for i in 0..edits.buffers.len() {
-        let Some((node, buffer)) = edits.buffers[i].as_mut() else {
+    // The fields there are, not every slot of the dense table.
+    let mut k = 0;
+    while k < edits.nodes.len() {
+        let node = edits.nodes[k];
+        k += 1;
+        let i = node.index() as usize;
+        let Some((owner, buffer)) = edits.buffers.get_mut(i).and_then(Option::as_mut) else {
             continue;
         };
-        if !buffer.is_dirty() {
+        if *owner != node || !buffer.is_dirty() {
             continue;
         }
-        let node = *node;
         if !store.arena().is_live(node) {
             // The node was freed (whole-tree rebuild raced the registry clear);
             // drop the stale buffer defensively.
             edits.buffers[i] = None;
             edits.forget(node);
+            // `forget` moved the last node into this one's place.
+            k -= 1;
             continue;
         }
+        let buffer = &mut edits.buffers[i].as_mut().expect("held above").1;
         let placed = geometry.and_then(|g| g.layout(node)).map(|layout| {
             let world = store.content_box(node);
             let scroll = store.field_marks(node).map_or(Vec2::ZERO, |m| m.scroll);
