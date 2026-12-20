@@ -370,6 +370,10 @@ struct Row {
     lit: StateId,
     /// Its place among the options shown, which it announces.
     place: StateId,
+    /// Whether it shows, and the place last written, so a keystroke writes
+    /// only the rows it changes.
+    shown: Cell<bool>,
+    placed: Cell<i32>,
     enabled: bool,
     /// Its label, lowercased, which typing matches.
     key: String,
@@ -559,6 +563,8 @@ fn row(cx: &mut BuildCx<'_>, option: &ComboOption, style: &ComboBoxStyle) -> (Ro
         request,
         lit,
         place,
+        shown: Cell::new(true),
+        placed: Cell::new(0),
         enabled: option.enabled,
         key: option.label.as_str().to_lowercase(),
         marked: RefCell::new(None),
@@ -646,7 +652,9 @@ impl ComboState {
             if shows {
                 visible.push(i);
             }
-            ev.set_hidden(row.node, !shows);
+            if row.shown.replace(shows) != shows {
+                ev.set_hidden(row.node, !shows);
+            }
             let mark = shows
                 .then(|| match_range(&row.request.text, &row.key, &filter))
                 .flatten();
@@ -665,7 +673,10 @@ impl ComboState {
         let n = visible.len() as u32;
         for (at, &i) in visible.iter().enumerate() {
             let place = ((at as u32 + 1) << 16 | n) as i32;
-            ev.set(self.rows[i].place, StateValue::Int(place));
+            let row = &self.rows[i];
+            if row.placed.replace(place) != place {
+                ev.set(row.place, StateValue::Int(place));
+            }
         }
         ev.set_hidden(self.empty, !visible.is_empty() || self.free);
     }
