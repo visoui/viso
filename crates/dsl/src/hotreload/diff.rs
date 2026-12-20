@@ -239,9 +239,51 @@ pub fn diff(old: &UiTree, new: &UiTree) -> StructuralPatch {
     patch
 }
 
-/// Align two sibling lists by the longest common subsequence of their
-/// entries, then settle each run of unmatched entries between two matches.
+/// Align two sibling lists: the entries both start and end with that align
+/// match in place, and those between by the longest common subsequence of
+/// their entries, each run of unmatched entries between two matches settled.
 fn align(old: &[Entry<'_>], new: &[Entry<'_>], parent: Parent, patch: &mut StructuralPatch) {
+    let mut head = 0;
+    while head < old.len().min(new.len()) && aligns(&old[head], &new[head]) {
+        head += 1;
+    }
+    let mut tail = 0;
+    while tail < (old.len() - head).min(new.len() - head)
+        && aligns(&old[old.len() - 1 - tail], &new[new.len() - 1 - tail])
+    {
+        tail += 1;
+    }
+    for (old, new) in old[..head].iter().zip(&new[..head]) {
+        matched(old, new, parent, patch);
+    }
+    let (old_end, new_end) = (old.len() - tail, new.len() - tail);
+    let anchor = new.get(new_end).and_then(key_of);
+    align_between(
+        &old[head..old_end],
+        &new[head..new_end],
+        parent,
+        anchor,
+        patch,
+    );
+    for (old, new) in old[old_end..].iter().zip(&new[new_end..]) {
+        matched(old, new, parent, patch);
+    }
+}
+
+/// Align two sibling lists by the longest common subsequence of their
+/// entries, then settle each run of unmatched entries between two matches,
+/// the last before `anchor`, the kept node after them, if any.
+fn align_between(
+    old: &[Entry<'_>],
+    new: &[Entry<'_>],
+    parent: Parent,
+    anchor: Option<NodeKey>,
+    patch: &mut StructuralPatch,
+) {
+    if old.is_empty() || new.is_empty() {
+        settle(old, new, parent, anchor, patch);
+        return;
+    }
     let width = new.len() + 1;
     // `lcs[i * width + j]` is the common subsequence length of `old[i..]` and
     // `new[j..]`.
@@ -275,7 +317,7 @@ fn align(old: &[Entry<'_>], new: &[Entry<'_>], parent: Parent, patch: &mut Struc
             j += 1;
         }
     }
-    settle(&old[old_run..], &new[new_run..], parent, None, patch);
+    settle(&old[old_run..], &new[new_run..], parent, anchor, patch);
 }
 
 /// The key of `entry`, `None` for a region (which has no key of its own).
