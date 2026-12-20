@@ -13,24 +13,58 @@ const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_GFM)
     .union(Options::ENABLE_MATH);
 
-/// Parse `src`, which starts at byte `base` of the document. The link
-/// reference definitions reach every block, so the parse names them.
-pub(super) fn parse(src: &str, base: usize, look: &DocumentStyle) -> Parsed {
-    let mut events = Parser::new_ext(src, OPTIONS).into_offset_iter();
+/// Parse `src`, which starts at byte `base` of the document, after `lead`:
+/// definitions from elsewhere in the document that `src` may refer to, which
+/// show nothing (see [`lead`]). The link reference definitions reach every
+/// block, so the parse names them, `lead`'s among them.
+pub(super) fn parse(lead: &str, src: &str, base: usize, look: &DocumentStyle) -> Parsed {
+    let joined;
+    let text = if lead.is_empty() {
+        src
+    } else {
+        joined = [lead, src].concat();
+        &joined
+    };
+    let skip = lead.len();
+    let mut events = Parser::new_ext(text, OPTIONS).into_offset_iter();
     let mut fold = Fold::new(look, base);
     for (event, range) in events.by_ref() {
-        fold.event(event, range);
+        fold.event(
+            event,
+            range.start.saturating_sub(skip)..range.end.saturating_sub(skip),
+        );
     }
     let mut defs: Vec<&str> = events
         .reference_definitions()
         .iter()
-        .map(|(_, def)| &src[def.span.clone()])
+        .map(|(_, def)| &text[def.span.clone()])
         .collect();
     defs.sort_unstable();
     Parsed {
         blocks: fold.finish(),
         defs: defs.join("\n"),
     }
+}
+
+/// The definitions `defs` of a parse as a text to parse before a part of
+/// the document, so the part's references reach them; `None` when that text
+/// shows something or reads as other definitions.
+pub(super) fn lead(defs: &str) -> Option<String> {
+    if defs.is_empty() {
+        return Some(String::new());
+    }
+    let lead = format!("{defs}\n\n");
+    let mut events = Parser::new_ext(&lead, OPTIONS);
+    if events.next().is_some() {
+        return None;
+    }
+    let mut read: Vec<&str> = events
+        .reference_definitions()
+        .iter()
+        .map(|(_, def)| &lead[def.span.clone()])
+        .collect();
+    read.sort_unstable();
+    (read.join("\n") == defs).then_some(lead)
 }
 
 #[cfg(test)]
@@ -40,7 +74,7 @@ mod tests {
     use viso_ui::SpanStyle;
 
     fn blocks(src: &str) -> Vec<Block> {
-        parse(src, 0, &DocumentStyle::default())
+        parse("", src, 0, &DocumentStyle::default())
             .blocks
             .into_iter()
             .map(|t| t.block)
@@ -57,7 +91,7 @@ mod tests {
     #[test]
     fn each_top_level_block_keeps_the_source_it_came_from() {
         let src = "# Title\n\nSome *words*.\n\n- a\n- b\n\n---\n";
-        let parsed = parse(src, 0, &DocumentStyle::default());
+        let parsed = parse("", src, 0, &DocumentStyle::default());
         let ranges: Vec<&str> = parsed
             .blocks
             .iter()
@@ -65,7 +99,7 @@ mod tests {
             .collect();
         assert_eq!(ranges, ["# Title", "Some *words*.", "- a\n- b", "---"]);
         assert_eq!(
-            parse("x", 10, &DocumentStyle::default()).blocks[0].range,
+            parse("", "x", 10, &DocumentStyle::default()).blocks[0].range,
             10..11
         );
     }
@@ -240,9 +274,9 @@ mod tests {
     #[test]
     fn reference_definitions_change_the_parse_s_defs() {
         let look = DocumentStyle::default();
-        let a = parse("[x]\n\n[x]: /a\n", 0, &look);
-        let b = parse("[x]\n\n[x]: /b\n", 0, &look);
+        let a = parse("", "[x]\n\n[x]: /a\n", 0, &look);
+        let b = parse("", "[x]\n\n[x]: /b\n", 0, &look);
         assert_ne!(a.defs, b.defs);
-        assert!(parse("plain", 0, &look).defs.is_empty());
+        assert!(parse("", "plain", 0, &look).defs.is_empty());
     }
 }

@@ -254,24 +254,30 @@ enum Format {
 }
 
 impl Format {
-    /// Parse `src`, which starts at byte `base` of the document.
-    fn parse(self, src: &str, base: usize, look: &DocumentStyle) -> Parsed {
+    /// Parse `src`, which starts at byte `base` of the document, after
+    /// `lead` (see [`Format::lead`]).
+    fn parse(self, lead: &str, src: &str, base: usize, look: &DocumentStyle) -> Parsed {
         match self {
-            Format::Markdown => markdown::parse(src, base, look),
+            Format::Markdown => markdown::parse(lead, src, base, look),
             Format::Html => html::parse(src, base, look),
         }
     }
 
-    /// Where a parse that leaves the blocks before the one starting at
-    /// `at` of `src` as they are starts; `None` when a definition might
-    /// reach them from what follows.
-    fn resume(self, src: &str, at: usize) -> Option<usize> {
+    /// The definitions `defs` of a parse as a text to parse a part of the
+    /// document after; `None` when a part cannot be parsed apart from them.
+    fn lead(self, defs: &str) -> Option<String> {
         match self {
-            Format::Markdown => {
-                let from = line_start(src, at);
-                (!src[from..].contains("]:")).then_some(from)
-            }
-            Format::Html => Some(at),
+            Format::Markdown => markdown::lead(defs),
+            Format::Html => Some(String::new()),
+        }
+    }
+
+    /// Where a parse that leaves the blocks before the one starting at
+    /// `at` of `src` as they are starts.
+    fn resume(self, src: &str, at: usize) -> usize {
+        match self {
+            Format::Markdown => line_start(src, at),
+            Format::Html => at,
         }
     }
 }
@@ -396,6 +402,9 @@ struct Doc {
     root: Option<NodeId>,
     seen: String,
     defs: String,
+    /// `defs` as the text a parse of the last block starts after; `None`
+    /// when it must parse the whole source.
+    lead: Option<String>,
     hosts: Vec<Host>,
     /// The task boxes toggled since the hook last ran.
     toggled: Vec<(NodeId, bool)>,
@@ -461,7 +470,7 @@ impl Component for Document {
         self.source.0.cells.borrow_mut().push(cell);
 
         let source = self.source.0.text.borrow();
-        let parsed = self.format.parse(&source, 0, &self.style);
+        let parsed = self.format.parse("", &source, 0, &self.style);
         let mut hosts = Vec::with_capacity(parsed.blocks.len());
         let root = {
             let mut env = shown.env(toggle.as_ref());
@@ -480,6 +489,7 @@ impl Component for Document {
             let mut doc = shown.doc.borrow_mut();
             doc.root = Some(root.id());
             doc.seen.push_str(&source);
+            doc.lead = self.format.lead(&parsed.defs);
             doc.defs = parsed.defs;
             doc.hosts = hosts;
         }
@@ -579,22 +589,26 @@ impl Shown {
             return;
         }
         let doc = &mut *doc;
-        // An append changes only the last block, unless a link reference
-        // definition reaches across blocks.
-        let appended = doc
+        // An append changes only the last block, unless it adds a link
+        // reference definition, which reaches every block.
+        let tail = doc
             .hosts
             .last()
-            .filter(|_| doc.defs.is_empty() && source.starts_with(doc.seen.as_str()))
-            .and_then(|h| self.format.resume(&source, h.range.start));
-        let (kept, parsed) = match appended {
-            Some(from) => (
-                doc.hosts.len() - 1,
-                self.format.parse(&source[from..], from, &self.style),
-            ),
-            None => (0, self.format.parse(&source, 0, &self.style)),
+            .zip(doc.lead.as_deref())
+            .filter(|_| source.starts_with(doc.seen.as_str()))
+            .and_then(|(h, lead)| {
+                let from = self.format.resume(&source, h.range.start);
+                let parsed = self.format.parse(lead, &source[from..], from, &self.style);
+                (parsed.defs == doc.defs).then_some(parsed)
+            });
+        let appended = tail.is_some();
+        let (kept, parsed) = match tail {
+            Some(parsed) => (doc.hosts.len() - 1, parsed),
+            None => (0, self.format.parse("", &source, 0, &self.style)),
         };
-        let all = appended.is_none() && parsed.defs != doc.defs;
-        if appended.is_none() {
+        let all = !appended && parsed.defs != doc.defs;
+        if all {
+            doc.lead = self.format.lead(&parsed.defs);
             doc.defs = parsed.defs;
         }
         let tops = parsed.blocks;

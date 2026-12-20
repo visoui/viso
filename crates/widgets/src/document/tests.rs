@@ -139,6 +139,33 @@ fn a_new_reference_definition_rebuilds_the_blocks_it_reaches() {
 }
 
 #[test]
+fn an_append_after_a_definition_keeps_the_blocks_and_reaches_the_definition() {
+    let mut rx = Reactive::new();
+    let text = DocumentText::new("[docs]: /docs\n\nOne.\n\nTwo");
+    let root = rx.build(markdown(&text));
+    let before = rx.blocks(root);
+    assert_eq!(before.len(), 2);
+    text.push_str(&mut rx.states, " and [docs]\n\nSee [docs]: here");
+    rx.settle(&text);
+    let after = rx.blocks(root);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[0], before[0], "the first block stays");
+    for &block in &after[1..] {
+        let spans = &rx.store.text_request(block).unwrap().spans;
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.style.link.as_deref() == Some("/docs")),
+            "the appended reference finds the definition above it"
+        );
+    }
+
+    text.push_str(&mut rx.states, "\n\n[one]: /one");
+    rx.settle(&text);
+    assert_eq!(rx.blocks(root).len(), 3, "a new definition draws nothing");
+}
+
+#[test]
 fn a_task_box_toggles_in_place_and_writes_its_source() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&seen);
