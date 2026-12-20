@@ -838,9 +838,12 @@ impl Labels {
         self.candidates
             .sort_unstable_by(|a, b| b.layer.cmp(&a.layer).then(a.rank.total_cmp(&b.rank)));
         self.taken.clear(view.size, self.candidates.len());
-        for v in self.placed.values_mut() {
+        // The last pass's keys only: a label gone from view goes from here.
+        self.placed.retain(|_, v| {
+            let kept = !v.is_empty();
             v.clear();
-        }
+            kept
+        });
         let cam = view.camera.center.to_world();
         let size = view.size;
         let mut winners = std::mem::take(&mut self.winners);
