@@ -104,6 +104,9 @@ struct Sides {
     right: RefCell<Vec<bool>>,
     marked: RefCell<Vec<bool>>,
     rows: RefCell<Vec<Option<NodeId>>>,
+    /// The side each built row sits on, and the mark its look shows.
+    sits: RefCell<Vec<bool>>,
+    looks: RefCell<Vec<bool>>,
     revision: StateId,
     marks: StateId,
     on_change: OnChange,
@@ -153,55 +156,105 @@ impl Sides {
         }
     }
 
-    /// Rebuilds the rows of list `host` (the right one when `right`).
-    fn rows(&self, s: &mut viso_ui::StructureCx<'_>, sides: &Rc<Sides>, host: NodeId, right: bool) {
-        let mut scratch = Vec::new();
-        let old: Vec<NodeId> = s.store.arena().children(host).collect();
-        for c in old {
-            s.store.free_tree(c, s.effects, &mut scratch);
-        }
-        let on_side: Vec<(usize, bool)> = {
-            let (r, m) = (self.right.borrow(), self.marked.borrow());
-            (0..self.items.len())
-                .filter(|&i| r[i] == right)
-                .map(|i| (i, m[i]))
-                .collect()
-        };
-        let mut b = BuildCx::with_parent(s.store, s.states, s.bindings, host);
-        for (i, marked) in on_side {
-            let mut look = FlatLook::quiet(ColorToken::Foreground.rgba());
-            look.size = Sizing {
-                width: Length::fill(),
-                height: Length::Fit,
+    /// Puts each item's row in the list of its side, in item order: builds
+    /// the rows not built yet and takes across only those that moved, then
+    /// shows the marks that changed.
+    fn place(&self, s: &mut viso_ui::StructureCx<'_>, sides: &Rc<Sides>, hosts: [NodeId; 2]) {
+        let right = self.right.borrow().clone();
+        let mut moved = false;
+        for (i, &to_right) in right.iter().enumerate() {
+            let host = hosts[usize::from(to_right)];
+            let row = self.rows.borrow()[i];
+            let Some(row) = row else {
+                let marked = self.marked.borrow()[i];
+                let node = {
+                    let mut b = BuildCx::with_parent(s.store, s.states, s.bindings, host);
+                    self.row(&mut b, sides, i, marked)
+                };
+                self.rows.borrow_mut()[i] = Some(node);
+                self.sits.borrow_mut()[i] = to_right;
+                self.looks.borrow_mut()[i] = marked;
+                moved = true;
+                continue;
             };
-            look.resting = resting(marked);
-            let p = Rc::clone(sides);
-            let node = b.owned(|b| {
-                let flat = flat_button(
-                    b,
-                    &self.items[i],
-                    look,
-                    Role::ListItem,
-                    action(move |ev| p.mark(ev, i)),
-                );
-                b.semantic_state(
-                    flat.node,
-                    SemanticState {
-                        selected: Some(marked),
-                        ..SemanticState::default()
-                    },
-                );
-                flat.node.id()
-            });
-            self.rows.borrow_mut()[i] = Some(node);
+            if self.sits.borrow()[i] == to_right {
+                continue;
+            }
+            // Before the next item on that side, which keeps the item order.
+            let next = {
+                let (rows, sits) = (self.rows.borrow(), self.sits.borrow());
+                (i + 1..rows.len()).find_map(|j| rows[j].filter(|_| sits[j] == to_right))
+            };
+            s.store.arena_detach(row);
+            s.store.arena_insert_before(host, row, next);
+            self.sits.borrow_mut()[i] = to_right;
+            moved = true;
         }
-        s.store.mark_dirty(
-            host,
-            viso_ui::DirtyClass::MEASURE
-                | viso_ui::DirtyClass::LAYOUT
-                | viso_ui::DirtyClass::PAINT
-                | viso_ui::DirtyClass::SEMANTICS,
-        );
+        if moved {
+            for host in hosts {
+                s.store.mark_dirty(
+                    host,
+                    viso_ui::DirtyClass::STRUCTURE
+                        | viso_ui::DirtyClass::MEASURE
+                        | viso_ui::DirtyClass::LAYOUT
+                        | viso_ui::DirtyClass::PAINT
+                        | viso_ui::DirtyClass::SEMANTICS,
+                );
+            }
+        }
+        self.show_marks(s);
+    }
+
+    /// Item `i`'s row, marked or not.
+    fn row(&self, b: &mut BuildCx<'_>, sides: &Rc<Sides>, i: usize, marked: bool) -> NodeId {
+        let mut look = FlatLook::quiet(ColorToken::Foreground.rgba());
+        look.size = Sizing {
+            width: Length::fill(),
+            height: Length::Fit,
+        };
+        look.resting = resting(marked);
+        let p = Rc::clone(sides);
+        b.owned(|b| {
+            let flat = flat_button(
+                b,
+                &self.items[i],
+                look,
+                Role::ListItem,
+                action(move |ev| p.mark(ev, i)),
+            );
+            b.semantic_state(
+                flat.node,
+                SemanticState {
+                    selected: Some(marked),
+                    ..SemanticState::default()
+                },
+            );
+            flat.node.id()
+        })
+    }
+
+    /// Restyles the rows whose mark changed since their look last showed it.
+    fn show_marks(&self, s: &mut viso_ui::StructureCx<'_>) {
+        let marked = self.marked.borrow();
+        let mut looks = self.looks.borrow_mut();
+        for (i, row) in self.rows.borrow().iter().enumerate() {
+            let Some(row) = *row else { continue };
+            if looks[i] == marked[i] {
+                continue;
+            }
+            looks[i] = marked[i];
+            if let Some(mut style) = s.store.interaction_style(row) {
+                style.resting = resting(marked[i]);
+                s.store.set_interaction_style(row, style);
+            }
+            s.store.set_semantic_state(
+                row,
+                SemanticState {
+                    selected: Some(marked[i]),
+                    ..SemanticState::default()
+                },
+            );
+        }
     }
 }
 
@@ -223,6 +276,8 @@ impl Component for Transfer {
             right: RefCell::new(self.right.clone()),
             marked: RefCell::new(vec![false; self.items.len()]),
             rows: RefCell::new(vec![None; self.items.len()]),
+            sits: RefCell::new(vec![false; self.items.len()]),
+            looks: RefCell::new(vec![false; self.items.len()]),
             revision,
             marks,
             on_change: Rc::clone(&self.on_change),
@@ -280,30 +335,13 @@ impl Component for Transfer {
         let (left, right) = (hosts.0.expect("built"), hosts.1.expect("built"));
         let marking = Rc::clone(&sides);
         cx.structure(|s| {
-            let show = move |s: &mut viso_ui::StructureCx<'_>| {
-                sides.rows(s, &sides, left, false);
-                sides.rows(s, &sides, right, true);
-            };
-            show(s);
-            s.store
-                .add_structure_hook(left, [revision], move |s, _| show(s));
-            s.store.add_structure_hook(left, [marks], move |s, _| {
-                let marked = marking.marked.borrow();
-                for (i, row) in marking.rows.borrow().iter().enumerate() {
-                    let Some(row) = *row else { continue };
-                    if let Some(mut style) = s.store.interaction_style(row) {
-                        style.resting = resting(marked[i]);
-                        s.store.set_interaction_style(row, style);
-                    }
-                    s.store.set_semantic_state(
-                        row,
-                        SemanticState {
-                            selected: Some(marked[i]),
-                            ..SemanticState::default()
-                        },
-                    );
-                }
+            let hosts = [left, right];
+            sides.place(s, &sides, hosts);
+            s.store.add_structure_hook(left, [revision], move |s, _| {
+                sides.place(s, &sides, hosts);
             });
+            s.store
+                .add_structure_hook(left, [marks], move |s, _| marking.show_marks(s));
         });
     }
 }
