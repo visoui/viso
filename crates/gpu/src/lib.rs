@@ -19,6 +19,8 @@ pub mod cpu;
 /// The native Direct3D 12 backend (compiled only on Windows).
 #[cfg(target_os = "windows")]
 pub mod d3d12;
+#[cfg(any(target_os = "windows", test))]
+mod dxbc_cache;
 /// The OpenGL ES 3 backend (Linux/Android, with the `gles` feature).
 #[cfg(any(
     all(feature = "gles", any(target_os = "linux", target_os = "android")),
@@ -312,6 +314,7 @@ static CACHE_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mute
 #[cfg_attr(
     not(any(
         feature = "vulkan",
+        target_os = "windows",
         all(
             any(target_os = "linux", target_os = "android"),
             feature = "native-vulkan"

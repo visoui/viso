@@ -70,7 +70,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use viso_handle::{ExternalHold, ExternalHolds, ExternalImage, PresentFeedback, RawWindowHandle};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0};
-use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
+use windows::Win32::Graphics::Direct3D::Fxc::{
+    D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile, D3DCreateBlob,
+};
 use windows::Win32::Graphics::Direct3D::{
     D3D_FEATURE_LEVEL_11_0, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob,
 };
@@ -4089,8 +4091,48 @@ fn compile_stage(source: &str, entry: &str, pixel: bool) -> Result<ID3DBlob, Str
     )
 }
 
-/// `source`'s `entry` compiled for `profile`, or the compiler's log.
+/// `source`'s `entry` compiled for `profile`, or the compiler's log: read
+/// from the app's cache when an earlier run compiled the same, else compiled
+/// and kept there.
 fn compile_profile(source: &str, entry: &str, profile: &CStr) -> Result<ID3DBlob, String> {
+    let dir = crate::dxbc_cache::dir();
+    let compile = crate::dxbc_cache::Compile {
+        source,
+        entry,
+        profile: profile.to_bytes(),
+        flags: D3DCOMPILE_OPTIMIZATION_LEVEL3,
+    };
+    if let Some(blob) = dir
+        .as_deref()
+        .and_then(|dir| crate::dxbc_cache::load(dir, &compile))
+        .and_then(|code| code_blob(&code))
+    {
+        return Ok(blob);
+    }
+    let blob = fxc_compile(source, entry, profile)?;
+    if let Some(dir) = &dir {
+        crate::dxbc_cache::store(dir, &compile, blob_bytes(&blob));
+    }
+    Ok(blob)
+}
+
+/// `code` in a blob of its own.
+fn code_blob(code: &[u8]) -> Option<ID3DBlob> {
+    // SAFETY: the blob is created `code.len()` bytes long, and its buffer is
+    // written within that length before anything reads it.
+    unsafe {
+        let blob = D3DCreateBlob(code.len()).ok()?;
+        core::ptr::copy_nonoverlapping(
+            code.as_ptr(),
+            blob.GetBufferPointer().cast::<u8>(),
+            code.len(),
+        );
+        Some(blob)
+    }
+}
+
+/// `source`'s `entry` compiled by FXC for `profile`, or the compiler's log.
+fn fxc_compile(source: &str, entry: &str, profile: &CStr) -> Result<ID3DBlob, String> {
     let entry_c = CString::new(entry).map_err(|_| format!("entry name `{entry}` holds a NUL"))?;
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
