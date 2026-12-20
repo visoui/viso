@@ -264,6 +264,10 @@ impl Lift<'_> {
 struct ShapeModel {
     id: Option<ResourceId>,
     model: Option<Arc<SceneModel>>,
+    /// The drawing raised, and its place among the shapes: the same again
+    /// at the same level over the same relief is raised as it was.
+    drawing: viso_ui::Drawing,
+    order: usize,
     origin: WorldPoint,
     zoom: f64,
     middle: WorldPoint,
@@ -300,6 +304,8 @@ pub(crate) struct Tilted {
     /// resident.
     retiring: Vec<ShapeModel>,
     shapes_key: Option<(u64, u8, u64)>,
+    /// The level and the relief the shapes were raised for.
+    shapes_level: Option<(u8, u64)>,
     ground: Option<Ground>,
     /// Bumped when the tiles are let go of, so a raise arriving after is
     /// dropped.
@@ -338,6 +344,7 @@ impl Tilted {
             shapes: Vec::new(),
             retiring: Vec::new(),
             shapes_key: None,
+            shapes_level: None,
             ground: None,
             generation: 1,
             waiting: false,
@@ -959,15 +966,39 @@ impl Tilted {
             return;
         }
         self.shapes_key = Some(key);
-        // What shows now keeps showing until its successors are resident.
-        if self.shapes.iter().all(ShapeModel::ready) {
-            release_shapes(s, slot, &mut self.retiring);
-            self.retiring = std::mem::take(&mut self.shapes);
+        // Over the same level and relief, a shape drawn as it was keeps its
+        // model: a moving puck raises its accuracy circle alone.
+        let level = (f.band, relief);
+        let mut old = std::mem::take(&mut self.shapes);
+        if self.shapes_level != Some(level) {
+            self.shapes_level = Some(level);
+            self.shapes = Vec::new();
         } else {
-            release_shapes(s, slot, &mut self.shapes);
+            for (order, &(mesh, _)) in framed.iter().enumerate() {
+                if let Some(at) = old
+                    .iter()
+                    .position(|m| m.order == order && m.drawing == mesh.drawing)
+                {
+                    self.shapes.push(old.swap_remove(at));
+                }
+            }
         }
+        // What shows now keeps showing until its successors are resident.
+        if old.iter().all(ShapeModel::ready) && self.shapes.iter().all(ShapeModel::ready) {
+            release_shapes(s, slot, &mut self.retiring);
+            self.retiring = old;
+        } else {
+            release_shapes(s, slot, &mut old);
+        }
+        let kept = std::mem::take(&mut self.shapes);
         let ground = self.ground.as_ref();
+        let mut raised = Vec::with_capacity(framed.len());
+        let mut kept = kept.into_iter().peekable();
         for (order, &(mesh, _)) in framed.iter().enumerate() {
+            if let Some(model) = kept.next_if(|m| m.order == order) {
+                raised.push(model);
+                continue;
+            }
             let k = (f64::from(f.band) - mesh.zoom).exp2() as f32;
             let meshes: Vec<viso_render::Mesh> = mesh
                 .drawing
@@ -1006,32 +1037,30 @@ impl Tilted {
                 (SHAPES_ABOVE + order as f32 * SHAPE_ORDER) / k,
                 height.as_ref().map(|h| h as &dyn Fn([f32; 2]) -> f32),
             );
-            if let Some(model) = model {
-                let id = next_id();
-                s.store.provide_asset(
-                    id,
-                    ResourceRevision::default(),
-                    AssetPayload::Model(Arc::new(model)),
-                );
-                let model = s.store.scene_model(slot, &model_asset(id));
-                self.waiting = true;
-                self.shapes.push(ShapeModel {
-                    id: Some(id),
-                    model,
-                    origin: mesh.origin,
-                    zoom: mesh.zoom,
-                    middle: mesh.middle,
-                });
-            } else {
-                self.shapes.push(ShapeModel {
-                    id: None,
-                    model: None,
-                    origin: mesh.origin,
-                    zoom: mesh.zoom,
-                    middle: mesh.middle,
-                });
-            }
+            let (id, model) = match model {
+                Some(model) => {
+                    let id = next_id();
+                    s.store.provide_asset(
+                        id,
+                        ResourceRevision::default(),
+                        AssetPayload::Model(Arc::new(model)),
+                    );
+                    self.waiting = true;
+                    (Some(id), s.store.scene_model(slot, &model_asset(id)))
+                }
+                None => (None, None),
+            };
+            raised.push(ShapeModel {
+                id,
+                model,
+                drawing: mesh.drawing.clone(),
+                order,
+                origin: mesh.origin,
+                zoom: mesh.zoom,
+                middle: mesh.middle,
+            });
         }
+        self.shapes = raised;
     }
 
     /// Writes the scene's frame: its camera, its light and every resident
