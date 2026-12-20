@@ -164,8 +164,10 @@ pub fn find_literal(rope: &Rope, needle: &str, from: usize) -> Option<usize> {
     // The tail of the chunks before, so a match across a chunk edge is seen.
     let mut carry = String::new();
     let mut carry_start = from;
+    let mut next_start = from;
     for chunk in rope.chunks(from..rope.len()) {
-        let chunk_start = carry_start + carry.len();
+        let chunk_start = next_start;
+        next_start += chunk.len();
         if !carry.is_empty() {
             let mut window = String::with_capacity(carry.len() + keep);
             window.push_str(&carry);
@@ -413,6 +415,12 @@ mod tests {
             rfind_literal(&rope, "XYZW", rope.len()),
             find_literal(&rope, "XYZW", 0)
         );
+        // A one-byte needle in a later chunk.
+        let mut t = "a".repeat(5000);
+        t.push('Q');
+        let rope = Rope::from(t.as_str());
+        assert!(rope.depth() > 0);
+        assert_eq!(find_literal(&rope, "Q", 10), Some(5000));
     }
 
     #[test]
