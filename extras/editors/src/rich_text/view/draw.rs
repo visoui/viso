@@ -287,11 +287,23 @@ fn spans(st: &RichTextStyle, block: &Block, pre: Option<&(usize, String)>) -> Ve
     }
     cuts.sort_unstable();
     cuts.dedup();
+    // The marks over each stretch between cuts, swept along: those started
+    // by its start and not ended, in the order the block keeps them.
+    let mut order: Vec<usize> = (0..marked.len()).collect();
+    order.sort_by_key(|&i| (marked[i].0, i));
+    let mut next = 0;
+    let mut over: Vec<usize> = Vec::new();
     let mut out: Vec<TextSpan> = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
+        over.retain(|&i| marked[i].1 > a);
+        while let Some(&i) = order.get(next).filter(|&&i| marked[i].0 <= a) {
+            let at = over.partition_point(|&j| j < i);
+            over.insert(at, i);
+            next += 1;
+        }
         let mut style = SpanStyle::default();
-        for &(_, _, m) in marked.iter().filter(|m| m.0 <= a && b <= m.1) {
+        for &(_, _, m) in over.iter().map(|&i| &marked[i]).filter(|m| b <= m.1) {
             match m {
                 Mark::Bold => style.weight = Some(FontWeight::BOLD),
                 Mark::Italic => style.slant = Some(FontSlant::Italic),

@@ -680,9 +680,7 @@ fn code_block(info: &str, body: &[&str]) -> Block {
 fn inline_block(kind: BlockKind, src: &str) -> Block {
     let (text, marks) = parse_inline(src);
     let mut block = Block::new(kind, text);
-    for s in marks {
-        block.add_mark(s.range(), s.mark);
-    }
+    block.add_marks(marks);
     block
 }
 
@@ -1277,8 +1275,11 @@ impl MarkdownSource {
         if at > 0 && at - 1 < blocks.len() {
             self.entries[at - 1] = entry(blocks, at - 1, number(at - 1));
         }
+        // Only a numbered item writes its number: the rest are as they were.
         for (k, e) in self.entries.iter_mut().enumerate().take(tail).skip(end) {
-            *e = entry(blocks, k, number(k));
+            if matches!(blocks[k].kind, BlockKind::Ordered { .. }) {
+                *e = entry(blocks, k, number(k));
+            }
         }
     }
 

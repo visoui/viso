@@ -289,6 +289,37 @@ impl Block {
         self.normalize();
     }
 
+    /// [`add_mark`](Self::add_mark) of each of `spans` in turn, at once
+    /// where no two of a kind overlap, as a parse makes them.
+    pub(crate) fn add_marks(&mut self, mut spans: Vec<MarkSpan>) {
+        if !self.kind.takes_marks() {
+            return;
+        }
+        let len = self.text.len();
+        for s in &mut spans {
+            s.start = s.start.min(len);
+            s.end = s.end.min(len);
+        }
+        spans.retain(|s| s.start < s.end);
+        let mut by_kind: Vec<(MarkKind, usize, usize)> = spans
+            .iter()
+            .chain(&self.marks)
+            .map(|s| (s.mark.kind(), s.start, s.end))
+            .collect();
+        by_kind.sort_unstable();
+        let apart = by_kind
+            .windows(2)
+            .all(|w| w[0].0 != w[1].0 || w[0].2 <= w[1].1);
+        if !apart {
+            for s in spans {
+                self.add_mark(s.range(), s.mark);
+            }
+            return;
+        }
+        self.marks.extend(spans);
+        self.normalize();
+    }
+
     /// Takes every mark of `kind` off `range`.
     pub fn remove_mark(&mut self, range: Range<usize>, kind: MarkKind) {
         if range.is_empty() {
@@ -707,4 +738,43 @@ pub(crate) fn word_at(text: &str, at: usize) -> Range<usize> {
         last = r;
     }
     last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_added_at_once_are_those_added_one_by_one() {
+        let text = "abcdefghijklmnopqrstuvwxyz";
+        let link = |u: &str| Mark::Link(u.into());
+        let cases: Vec<Vec<MarkSpan>> = vec![
+            // Apart, touching, nested of other kinds, past the end.
+            vec![
+                MarkSpan::new(0..3, Mark::Bold),
+                MarkSpan::new(3..6, Mark::Bold),
+                MarkSpan::new(1..8, Mark::Italic),
+                MarkSpan::new(10..12, link("a")),
+                MarkSpan::new(12..14, link("b")),
+                MarkSpan::new(20..40, Mark::Strike),
+                MarkSpan::new(5..5, Mark::Code),
+            ],
+            // Of a kind, overlapping: the later over the earlier.
+            vec![
+                MarkSpan::new(2..10, link("a")),
+                MarkSpan::new(5..15, link("b")),
+                MarkSpan::new(0..4, Mark::Bold),
+            ],
+        ];
+        for spans in cases {
+            let mut one = Block::paragraph(text);
+            one.add_mark(15..18, Mark::Bold);
+            let mut all = one.clone();
+            for s in spans.clone() {
+                one.add_mark(s.range(), s.mark);
+            }
+            all.add_marks(spans);
+            assert_eq!(one.marks(), all.marks());
+        }
+    }
 }
