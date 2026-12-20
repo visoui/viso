@@ -163,7 +163,7 @@ pub(crate) struct Model {
     /// The places along `x` a readout stops at, where each falls in the
     /// plot, and how each is labelled; a radar's spokes.
     pub stations: Vec<f32>,
-    pub station_labels: Vec<String>,
+    pub station_labels: Labels,
     pub y: Ticks,
     pub y_labels: Vec<String>,
     pub x_labels: Vec<AxisLabel>,
@@ -205,7 +205,7 @@ impl Model {
             kind,
             categorical: false,
             stations: Vec::new(),
-            station_labels: Vec::new(),
+            station_labels: Labels::Named(Vec::new()),
             y: nice(0.0, 1.0, 5),
             y_labels: Vec::new(),
             x_labels: Vec::new(),
@@ -744,8 +744,8 @@ fn cartesian(spec: &Spec<'_>) -> Model {
         .iter()
         .map(|&v| (spec.y_format)(v, y.step))
         .collect();
-    let station_labels: Vec<String> = match spec.categories {
-        Some(c) => c.to_vec(),
+    let station_labels = match spec.categories {
+        Some(c) => Labels::Named(c.to_vec()),
         None if categorical => {
             // Candles at their own x are labelled with it.
             let xs = shown
@@ -753,11 +753,11 @@ fn cartesian(spec: &Spec<'_>) -> Model {
                 .map(|&i| &spec.series[i].points)
                 .filter(|p| p.len() >= n);
             match xs {
-                Some(p) => p[..n].iter().map(|&(x, _)| (spec.x_format)(x)).collect(),
-                None => station_x.iter().map(|&x| (spec.x_format)(x)).collect(),
+                Some(p) => Labels::At(p[..n].iter().map(|&(x, _)| x).collect()),
+                None => Labels::At(station_x),
             }
         }
-        None => station_x.iter().map(|&x| (spec.x_format)(x)).collect(),
+        None => Labels::At(station_x),
     };
     let x_labels = match &x_ticks {
         None => band_labels(
@@ -767,6 +767,7 @@ fn cartesian(spec: &Spec<'_>) -> Model {
             n,
             spec.max_x_labels,
             PlotView::FULL,
+            spec.x_format,
         ),
         Some(t) => tick_labels(t, t, PlotView::FULL, spec.x_format),
     };
@@ -804,16 +805,50 @@ fn cartesian(spec: &Spec<'_>) -> Model {
     }
 }
 
+/// How each station along `x` is labelled.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Labels {
+    /// By name: a category, a series, a spoke.
+    Named(Vec<String>),
+    /// By the station's `x`, written only when a label shows it.
+    At(Vec<f64>),
+}
+
+impl Labels {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Labels::Named(names) => names.len(),
+            Labels::At(xs) => xs.len(),
+        }
+    }
+
+    /// Station `k`'s label, an `x` written with `format`.
+    pub(crate) fn get(&self, k: usize, format: &dyn Fn(f64) -> String) -> Option<String> {
+        match self {
+            Labels::Named(names) => names.get(k).cloned(),
+            Labels::At(xs) => xs.get(k).map(|&x| format(x)),
+        }
+    }
+
+    /// Every station's label.
+    pub(crate) fn all(&self, format: &dyn Fn(f64) -> String) -> Vec<String> {
+        (0..self.len())
+            .filter_map(|k| self.get(k, format))
+            .collect()
+    }
+}
+
 /// Labels for bands `from..to` of `stations`, every few so no more than
 /// `max` show, at multiples of the step so a pan keeps them where they are,
 /// placed through `view`.
 fn band_labels(
     stations: &[f32],
-    labels: &[String],
+    labels: &Labels,
     from: usize,
     to: usize,
     max: usize,
     view: PlotView,
+    format: &dyn Fn(f64) -> String,
 ) -> Vec<AxisLabel> {
     let n = stations.len();
     let every = (to - from).div_ceil(max.max(1)).max(1);
@@ -823,7 +858,7 @@ fn band_labels(
         .map(|k| AxisLabel {
             center: view.across(stations[k]),
             width: every as f32 / n as f32 * scale,
-            text: labels[k].clone(),
+            text: labels.get(k, format).unwrap_or_default(),
         })
         .collect()
 }
@@ -996,7 +1031,8 @@ fn parts_model(spec: &Spec<'_>) -> Model {
             });
         }
     }
-    let station_labels = shown.iter().map(|&i| spec.series[i].name.clone()).collect();
+    let station_labels =
+        Labels::Named(shown.iter().map(|&i| spec.series[i].name.clone()).collect());
     Model {
         parts,
         total,
@@ -1063,10 +1099,10 @@ fn radar_model(spec: &Spec<'_>) -> Model {
         }
         columns.push(Column { series: i, at });
     }
-    let station_labels = match spec.categories {
+    let station_labels = Labels::Named(match spec.categories {
         Some(c) => c.to_vec(),
         None => (1..=n).map(|k| k.to_string()).collect(),
-    };
+    });
     let y_labels = y
         .values
         .iter()
@@ -1219,6 +1255,7 @@ pub(crate) fn frame(model: &Model, window: &Window<'_>) -> Framing {
                     b,
                     window.max_x_labels,
                     view,
+                    window.x_format,
                 )
             }
             Some(t) => {
@@ -1351,7 +1388,7 @@ mod tests {
         assert_eq!(m.stations, [0.0, 0.5, 1.0]);
         assert_eq!(m.columns[0].at[1], None, "a has no value at 5");
         assert_eq!(m.columns[1].at[1].map(|c| c.0), Some(2.0));
-        assert_eq!(m.station_labels, ["0", "5", "10"]);
+        assert_eq!(m.station_labels.all(&format_value), ["0", "5", "10"]);
         assert_eq!(m.x_labels.first().map(|l| l.center), Some(0.0));
     }
 
@@ -1484,7 +1521,7 @@ mod tests {
         ));
         assert_eq!(m.total, 2.0, "a hidden part leaves the whole");
         assert_eq!(m.parts[0].inner, style.hole);
-        assert_eq!(m.station_labels, ["a", "c", "d"]);
+        assert_eq!(m.station_labels.all(&format_value), ["a", "c", "d"]);
         let PlotLayer::Wedges { wedges, pull, .. } = &m.plot.layers[0] else {
             unreachable!()
         };
@@ -1527,7 +1564,7 @@ mod tests {
         s.categories = Some(&axes);
         let m = model(&s);
         assert_eq!(m.y.hi, 5.0);
-        assert_eq!(m.station_labels, axes);
+        assert_eq!(m.station_labels.all(&format_value), axes);
         let PlotLayer::Web { spokes, rings, .. } = &m.plot.layers[0] else {
             unreachable!()
         };

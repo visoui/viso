@@ -583,11 +583,13 @@ impl State {
         if x0 > 0.0 || x1 < 1.0 {
             let (a, b) = stations_in(&model.stations, x0, x1);
             if b > a {
-                said.push(format!(
-                    "Showing {} to {}",
-                    model.station_labels[a],
-                    model.station_labels[b - 1]
-                ));
+                let label = |k| {
+                    model
+                        .station_labels
+                        .get(k, &*self.x_format)
+                        .unwrap_or_default()
+                };
+                said.push(format!("Showing {} to {}", label(a), label(b - 1)));
             }
         }
         said.join("; ")
@@ -1272,7 +1274,12 @@ fn build_overlay(state: &State, cx: &mut BuildCx<'_>) {
         ChartKind::Radar => {
             let r = radius(model.inset);
             let n = model.station_labels.len();
-            for (k, name) in model.station_labels.iter().enumerate() {
+            for (k, name) in model
+                .station_labels
+                .all(&*state.x_format)
+                .into_iter()
+                .enumerate()
+            {
                 let turn = k as f32 / n.max(1) as f32;
                 let (s, c) = ((turn * TAU).sin(), (turn * TAU).cos());
                 let d = r + 6.0 + lh * 0.5 * c.abs();
@@ -1927,7 +1934,10 @@ fn show_hover(state: &Rc<State>, s: &mut StructureCx<'_>, nodes: Nodes) {
             let turn = k as f32 / n;
             let x = 0.5 + 0.25 * (turn * TAU).sin();
             let y = 0.5 + 0.25 * (turn * TAU).cos();
-            let title = model.station_labels.get(k).cloned().unwrap_or_default();
+            let title = model
+                .station_labels
+                .get(k, &*state.x_format)
+                .unwrap_or_default();
             (title, rows, (x, Some(y)))
         }
         Hover::Station(k) => {
@@ -1966,7 +1976,10 @@ fn show_hover(state: &Rc<State>, s: &mut StructureCx<'_>, nodes: Nodes) {
                 }
             }
             let x = model.stations.get(k).copied().unwrap_or(0.0);
-            let title = model.station_labels.get(k).cloned().unwrap_or_default();
+            let title = model
+                .station_labels
+                .get(k, &*state.x_format)
+                .unwrap_or_default();
             (title, rows, (view.across(x), None))
         }
         Hover::Dot(c, k) => {
