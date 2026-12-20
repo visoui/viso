@@ -4,8 +4,9 @@
 //! The field names the chosen leaf by its path ("Fruit / Apple") or shows
 //! the placeholder. A press, Enter or Space opens the tree in a popup anchored
 //! to it: each folder row folds its children away or shows them (its chevron
-//! turning, announced as expanded), each leaf row chooses itself, closes the
-//! popup and fires `on_change` with its [`NodeKey`]. Rows are tree items;
+//! turning, announced as expanded; its rows build the first time it opens),
+//! each leaf row chooses itself, closes the popup and fires `on_change` with
+//! its [`NodeKey`]. Rows are tree items;
 //! Up and Down move between the rows that show, Right opens a folder and Left
 //! shuts it. The tree is the [`TreeNode`] forest the file tree takes.
 //!
@@ -35,9 +36,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use viso_ui::{
-    Align, Axis, BoxStyle, BuildCx, CheckMark, CheckShape, ColorToken, Component, EventCx,
-    FlexStyle, Inset, Justify, Key, LeafStyle, Length, NodeId, Role, SemanticState, Semantics,
-    Sizing, StateId, StateValue,
+    Align, Axis, BoxStyle, BuildCx, CheckMark, CheckShape, ColorToken, Component, DirtyClass,
+    EventCx, FlexStyle, Inset, Justify, Key, LeafStyle, Length, NodeId, Role, SemanticState,
+    Semantics, Sizing, StateId, StateValue,
 };
 
 use super::file_tree::{NodeKey, TreeNode};
@@ -103,18 +104,20 @@ impl TreeSelect {
     }
 }
 
-/// A row of the popup's tree: its node, its folder cell, its depth and its
-/// parent row.
+/// A row of the popup's tree: its node, its folder cell and its parent
+/// row's node. The rows stand in the tree's order, a folder's after it once
+/// it has first opened.
 struct Row {
     node: NodeId,
     open: Option<StateId>,
-    parent: Option<usize>,
+    parent: Option<NodeId>,
 }
 
 struct Picker {
     chosen: Cell<Option<NodeKey>>,
     revision: StateId,
     rows: RefCell<Vec<Row>>,
+    roots: Rc<[TreeNode]>,
     popup: PopupHandle,
     on_change: OnChange,
 }
@@ -136,23 +139,34 @@ impl Picker {
         }
     }
 
+    /// The place of the row of `node`.
+    fn at(&self, node: NodeId) -> Option<usize> {
+        self.rows.borrow().iter().position(|r| r.node == node)
+    }
+
     /// Whether row `at` shows: every folder above it open.
     fn shows(&self, ev: &EventCx<'_>, at: usize) -> bool {
         let rows = self.rows.borrow();
         let mut up = rows[at].parent;
         while let Some(p) = up {
-            if let Some(open) = rows[p].open
+            let Some(row) = rows.iter().find(|r| r.node == p) else {
+                return false;
+            };
+            if let Some(open) = row.open
                 && !matches!(ev.get(open), Some(StateValue::Bool(true)))
             {
                 return false;
             }
-            up = rows[p].parent;
+            up = row.parent;
         }
         true
     }
 
-    fn keys(&self, ev: &mut EventCx<'_>, at: usize) -> bool {
+    fn keys(&self, ev: &mut EventCx<'_>, node: NodeId) -> bool {
         let Some(key) = pressed_key(ev) else {
+            return false;
+        };
+        let Some(at) = self.at(node) else {
             return false;
         };
         let len = self.rows.borrow().len();
@@ -172,11 +186,10 @@ impl Picker {
                 }
             }
         };
-        let (open, node, parent) = {
+        let (open, parent) = {
             let rows = self.rows.borrow();
-            (rows[at].open, rows[at].node, rows[at].parent)
+            (rows[at].open, rows[at].parent)
         };
-        let _ = node;
         match key {
             Key::Down | Key::Up => {
                 if let Some(to) = step(at, key == Key::Down) {
@@ -194,10 +207,7 @@ impl Picker {
                 (Some(cell), _) if matches!(ev.get(cell), Some(StateValue::Bool(true))) => {
                     ev.set(cell, StateValue::Bool(false));
                 }
-                (_, Some(p)) => {
-                    let target = self.rows.borrow()[p].node;
-                    ev.request_focus(target);
-                }
+                (_, Some(p)) => ev.request_focus(p),
                 _ => return false,
             },
             _ => return false,
@@ -205,20 +215,39 @@ impl Picker {
         ev.stop_propagation();
         true
     }
+
+    /// The nodes at `path`: the roots for an empty one, else the children of
+    /// the folder it leads to.
+    fn nodes_at(&self, path: &[usize]) -> &[TreeNode] {
+        let mut nodes: &[TreeNode] = &self.roots;
+        for &i in path {
+            match nodes.get(i) {
+                Some(node) => nodes = &node.children,
+                None => return &[],
+            }
+        }
+        nodes
+    }
 }
 
-/// Builds the rows of `nodes` at `depth` into `cx`, each folder's children in
-/// a column hidden while it is shut.
+/// Builds the rows of the nodes at `path` at `depth` into `cx`, their rows
+/// put in at `at` among the picker's; a folder's children wait in a column,
+/// hidden while it is shut, for its first opening. Returns the rows built.
 fn rows(
     cx: &mut BuildCx<'_>,
-    nodes: &[TreeNode],
+    path: &[usize],
     depth: u16,
-    parent: Option<usize>,
+    parent: Option<NodeId>,
     picker: &Rc<Picker>,
-) {
-    for node in nodes {
-        let at = picker.rows.borrow().len();
-        let open = node.is_dir.then(|| cx.state(StateValue::Bool(false)));
+    mut at: usize,
+) -> usize {
+    let count = picker.nodes_at(path).len();
+    for i in 0..count {
+        let (is_dir, label_text, key) = {
+            let node = &picker.nodes_at(path)[i];
+            (node.is_dir, node.label.clone(), node.key)
+        };
+        let open = is_dir.then(|| cx.state(StateValue::Bool(false)));
         let mut chevron = None;
         let row = cx.flex(
             FlexStyle {
@@ -243,7 +272,7 @@ fn rows(
                     size: Sizing::fixed(12.0, 12.0),
                     style: BoxStyle::NONE,
                 });
-                if node.is_dir {
+                if is_dir {
                     cx.check_mark(
                         c,
                         CheckMark {
@@ -253,21 +282,25 @@ fn rows(
                     );
                 }
                 chevron = Some(c.id());
-                label(node.label.as_str()).font_size(14.0).build(cx);
+                label(label_text.as_str()).font_size(14.0).build(cx);
             },
         );
         cx.semantics(
             row,
-            Semantics::role(Role::TreeItem).with_label(node.label.as_str()),
+            Semantics::role(Role::TreeItem).with_label(label_text.as_str()),
         );
-        picker.rows.borrow_mut().push(Row {
-            node: row.id(),
-            open,
-            parent,
-        });
+        let row_node = row.id();
+        picker.rows.borrow_mut().insert(
+            at,
+            Row {
+                node: row_node,
+                open,
+                parent,
+            },
+        );
+        at += 1;
         let p = Rc::clone(picker);
         let k = Rc::clone(picker);
-        let key = node.key;
         let act = match open {
             Some(cell) => action(move |ev| {
                 let now = matches!(ev.get(cell), Some(StateValue::Bool(true)));
@@ -275,20 +308,36 @@ fn rows(
             }),
             None => action(move |ev| p.choose(ev, key)),
         };
-        on_press_keys(cx, row, act, None, move |ev| k.keys(ev, at));
+        on_press_keys(cx, row, act, None, move |ev| k.keys(ev, row_node));
         if let Some(cell) = open {
             cx.bind_semantic_state(row, move |cx| SemanticState {
                 expanded: Some(matches!(cx.get(cell), Some(StateValue::Bool(true)))),
                 ..SemanticState::default()
             });
-            let body = cx.flex(stack(Axis::Column, 0.0, Align::Stretch), |cx| {
-                rows(cx, &node.children, depth + 1, Some(at), picker);
-            });
+            let body = cx.flex(stack(Axis::Column, 0.0, Align::Stretch), |_| {});
             cx.set_hidden(body, true);
             let (body, chevron) = (body.id(), chevron.expect("built"));
+            let mut inner = path.to_vec();
+            inner.push(i);
+            let picker = Rc::clone(picker);
+            let mut built = false;
             cx.structure(|s| {
                 s.store.add_structure_hook(body, [cell], move |s, _| {
                     let open = matches!(s.states.get(cell), Some(StateValue::Bool(true)));
+                    if open && !std::mem::replace(&mut built, true) {
+                        // The children's rows follow the folder's.
+                        let after = picker.at(row_node).map_or(0, |r| r + 1);
+                        let mut b = BuildCx::with_parent(s.store, s.states, s.bindings, body);
+                        rows(&mut b, &inner, depth + 1, Some(row_node), &picker, after);
+                        s.store.mark_dirty(
+                            body,
+                            DirtyClass::STRUCTURE
+                                | DirtyClass::MEASURE
+                                | DirtyClass::LAYOUT
+                                | DirtyClass::PAINT
+                                | DirtyClass::SEMANTICS,
+                        );
+                    }
                     s.store.set_hidden(body, !open);
                     s.store.set_check_mark(
                         chevron,
@@ -301,6 +350,7 @@ fn rows(
             });
         }
     }
+    at
 }
 
 impl Component for TreeSelect {
@@ -311,6 +361,7 @@ impl Component for TreeSelect {
             chosen: Cell::new(self.chosen),
             revision,
             rows: RefCell::new(Vec::new()),
+            roots: Rc::clone(&self.roots),
             popup: handle,
             on_change: Rc::clone(&self.on_change),
         });
@@ -331,7 +382,6 @@ impl Component for TreeSelect {
         let caption: Rc<Cell<Option<(NodeId, NodeId)>>> = Rc::new(Cell::new(None));
         let c = Rc::clone(&caption);
         let name = self.label.clone();
-        let roots = Rc::clone(&self.roots);
         let p = Rc::clone(&picker);
         let named = first.clone();
         popup()
@@ -355,7 +405,7 @@ impl Component for TreeSelect {
             .content(move |cx| {
                 p.rows.borrow_mut().clear();
                 let tree = cx.flex(stack(Axis::Column, 0.0, Align::Stretch), |cx| {
-                    rows(cx, &roots, 0, None, &p);
+                    rows(cx, &[], 0, None, &p, 0);
                 });
                 cx.semantics(tree, Semantics::role(Role::Tree));
             })

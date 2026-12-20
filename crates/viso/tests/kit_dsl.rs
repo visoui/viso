@@ -252,6 +252,20 @@ fn the_tree_select_chooses_a_leaf_and_shows_the_one_the_view_sets() {
 }
 
 #[test]
+fn the_tree_select_keys_open_a_folder_and_step_into_its_rows() {
+    let mut steps = Vec::new();
+    then_click(&mut steps, "Food");
+    // Tab to Fruit, Down to Veg, Right opens it (its rows built then), Down
+    // to Leek and Enter chooses it.
+    for key in [Key::Tab, Key::Down, Key::Right, Key::Down, Key::Enter] {
+        steps.push(key_with(key, RawModifiers::default()));
+    }
+    let app = run(&steps);
+    assert!(shows(&app, "food 5"));
+    assert_eq!(value(&app, "Food"), "Veg / Leek");
+}
+
+#[test]
 fn the_transfer_moves_a_marked_item_across() {
     let app = run(&[]);
     assert!(shows(&app, "team 1 1"), "Grace starts on the right");
