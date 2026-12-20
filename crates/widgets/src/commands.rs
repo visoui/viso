@@ -115,6 +115,27 @@ impl Command {
         &self.title
     }
 
+    /// Whether `query` (lowercase, no spaces) could match what the palette
+    /// shows of it: its characters come in order there, read without
+    /// building the text.
+    fn may_match(&self, query: &[char]) -> bool {
+        let mut want = query.iter().peekable();
+        let category = self.category.as_deref().unwrap_or("");
+        let sep = if self.category.is_some() { ": " } else { "" };
+        for c in [category, sep, self.title.as_str()]
+            .into_iter()
+            .flat_map(str::chars)
+        {
+            let Some(&&next) = want.peek() else {
+                return true;
+            };
+            if c.to_lowercase().next().unwrap_or(c) == next {
+                want.next();
+            }
+        }
+        want.peek().is_none()
+    }
+
     /// What the palette shows: its category, a colon, and its title.
     fn shown(&self) -> String {
         match &self.category {
@@ -505,8 +526,15 @@ impl Commands {
             .collect();
         let mut scratch = Scratch::default();
         let mut out: Vec<(usize, CommandMatch)> = Vec::new();
+        // How lately each command ran, the latest first.
+        let mut lately = vec![usize::MAX; r.commands.len()];
+        for (rank, &i) in r.recent.iter().enumerate() {
+            if let Some(slot) = lately.get_mut(i) {
+                *slot = (*slot).min(rank);
+            }
+        }
         for (i, c) in r.commands.iter().enumerate() {
-            if !c.enabled {
+            if !c.enabled || !c.may_match(&query) {
                 continue;
             }
             let text = c.shown();
@@ -516,7 +544,7 @@ impl Commands {
                 fuzzy(&query, &text, &mut scratch)
             };
             if let Some((score, hits)) = found {
-                let recent = r.recent.iter().position(|&j| j == i).unwrap_or(usize::MAX);
+                let recent = lately[i];
                 out.push((
                     recent,
                     CommandMatch {
