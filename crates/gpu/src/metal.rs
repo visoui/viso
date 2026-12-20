@@ -2426,12 +2426,26 @@ impl GpuBackend for MetalBackend {
 
     fn destroy_texture(&mut self, id: TextureId) {
         if let Some(t) = self.textures.get(id.into()) {
+            let imported = (t.external.as_ref())
+                .map(|Adopted(surface)| CFRetained::as_ptr(surface).as_ptr().cast_const());
             for &layer in &t.layers {
                 self.retire_queue
                     .retire(ResourceKind::Texture, layer.into(), self.current_epoch);
             }
             self.retire_queue
                 .retire(ResourceKind::Texture, id.into(), self.current_epoch);
+            // A closed video's pool is let go of: the wrapped surfaces kept
+            // are those another imported texture samples now.
+            if let Some(gone) = imported {
+                let live: Vec<*const IOSurfaceRef> = (self.textures.iter())
+                    .filter_map(|t| t.external.as_ref())
+                    .map(|Adopted(surface)| CFRetained::as_ptr(surface).as_ptr().cast_const())
+                    .filter(|&surface| surface != gone)
+                    .collect();
+                self.surface_textures.retain(|(surface, _)| {
+                    live.contains(&CFRetained::as_ptr(surface).as_ptr().cast_const())
+                });
+            }
         }
     }
 

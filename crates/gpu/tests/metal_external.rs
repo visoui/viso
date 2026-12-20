@@ -91,6 +91,19 @@ fn an_imported_surface_is_sampled_in_place_and_another_adopted_into_its_texture(
 }
 
 #[test]
+fn a_destroyed_import_lets_go_of_the_surfaces_it_wrapped() {
+    let mut gpu = MetalBackend::new();
+    let (red, blue) = (surface(4, [0, 0, 255, 255]), surface(4, [255, 0, 0, 255]));
+    let texture = gpu.import_external(&image(&red, 4)).expect("imported");
+    assert!(gpu.adopt_external(texture, &image(&blue, 4)));
+    let held = |s: &IOSurfaceRef| s.retain_count();
+    let (red_held, blue_held) = (held(&red), held(&blue));
+    gpu.destroy_texture(texture);
+    assert!(held(&red) < red_held, "the wrapped red one goes");
+    assert!(held(&blue) < blue_held, "and the blue one");
+}
+
+#[test]
 fn the_cpu_raster_adopts_nothing() {
     let mut gpu = CpuRaster::new();
     let red = surface(4, [0, 0, 255, 255]);
