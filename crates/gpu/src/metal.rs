@@ -302,6 +302,29 @@ impl LibrarySlot {
     }
 }
 
+/// `desc`'s kernel built on `device`, its library compile counted in
+/// `compiles`; `None` where it is not MSL or does not build.
+fn compute_state(
+    device: &ProtocolObject<dyn MTLDevice>,
+    compiles: &AtomicU64,
+    desc: &ComputePipelineDesc,
+) -> Option<MetalCompute> {
+    let ShaderCode::Msl(msl) = desc.code else {
+        return None;
+    };
+    let options = MTLCompileOptions::new();
+    let library = device
+        .newLibraryWithSource_options_error(&NSString::from_str(msl), Some(&options))
+        .ok()?;
+    compiles.fetch_add(1, Ordering::Relaxed);
+    let function = library.newFunctionWithName(&NSString::from_str(desc.entry))?;
+    let state = device
+        .newComputePipelineStateWithFunction_error(&function)
+        .ok()?;
+    let threads = (desc.threads.max(1) as usize).min(state.maxTotalThreadsPerThreadgroup());
+    Some(MetalCompute { state, threads })
+}
+
 /// A standard pipeline's render pipeline state, built by whichever comes
 /// first: a compile worker, or the first draw that binds it.
 struct PipelineBuild {
@@ -2393,22 +2416,30 @@ impl GpuBackend for MetalBackend {
     }
 
     fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId> {
-        let ShaderCode::Msl(msl) = desc.code else {
-            return None;
-        };
-        let options = MTLCompileOptions::new();
-        let library = self
-            .device
-            .newLibraryWithSource_options_error(&NSString::from_str(msl), Some(&options))
-            .ok()?;
-        self.library_compiles.fetch_add(1, Ordering::Relaxed);
-        let function = library.newFunctionWithName(&NSString::from_str(desc.entry))?;
-        let state = self
-            .device
-            .newComputePipelineStateWithFunction_error(&function)
-            .ok()?;
-        let threads = (desc.threads.max(1) as usize).min(state.maxTotalThreadsPerThreadgroup());
-        Some(self.computes.insert(MetalCompute { state, threads }).into())
+        let compute = compute_state(&self.device, &self.library_compiles, desc)?;
+        Some(self.computes.insert(compute).into())
+    }
+
+    fn create_compute_pipelines(
+        &mut self,
+        descs: &[ComputePipelineDesc],
+    ) -> Vec<Option<PipelineId>> {
+        // The device compiles on any thread: each kernel on its own, at once.
+        let (device, compiles) = (&self.device, &self.library_compiles);
+        let built: Vec<Option<MetalCompute>> = std::thread::scope(|scope| {
+            let builds: Vec<_> = descs
+                .iter()
+                .map(|desc| scope.spawn(move || compute_state(device, compiles, desc)))
+                .collect();
+            builds
+                .into_iter()
+                .map(|b| b.join().ok().flatten())
+                .collect()
+        });
+        built
+            .into_iter()
+            .map(|compute| compute.map(|c| self.computes.insert(c).into()))
+            .collect()
     }
 
     fn destroy_compute_pipeline(&mut self, id: PipelineId) {

@@ -4656,25 +4656,10 @@ impl SceneLane {
             if !(caps.compute_dispatch && caps.indirect_draw) {
                 return None;
             }
-            let lang = backend.shader_lang();
-            let mut made = [Kernel::CullRows, Kernel::CullClusters, Kernel::ResetArgs].map(|k| {
-                backend.create_compute_pipeline(&ComputePipelineDesc {
-                    label: k.entry(),
-                    code: k.code(lang)?,
-                    entry: k.entry(),
-                    threads: k.threads(),
-                    writes: k.writes(),
-                })
-            });
-            match made {
-                [Some(rows), Some(clusters), Some(reset)] => Some([rows, clusters, reset]),
-                _ => {
-                    for id in made.iter_mut().filter_map(Option::take) {
-                        backend.destroy_compute_pipeline(id);
-                    }
-                    None
-                }
-            }
+            make_kernels(
+                backend,
+                [Kernel::CullRows, Kernel::CullClusters, Kernel::ResetArgs],
+            )
         })
     }
 
@@ -4707,31 +4692,16 @@ impl SceneLane {
             if !backend.caps().compute_dispatch {
                 return None;
             }
-            let lang = backend.shader_lang();
-            let mut made = [
-                Kernel::SplatKeys,
-                Kernel::RadixCount,
-                Kernel::RadixScan,
-                Kernel::RadixOffsets,
-                Kernel::RadixScatter,
-            ]
-            .map(|k| {
-                backend.create_compute_pipeline(&ComputePipelineDesc {
-                    label: k.entry(),
-                    code: k.code(lang)?,
-                    entry: k.entry(),
-                    threads: k.threads(),
-                    writes: k.writes(),
-                })
-            });
-            if made.iter().all(Option::is_some) {
-                Some(made.map(Option::unwrap))
-            } else {
-                for id in made.iter_mut().filter_map(Option::take) {
-                    backend.destroy_compute_pipeline(id);
-                }
-                None
-            }
+            make_kernels(
+                backend,
+                [
+                    Kernel::SplatKeys,
+                    Kernel::RadixCount,
+                    Kernel::RadixScan,
+                    Kernel::RadixOffsets,
+                    Kernel::RadixScatter,
+                ],
+            )
         })
     }
 
@@ -11165,6 +11135,37 @@ fn stereo_eyes(caps: &viso_gpu::Caps, slot: &Slot, size: [u32; 2]) -> Option<[Ca
     let aspect = size[0] as f32 / size[1] as f32;
     let joint = f.camera.joint(&right, aspect)?;
     Some([f.camera, right, joint])
+}
+
+/// The pipelines of `kernels`, built together, where every one has code in
+/// the backend's language and builds; else none, the built ones let go.
+fn make_kernels<B: GpuBackend, const N: usize>(
+    backend: &mut B,
+    kernels: [Kernel; N],
+) -> Option<[PipelineId; N]> {
+    let lang = backend.shader_lang();
+    let descs = kernels
+        .iter()
+        .map(|k| {
+            Some(ComputePipelineDesc {
+                label: k.entry(),
+                code: k.code(lang)?,
+                entry: k.entry(),
+                threads: k.threads(),
+                writes: k.writes(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let made = backend.create_compute_pipelines(&descs);
+    let built = made.iter().all(Option::is_some);
+    let made: Vec<PipelineId> = made.into_iter().flatten().collect();
+    if built {
+        return made.try_into().ok();
+    }
+    for id in made {
+        backend.destroy_compute_pipeline(id);
+    }
+    None
 }
 
 /// The pipeline `desc` describes, over its program's vertex layout.

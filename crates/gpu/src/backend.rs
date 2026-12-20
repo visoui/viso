@@ -522,6 +522,20 @@ pub trait GpuBackend: 'static {
         None
     }
 
+    /// Creates a pipeline for each of `descs`, as
+    /// [`create_compute_pipeline`](Self::create_compute_pipeline) does, in
+    /// their order; a backend whose compiles run at once on several threads
+    /// builds them so.
+    fn create_compute_pipelines(
+        &mut self,
+        descs: &[ComputePipelineDesc],
+    ) -> Vec<Option<PipelineId>> {
+        descs
+            .iter()
+            .map(|desc| self.create_compute_pipeline(desc))
+            .collect()
+    }
+
     /// Retire a compute pipeline for deferred destruction (see
     /// [`destroy_buffer`](Self::destroy_buffer)).
     fn destroy_compute_pipeline(&mut self, id: PipelineId) {

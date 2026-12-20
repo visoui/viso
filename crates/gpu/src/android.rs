@@ -250,6 +250,13 @@ impl GpuBackend for AndroidBackend {
         each!(self, b => b.create_compute_pipeline(desc))
     }
 
+    fn create_compute_pipelines(
+        &mut self,
+        descs: &[crate::resource::ComputePipelineDesc],
+    ) -> Vec<Option<PipelineId>> {
+        each!(self, b => b.create_compute_pipelines(descs))
+    }
+
     fn create_texture_table(&mut self, sampler: SamplerId) -> Option<BindGroupId> {
         each!(self, b => b.create_texture_table(sampler))
     }
