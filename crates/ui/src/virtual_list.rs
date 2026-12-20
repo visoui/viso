@@ -33,40 +33,44 @@
 /// allocation-free after construction; only `resize` and `splice` touch the
 /// heap.
 ///
+/// The tree sums the measured rows' heights and, beside it, counts the
+/// measured rows; a row not measured is as long as the estimate, so the top
+/// of row `i` is the measured heights before it plus the estimate for each
+/// of the others. A new estimate is a field write, whatever the count.
+///
 /// The sums are kept in `f64`: summed in `f32`, millions of rows that are not
 /// whole pixels drift apart by pixels. Heights go in and offsets come out as
 /// `f32`, the framework's geometry. The tree is the only copy of the heights
 /// (a point query reads one back in O(log n)); rows added or dropped at the
 /// end, or replaced by as many, are a slot or a point update each, and any
 /// other bulk edit turns it back into the heights in place, edits them, and
-/// builds it again, each O(n). Eight bytes and a bit a row.
+/// builds it again, each O(n). Twelve bytes and a bit a row.
 #[derive(Debug, Clone)]
 pub struct HeightTree {
-    /// 1-indexed partial sums; `tree[0]` is unused. Length is `count + 1`.
+    /// 1-indexed partial sums of the measured rows' heights (an unmeasured
+    /// row adds 0); `tree[0]` is unused. Length is `count + 1`.
     tree: Vec<f64>,
+    /// 1-indexed partial counts of the measured rows, beside `tree`.
+    counts: Vec<u32>,
     /// Number of logical items.
     count: usize,
     /// Which rows carry a real measurement (vs the default estimate), a bit
     /// a row.
     measured: Vec<u64>,
-    /// The estimate applied to every unmeasured row.
+    /// The estimate every unmeasured row is as long as.
     default_height: f32,
 }
 
 impl HeightTree {
-    /// A tree of `count` items, every row seeded with `default_height`.
+    /// A tree of `count` items, every row at `default_height`.
     pub fn new(count: usize, default_height: f32) -> Self {
-        let mut tree = Vec::with_capacity(count + 1);
-        tree.push(0.0);
-        tree.resize(count + 1, f64::from(default_height));
-        let mut t = HeightTree {
-            tree,
+        HeightTree {
+            tree: vec![0.0; count + 1],
+            counts: vec![0; count + 1],
             count,
             measured: vec![0; count.div_ceil(64)],
             default_height,
-        };
-        t.build();
-        t
+        }
     }
 
     /// A tree over `heights`, each measured.
@@ -75,6 +79,8 @@ impl HeightTree {
         let mut tree = Vec::with_capacity(count + 1);
         tree.push(0.0);
         tree.extend(heights.iter().map(|&h| f64::from(h)));
+        let mut counts = vec![1; count + 1];
+        counts[0] = 0;
         let mut measured = vec![u64::MAX; count.div_ceil(64)];
         if !count.is_multiple_of(64)
             && let Some(last) = measured.last_mut()
@@ -83,6 +89,7 @@ impl HeightTree {
         }
         let mut t = HeightTree {
             tree,
+            counts,
             count,
             measured,
             default_height: 0.0,
@@ -91,34 +98,33 @@ impl HeightTree {
         t
     }
 
-    /// Turn `tree[1..]`, holding each row's height, into the partial sums in
-    /// place, O(n): each slot adds itself into its parent.
+    /// Turn `tree[1..]` and `counts[1..]`, holding each row's measured height
+    /// and whether it is measured, into the partial sums in place, O(n):
+    /// each slot adds itself into its parent.
     fn build(&mut self) {
         let n = self.count;
         for i in 1..=n {
             let parent = i + i.isolate_lowest_one();
             if parent <= n {
-                let v = self.tree[i];
+                let (v, c) = (self.tree[i], self.counts[i]);
                 self.tree[parent] += v;
+                self.counts[parent] += c;
             }
         }
     }
 
     /// The inverse of [`build`](Self::build): turn the partial sums back into
-    /// each row's height in place, O(n).
+    /// each row's own in place, O(n).
     fn unbuild(&mut self) {
         let n = self.count;
         for i in (1..=n).rev() {
             let parent = i + i.isolate_lowest_one();
             if parent <= n {
-                let v = self.tree[i];
+                let (v, c) = (self.tree[i], self.counts[i]);
                 self.tree[parent] -= v;
+                self.counts[parent] -= c;
             }
         }
-    }
-
-    fn set_measured(&mut self, i: usize) {
-        self.measured[i / 64] |= 1 << (i % 64);
     }
 
     /// Number of logical items.
@@ -139,15 +145,23 @@ impl HeightTree {
         i < self.count && self.measured[i / 64] & (1 << (i % 64)) != 0
     }
 
-    /// [`prefix_sum`](Self::prefix_sum), unrounded.
-    pub(crate) fn prefix(&self, i: usize) -> f64 {
+    /// The measured heights and the measured rows among the first `i`.
+    fn sums(&self, i: usize) -> (f64, u32) {
         let mut i = i.min(self.count);
-        let mut sum = 0.0;
+        let (mut sum, mut measured) = (0.0, 0);
         while i > 0 {
             sum += self.tree[i];
+            measured += self.counts[i];
             i -= i.isolate_lowest_one();
         }
-        sum
+        (sum, measured)
+    }
+
+    /// [`prefix_sum`](Self::prefix_sum), unrounded.
+    pub(crate) fn prefix(&self, i: usize) -> f64 {
+        let i = i.min(self.count);
+        let (sum, measured) = self.sums(i);
+        sum + (i - measured as usize) as f64 * f64::from(self.default_height)
     }
 
     /// The sum of the first `i` item heights — item `i`'s top offset. `i` may be
@@ -156,7 +170,8 @@ impl HeightTree {
         self.prefix(i) as f32
     }
 
-    fn height(&self, i: usize) -> f64 {
+    /// Row `i`'s measured height, as the tree holds it (0 unmeasured).
+    fn held(&self, i: usize) -> f64 {
         // Slot `i + 1` covers the rows after `stop`; the slots below it under
         // the same parent cover all of them but row `i`.
         let at = i + 1;
@@ -168,6 +183,14 @@ impl HeightTree {
             k -= k.isolate_lowest_one();
         }
         value
+    }
+
+    fn height(&self, i: usize) -> f64 {
+        if self.is_measured(i) {
+            self.held(i)
+        } else {
+            f64::from(self.default_height)
+        }
     }
 
     /// Height of item `i`. O(log n).
@@ -191,6 +214,17 @@ impl HeightTree {
         self.prefix(self.count)
     }
 
+    /// Adds `height` to row `i`'s held height and `count` to its measured
+    /// count, in every slot that covers it.
+    fn add(&mut self, i: usize, height: f64, count: i32) {
+        let mut idx = i + 1;
+        while idx <= self.count {
+            self.tree[idx] += height;
+            self.counts[idx] = self.counts[idx].wrapping_add_signed(count);
+            idx += idx.isolate_lowest_one();
+        }
+    }
+
     /// Set item `i`'s height to `h`, marking the row measured. Returns `true`
     /// only when the height actually changed (so callers can skip a no-op
     /// invalidation). O(log n).
@@ -198,17 +232,17 @@ impl HeightTree {
         if i >= self.count {
             return false;
         }
-        self.set_measured(i);
         let old = self.height(i);
+        if !self.is_measured(i) {
+            self.put_measured(i, true);
+            self.add(i, f64::from(h), 1);
+            return old as f32 != h;
+        }
         let delta = f64::from(h) - old;
         if old as f32 == h || delta == 0.0 {
             return false;
         }
-        let mut idx = i + 1;
-        while idx <= self.count {
-            self.tree[idx] += delta;
-            idx += idx.isolate_lowest_one();
-        }
+        self.add(i, delta, 0);
         true
     }
 
@@ -238,15 +272,22 @@ impl HeightTree {
         // so `pos` ends as the largest index with `prefix_sum(pos) <= target` —
         // the top of row `pos` is at or below `target`, so `target` falls in row
         // `pos` (offset = leftover). `<=` (not `<`) is what makes an exact
-        // boundary hit resolve to the row starting there, at offset 0.
+        // boundary hit resolve to the row starting there, at offset 0. The
+        // slot `pos + step` covers exactly `step` rows, those not measured at
+        // the estimate.
+        let estimate = f64::from(self.default_height);
         let mut pos: usize = 0;
         let mut remaining = target;
         let mut step = (self.count + 1).next_power_of_two() >> 1;
         while step > 0 {
             let next = pos + step;
-            if next <= self.count && self.tree[next] <= remaining {
-                pos = next;
-                remaining -= self.tree[next];
+            if next <= self.count {
+                let unmeasured = (step - self.counts[next] as usize) as f64;
+                let mass = self.tree[next] + unmeasured * estimate;
+                if mass <= remaining {
+                    pos = next;
+                    remaining -= mass;
+                }
             }
             step >>= 1;
         }
@@ -259,19 +300,18 @@ impl HeightTree {
         (pos, remaining)
     }
 
-    /// Grow or shrink to `n` items. New rows are seeded with the current
-    /// `default_height` and marked unmeasured; dropped rows are forgotten.
-    /// O(k log n) for the k rows added or O(1) to drop rows.
+    /// Grow or shrink to `n` items. New rows are at the estimate and marked
+    /// unmeasured; dropped rows are forgotten. O(k log n) for the k rows
+    /// added or O(1) to drop rows.
     pub fn resize(&mut self, n: usize) {
         if n == self.count {
             return;
         }
-        let h = f64::from(self.default_height);
         let count = self.count;
         self.splice_with(
             n.min(count),
             count.saturating_sub(n),
-            std::iter::repeat_n(h, n.saturating_sub(count)),
+            std::iter::repeat_n(0.0, n.saturating_sub(count)),
             false,
         );
     }
@@ -294,11 +334,13 @@ impl HeightTree {
         }
         let measured = self.is_measured(from);
         self.unbuild();
-        let rows = &mut self.tree[1..];
+        let (rows, counts) = (&mut self.tree[1..], &mut self.counts[1..]);
         if from < to {
             rows[from..=to].rotate_left(1);
+            counts[from..=to].rotate_left(1);
         } else {
             rows[to..=from].rotate_right(1);
+            counts[to..=from].rotate_right(1);
         }
         self.build();
         let (lo, hi) = (from.min(to), from.max(to));
@@ -336,10 +378,11 @@ impl HeightTree {
     /// Like [`splice`](Self::splice), but the `inserted` items put in are
     /// unmeasured, at the estimate: items whose extents are not known yet.
     pub fn splice_estimated(&mut self, at: usize, removed: usize, inserted: usize) {
-        let h = f64::from(self.default_height);
-        self.splice_with(at, removed, std::iter::repeat_n(h, inserted), false);
+        self.splice_with(at, removed, std::iter::repeat_n(0.0, inserted), false);
     }
 
+    /// Replaces rows `at..at + removed` with rows of `extents` (ignored
+    /// unless `measured`: rows not measured are at the estimate).
     fn splice_with(
         &mut self,
         at: usize,
@@ -350,21 +393,22 @@ impl HeightTree {
         let at = at.min(self.count);
         let end = (at + removed).min(self.count);
         let inserted = extents.len();
+        let held = move |h: f64| if measured { h } else { 0.0 };
         if end == self.count {
             // At the end: the slots before `at` cover none of the rows after
             // it, so the rows go and the new ones come a slot at a time.
             self.tree.truncate(at + 1);
+            self.counts.truncate(at + 1);
             self.count = at;
             self.resize_measured(at);
             for h in extents {
-                self.push(h, measured);
+                self.push(held(h), measured);
             }
             return;
         }
         if end - at == inserted {
             for (k, h) in extents.enumerate() {
-                self.set(at + k, h);
-                self.put_measured(at + k, measured);
+                self.set(at + k, held(h), measured);
             }
             return;
         }
@@ -372,7 +416,11 @@ impl HeightTree {
         let was = |i: usize| bits[i / 64] & (1 << (i % 64)) != 0;
         let tail = self.count - end;
         self.unbuild();
-        self.tree.splice(at + 1..end + 1, extents);
+        self.tree.splice(at + 1..end + 1, extents.map(held));
+        self.counts.splice(
+            at + 1..end + 1,
+            std::iter::repeat_n(u32::from(measured), inserted),
+        );
         let n = self.tree.len() - 1;
         self.count = n;
         self.resize_measured(n);
@@ -385,56 +433,45 @@ impl HeightTree {
         self.build();
     }
 
-    /// Add a row `h` long at the end, measured or not. O(log n): the new
+    /// Add a row at the end holding `h`, measured or not. O(log n): the new
     /// slot holds the rows it covers, the ones before it summed from the
     /// slots already there.
     fn push(&mut self, h: f64, measured: bool) {
         let j = self.count + 1;
         let low = j.isolate_lowest_one();
-        let covered = self.prefix(j - 1) - self.prefix(j - low);
-        self.tree.push(h + covered);
+        let (before, counted) = self.sums(j - 1);
+        let (outside, uncounted) = self.sums(j - low);
+        self.tree.push(h + (before - outside));
+        self.counts
+            .push(u32::from(measured) + (counted - uncounted));
         self.count = j;
         self.resize_measured(j);
         self.put_measured(j - 1, measured);
     }
 
-    /// Make row `i` `h` long. O(log n).
-    fn set(&mut self, i: usize, h: f64) {
-        let delta = h - self.height(i);
-        if delta == 0.0 {
-            return;
+    /// Make row `i` hold `h`, measured or not. O(log n).
+    fn set(&mut self, i: usize, h: f64, measured: bool) {
+        let was = self.is_measured(i);
+        let delta = h - self.held(i);
+        let count = i32::from(measured) - i32::from(was);
+        if delta != 0.0 || count != 0 {
+            self.add(i, delta, count);
         }
-        let mut idx = i + 1;
-        while idx <= self.count {
-            self.tree[idx] += delta;
-            idx += idx.isolate_lowest_one();
-        }
+        self.put_measured(i, measured);
     }
 
-    /// Re-apply a new estimate to every *unmeasured* row (measured rows keep their
-    /// real heights). Used when the running average drifts far enough from the
-    /// current estimate to be worth correcting the not-yet-seen rows. Returns
-    /// `true` if any row changed. O(n): the rows are rewritten, then the tree
-    /// is built from them once, rather than updated row by row.
+    /// Take `new_default` as the estimate of every *unmeasured* row
+    /// (measured rows keep their real heights): when the running average
+    /// drifts far enough from the current estimate to be worth correcting
+    /// the not-yet-seen rows. Returns `true` if any row changed. O(log n):
+    /// the rows not measured read the estimate, so none is rewritten.
     pub fn update_default_height(&mut self, new_default: f32) -> bool {
         if (new_default - self.default_height).abs() < DRIFT_EPSILON {
             return false;
         }
         self.default_height = new_default;
-        if self.measured.iter().all(|&w| w == u64::MAX) && self.count.is_multiple_of(64) {
-            return false;
-        }
-        let new = f64::from(new_default);
-        self.unbuild();
-        let mut changed = false;
-        for i in 0..self.count {
-            if !self.is_measured(i) && self.tree[i + 1] != new {
-                self.tree[i + 1] = new;
-                changed = true;
-            }
-        }
-        self.build();
-        changed
+        let (_, measured) = self.sums(self.count);
+        (measured as usize) < self.count
     }
 }
 
