@@ -1498,9 +1498,8 @@ impl Buffer {
         match unit {
             Unit::Word if self.look.secure => (TextOffset(0), TextOffset(text.len())),
             Unit::Word => {
-                let bounds: Vec<TextOffset> = Segmenter::new(text).word_boundaries().collect();
-                let segments: Vec<(usize, usize)> =
-                    bounds.windows(2).map(|w| (w[0].0, w[1].0)).collect();
+                // At the end, the last paragraph's segments, as the text's.
+                let segments = paragraph_words(text, at.min(text.len().saturating_sub(1)));
                 let range = segments
                     .iter()
                     .copied()
@@ -1787,7 +1786,16 @@ impl Buffer {
         });
         if state.focused {
             let (start, end) = sel.logical_range();
-            for (row, line) in layout.lines.iter().enumerate() {
+            // Only the lines the selection reaches draw any of it.
+            let first = if start == end {
+                layout.lines.len()
+            } else {
+                layout.lines.partition_point(|l| l.logical_range.1 < start)
+            };
+            for (row, line) in layout.lines.iter().enumerate().skip(first) {
+                if line.logical_range.0 > end {
+                    break;
+                }
                 let (y, lh) = layout.row_box(row);
                 for piece in sel.fragments(line) {
                     marks.selection.push(Rect {
@@ -1947,23 +1955,55 @@ fn is_word(segment: &str) -> bool {
     segment.chars().any(|c| c.is_alphanumeric() || c == '_')
 }
 
+/// The word segments of the paragraph holding `at`, its break included, as
+/// byte ranges of `text`. Words always part at a line break (UAX #29 WB3a
+/// and WB3b), so a paragraph segments alone as it does in the whole text.
+/// `at` is any byte offset, a character boundary or not.
+fn paragraph_words(text: &str, at: usize) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let start = bytes[..at]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let end = bytes[at..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(bytes.len(), |i| at + i + 1);
+    let bounds: Vec<usize> = Segmenter::new(&text[start..end])
+        .word_boundaries()
+        .map(|b| start + b.0)
+        .collect();
+    bounds.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
 /// The start of the word before `at`, or the text's start.
 fn word_start_before(text: &str, at: usize) -> usize {
-    let bounds: Vec<TextOffset> = Segmenter::new(text).word_boundaries().collect();
-    bounds
-        .windows(2)
-        .rev()
-        .find(|w| w[0].0 < at && is_word(&text[w[0].0..w[1].0]))
-        .map_or(0, |w| w[0].0)
+    let mut probe = at;
+    while probe > 0 {
+        let words = paragraph_words(text, probe - 1);
+        if let Some(&(start, _)) = words
+            .iter()
+            .rev()
+            .find(|&&(a, b)| a < at && is_word(&text[a..b]))
+        {
+            return start;
+        }
+        probe = words.first().map_or(0, |&(a, _)| a);
+    }
+    0
 }
 
 /// The end of the word after `at`, or the text's end.
 fn word_end_after(text: &str, at: usize) -> usize {
-    let bounds: Vec<TextOffset> = Segmenter::new(text).word_boundaries().collect();
-    bounds
-        .windows(2)
-        .find(|w| w[1].0 > at && is_word(&text[w[0].0..w[1].0]))
-        .map_or(text.len(), |w| w[1].0)
+    let mut probe = at;
+    while probe < text.len() {
+        let words = paragraph_words(text, probe);
+        if let Some(&(_, end)) = words.iter().find(|&&(a, b)| b > at && is_word(&text[a..b])) {
+            return end;
+        }
+        probe = words.last().map_or(text.len(), |&(_, b)| b);
+    }
+    text.len()
 }
 
 /// The start of the paragraph holding `at`.
@@ -2272,6 +2312,56 @@ mod tests {
     use super::*;
     use viso_text::bidi::{BaseDirection, BidiInfo};
     use viso_text::{CaretAffinity, FontFaceId, ShapedGlyph, ShapedRun};
+
+    #[test]
+    fn word_reaches_by_paragraph_match_the_whole_text() {
+        const PIECES: &[&str] = &[
+            "ab", " ", "\n", "\r\n", ".", "can't", "中文", "12", "a.b", "  ", "_x", "é",
+        ];
+        let mut seed = 0x2545_f491_u32;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        for _ in 0..200 {
+            let text: String = (0..next(16)).map(|_| PIECES[next(PIECES.len())]).collect();
+            let bounds: Vec<usize> = Segmenter::new(&text)
+                .word_boundaries()
+                .map(|b| b.0)
+                .collect();
+            let segments: Vec<(usize, usize)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
+            for at in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                let before = segments
+                    .iter()
+                    .rev()
+                    .find(|&&(a, b)| a < at && is_word(&text[a..b]))
+                    .map_or(0, |w| w.0);
+                let after = segments
+                    .iter()
+                    .find(|&&(a, b)| b > at && is_word(&text[a..b]))
+                    .map_or(text.len(), |w| w.1);
+                assert_eq!(word_start_before(&text, at), before, "{text:?} at {at}");
+                assert_eq!(word_end_after(&text, at), after, "{text:?} at {at}");
+                let holding = segments
+                    .iter()
+                    .copied()
+                    .find(|&(a, b)| a <= at && at < b)
+                    .or_else(|| segments.last().copied())
+                    .unwrap_or((at, at));
+                let clamped = at.min(text.len().saturating_sub(1));
+                let words = paragraph_words(&text, clamped);
+                let by_paragraph = words
+                    .iter()
+                    .copied()
+                    .find(|&(a, b)| a <= at && at < b)
+                    .or_else(|| words.last().copied())
+                    .unwrap_or((at, at));
+                assert_eq!(by_paragraph, holding, "{text:?} at {at}");
+            }
+        }
+    }
 
     fn buf(text: &str, cursor: usize) -> Buffer {
         let mut b = Buffer::with_text(text);
