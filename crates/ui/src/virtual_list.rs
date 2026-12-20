@@ -747,8 +747,9 @@ pub struct VirtualListState {
     across_seen: Option<AcrossView>,
     /// Reused: the mounted rows handed to the across watch.
     across_rows: Vec<(usize, NodeId)>,
-    /// How far measuring moved the row at the viewport's start since the
-    /// last reconcile, which scrolls by as much so that row holds still.
+    /// The part of a device pixel measuring moved the row at the viewport's
+    /// start by since the last reconcile, past what moved the canvas on:
+    /// the viewport scrolls by as much so that row holds still.
     scroll_shift: f32,
 }
 
@@ -1100,10 +1101,12 @@ impl VirtualListState {
     }
 
     /// Keep the places about the viewport small: move the canvas on under a
-    /// viewport scrolled [`FAR`] along it, or back under one near its start,
-    /// and the viewport and the rows mounted by as much, so nothing on screen
-    /// moves; or, given `seek`, a distance from the whole content's start,
-    /// scroll there at once.
+    /// viewport scrolled [`FAR`] along it, or back under one near its start
+    /// (where a canvas that rows measured above the viewport moved on would
+    /// leave the start out of reach, or show a gap before it), and the
+    /// viewport and the rows mounted by as much, so nothing on screen moves;
+    /// or, given `seek`, a distance from the whole content's start, scroll
+    /// there at once.
     fn reorigin(&mut self, viewport: NodeId, seek: Option<f64>, cx: &mut StructureCx<'_>) {
         let axis = self.axis;
         let origin = self.flow.origin();
@@ -1114,14 +1117,16 @@ impl VirtualListState {
         let at =
             seek.unwrap_or_else(|| origin + f64::from(cx.store.scroll_distance(viewport, axis)));
         let along = at - origin;
+        let view = f64::from(cx.store.bounds_main(viewport, axis));
+        let near = along < 2.0 * view + (-origin).max(0.0);
         let to = if !far {
-            0.0
-        } else if along > FAR || (origin > 0.0 && along < FAR / 4.0) {
+            if near { 0.0 } else { origin }
+        } else if along > FAR || (origin > 0.0 && along < FAR / 4.0) || (origin < 0.0 && near) {
             (at - FAR / 2.0).floor().max(0.0)
         } else {
             origin
         };
-        let told = far.then_some((to, whole));
+        let told = (far || to != 0.0).then_some((to, whole));
         if cx.store.far_told(viewport, axis) != told {
             cx.store.set_far(viewport, axis, told);
         }
@@ -1847,8 +1852,9 @@ fn reconcile_one(viewport: NodeId, state: &mut VirtualListState, cx: &mut Struct
     if let Some(aim) = cx.store.take_snap_aim(viewport) {
         state.aim_snap(viewport, aim, cx);
     }
-    // Rows measured above the viewport's start moved the row there: follow
-    // it, so what the viewport shows holds still.
+    // Rows measured above the viewport's start moved the row there by a
+    // part of a pixel past what moved the canvas on: follow it, so what the
+    // viewport shows holds still.
     let shift = std::mem::take(&mut state.scroll_shift);
     if shift != 0.0 && state.reveal.is_none() && cx.store.scroll_distance(viewport, axis) > 0.0 {
         cx.store.shift_scroll(viewport, axis, shift);
@@ -2045,6 +2051,7 @@ pub fn unsettled(store: &NodeStore, lists: &VirtualLists) -> bool {
 /// Returns the number of lists whose height model changed.
 pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32 {
     let mut changed = 0;
+    let scale = f64::from(store.device_scale()).max(1e-3);
     for slot in &mut lists.lists {
         let Some((viewport, state)) = slot.as_mut() else {
             continue;
@@ -2093,20 +2100,27 @@ pub fn absorb_measurements(store: &NodeStore, lists: &mut VirtualLists) -> u32 {
                 any = true;
             }
         }
-        // Re-estimate not-yet-seen rows from the refreshed running mean.
-        if fresh
-            && state
-                .flow
-                .update_default_height(state.height_cache.estimate())
-        {
+        // Re-estimate not-yet-seen rows from the refreshed running mean, on
+        // the device pixel grid, so rows measured on it place the rows after
+        // them on it too.
+        let estimate = (f64::from(state.height_cache.estimate()) * scale).round() / scale;
+        if fresh && state.flow.update_default_height(estimate as f32) {
             any = true;
         }
         state
             .flow
             .settle(scroll + REACH * store.bounds_main(*viewport, axis));
         if any {
+            // Rows measured above the viewport's start moved the row there:
+            // the canvas starts on by the whole device pixels of it, so that
+            // row and every one after it keep their places, and the viewport
+            // scrolls by the rest. The canvas keeps to the pixel grid, so a
+            // row pinned at the viewport's start lands on it.
             if let Some((first, top)) = anchor {
-                state.scroll_shift += state.flow.top(first) - top;
+                let moved = f64::from(state.flow.top(first) - top);
+                let on = (moved * scale).round() / scale;
+                state.flow.set_origin(state.flow.origin() + on);
+                state.scroll_shift += (moved - on) as f32;
             }
             state.dirty_data = true;
             changed += 1;
@@ -4056,8 +4070,8 @@ mod tests {
 
     #[test]
     fn a_tailing_list_stays_at_its_end_as_its_rows_measure_taller() {
-        // Estimated 30 but 50 tall: rows measured above the start shift the
-        // scroll to hold what shows, and the end moves with them.
+        // Estimated 30 but 50 tall: rows measured above the start move the
+        // canvas on to hold what shows, and the end moves with them.
         let mut h = ListHarness::new_with_body(40, 30.0, 50.0, 2, 200.0);
         h.store.set_scroll_tail(h.viewport, true);
         for _ in 0..90 {
@@ -4066,10 +4080,64 @@ mod tests {
                 .tick_scroll_motion(std::time::Duration::from_millis(16));
         }
         h.frame();
-        let (_, end) = h.store.scroll_span(h.viewport, Axis::Column);
-        assert_eq!(h.store.scroll_distance(h.viewport, Axis::Column), end);
+        let (at, _, end) = h.store.whole_scroll(h.viewport, Axis::Column);
+        assert_eq!(at, end);
         assert_eq!(end, 40.0 * 50.0 - 200.0, "every row it shows measured");
         assert!(h.host_of(39).is_some(), "the last row shows");
+    }
+
+    #[test]
+    fn rows_measured_above_while_scrolling_up_leave_the_rows_below_in_place() {
+        // Rows of many heights: scrolling up mounts rows above the start that
+        // measure other than the estimate; the canvas moves on, so the rows on
+        // screen keep their places and the viewport holds still.
+        let mut h =
+            ListHarness::with_bodies(2000, 30.0, |i| 20.0 + (i % 7) as f32 * 10.0, 2, 300.0);
+        h.frame();
+        h.state_mut().scroll_to_index(1000);
+        for _ in 0..3 {
+            h.frame();
+        }
+        let mut moved = 0;
+        for _ in 0..40 {
+            h.store.scroll_by(h.viewport, Vec2 { x: 0.0, y: -40.0 });
+            let scroll = h.store.scroll_distance(h.viewport, Axis::Column);
+            let before: Vec<(usize, f32, f32)> = h
+                .state()
+                .mounted
+                .iter()
+                .map(|m| (m.logical_index, m.item_top - scroll, m.item_top))
+                .collect();
+            h.frame();
+            h.frame();
+            let scroll = h.store.scroll_distance(h.viewport, Axis::Column);
+            let first = h.state().flow.window(scroll, 0.0, 0).0;
+            for (row, shown, top) in before {
+                let Some(m) = h.state().mounted.iter().find(|m| m.logical_index == row) else {
+                    continue;
+                };
+                if row >= first {
+                    assert_eq!(m.item_top - scroll, shown, "row {row} holds still");
+                }
+                if m.item_top != top {
+                    moved += 1;
+                }
+            }
+        }
+        assert!(moved <= 4, "{moved} rows re-placed");
+        // Near the start the canvas moves back under its first row, which
+        // the viewport reaches at its start.
+        for _ in 0..400 {
+            h.store.scroll_by(h.viewport, Vec2 { x: 0.0, y: -150.0 });
+            h.frame();
+        }
+        h.frame();
+        assert_eq!(h.state().flow.origin(), 0.0);
+        assert_eq!(h.store.scroll_distance(h.viewport, Axis::Column), 0.0);
+        assert_eq!(h.store.whole_scroll(h.viewport, Axis::Column).0, 0.0);
+        let first = h.state().mounted.iter().find(|m| m.logical_index == 0);
+        assert_eq!(first.map(|m| m.item_top), Some(0.0));
+        assert!(!h.store.is_far(h.viewport, Axis::Column));
     }
 
     #[test]
