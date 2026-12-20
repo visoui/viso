@@ -81,6 +81,13 @@ impl Layers {
 
     /// Forgets the slot `index`, freed or reused.
     pub(crate) fn forget(&mut self, index: u32) {
+        if self.nodes.is_empty()
+            && self.traps.is_empty()
+            && self.light.is_empty()
+            && self.heard_by.is_empty()
+        {
+            return;
+        }
         self.nodes.retain(|n| n.index() != index);
         self.traps.retain(|t| t.layer.index() != index);
         self.light.retain(|n| n.index() != index);
@@ -89,7 +96,7 @@ impl Layers {
     }
 
     #[inline]
-    fn holds(&self, index: u32) -> bool {
+    pub(crate) fn holds(&self, index: u32) -> bool {
         self.nodes.iter().any(|n| n.index() == index)
     }
 }
@@ -120,9 +127,14 @@ impl NodeStore {
     /// laid out now.
     #[inline]
     pub(crate) fn skips_layer(&self, index: u32) -> bool {
-        !self.layers.nodes.is_empty()
-            && self.layers.laying != Some(index)
-            && self.layers.holds(index)
+        self.layers.laying != Some(index) && self.layer_at(index)
+    }
+
+    /// Whether the slot `index` is a layer: every layer is an overlay, so
+    /// only an overlay's slot is looked for among them.
+    #[inline]
+    fn layer_at(&self, index: u32) -> bool {
+        !self.layers.nodes.is_empty() && self.overlay_at(index) && self.layers.holds(index)
     }
 
     /// Whether `id` is redone alone: a layer, which moves no sibling.
@@ -133,7 +145,7 @@ impl NodeStore {
     /// [`redone_alone`](Self::redone_alone) by slot.
     #[inline]
     pub(crate) fn redone_alone_at(&self, index: crate::node::NodeIndex) -> bool {
-        !self.layers.nodes.is_empty() && self.layers.holds(index.get())
+        self.layer_at(index.get())
     }
 
     /// Lays out every layer under `root` over `surface`, outer layers first.

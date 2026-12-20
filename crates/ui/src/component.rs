@@ -6501,6 +6501,12 @@ impl NodeStore {
         self.flags[self.arena.slot(id)].has(NodeFlags::OVERLAY)
     }
 
+    /// [`is_overlay`](Self::is_overlay) by slot.
+    #[inline]
+    pub(crate) fn overlay_at(&self, index: u32) -> bool {
+        self.flags[index as usize].has(NodeFlags::OVERLAY)
+    }
+
     /// Set whether a node (and its subtree) paints in the top layer. A
     /// live-guarded write, so a stale handle is a no-op.
     ///
@@ -6513,6 +6519,9 @@ impl NodeStore {
         if !self.arena.is_live(id) {
             return;
         }
+        // A layer stays an overlay: its slot is looked for among the layers
+        // only when it is one.
+        let overlay = overlay || self.layers.holds(id.index());
         self.flags[self.arena.slot(id)].set(NodeFlags::OVERLAY, overlay);
         self.rejoin_above(id);
         self.mark_dirty(id, DirtyClass::PAINT);
