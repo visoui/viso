@@ -14,6 +14,7 @@
 //! caller passed in). The proc-macros and the hot-reload planner are thin callers
 //! over these three functions; none re-implements a stage.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -800,7 +801,7 @@ fn imported_modules(cu: &CompilationUnit, module: &[String], siblings: &Siblings
         let Some((file, source)) = siblings.source(&path) else {
             continue;
         };
-        let parse = parse_entry(&tokenize(&source), &source, Entry::CompilationUnit);
+        let parse = parsed_sibling(&path, &source);
         let root = SyntaxNode::new_root(parse.root.clone());
         if let Some(unit) = CompilationUnit::cast(root) {
             let mut next: Vec<_> = imports_of(&unit).map(|(path, _)| (path, via)).collect();
@@ -817,6 +818,39 @@ fn imported_modules(cu: &CompilationUnit, module: &[String], siblings: &Siblings
         });
     }
     out
+}
+
+/// How many imported modules' parses a thread keeps for its next compiles.
+const PARSES_KEPT: usize = 128;
+
+thread_local! {
+    /// The imported modules this thread parsed lately, each with its source,
+    /// the latest last: a hot reload, the language server and a crate's
+    /// `view!`s compile the same imports again and again.
+    static PARSED: RefCell<Vec<(Vec<String>, String, Parse)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The parse of `source`, the imported module `module`: the one this thread
+/// made of the same text, or a new one.
+fn parsed_sibling(module: &[String], source: &str) -> Parse {
+    PARSED.with_borrow_mut(|kept| {
+        if let Some(at) = kept
+            .iter()
+            .rposition(|(m, text, _)| m == module && text == source)
+        {
+            let entry = kept.remove(at);
+            let parse = entry.2.clone();
+            kept.push(entry);
+            return parse;
+        }
+        let parse = parse_entry(&tokenize(source), source, Entry::CompilationUnit);
+        kept.retain(|(m, ..)| m != module);
+        if kept.len() >= PARSES_KEPT {
+            kept.remove(0);
+        }
+        kept.push((module.to_vec(), source.to_owned(), parse.clone()));
+        parse
+    })
 }
 
 /// The module path each import of `cu` names, with the import's span.
