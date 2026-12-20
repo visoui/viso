@@ -198,8 +198,10 @@ fn the_separator_and_enter_turn_what_is_typed_into_tags() {
     let app = run(&[]);
     assert_eq!(chips(&app), ["rust"]);
     let at = field(&app);
+    let rust = find(&app, CHIP, "rust");
     let app = run(&[click(at), typed("ui,")]);
     assert_eq!(chips(&app), ["rust", "ui"]);
+    assert_eq!(find(&app, CHIP, "rust"), rust, "the chip before stays");
     assert!(marked(&app, 0), "written back");
     assert!(marked(&app, 2), "reported");
     let app = run(&[click(at), typed("web"), key(Key::Enter)]);

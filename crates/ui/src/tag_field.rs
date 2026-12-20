@@ -136,6 +136,8 @@ struct TagState {
     root: NodeId,
     field: NodeId,
     tags: RefCell<Vec<String>>,
+    /// The chips shown, a tag each, and the tags they show.
+    chips: RefCell<Vec<(NodeId, String)>>,
     /// What the field holds.
     typed: RefCell<String>,
     /// The text the field was given, whose change it does not take as
@@ -198,6 +200,14 @@ impl TagState {
         }
     }
 
+    /// Remove the tag chip `chip` shows, the focus back in the field.
+    fn remove_chip(&self, ev: &mut EventCx<'_>, chip: NodeId) {
+        let at = self.chips.borrow().iter().position(|&(c, _)| c == chip);
+        if let Some(at) = at {
+            self.remove(ev, at);
+        }
+    }
+
     /// Remove tag `at`, the focus back in the field.
     fn remove(&self, ev: &mut EventCx<'_>, at: usize) {
         let removed = {
@@ -243,28 +253,45 @@ impl TagState {
         }
     }
 
-    /// Free the chips and build one a tag before the field.
+    /// Show a chip a tag before the field: the chips of the tags before and
+    /// after a change stay, those between are freed and built anew.
     fn show(this: &Rc<TagState>, s: &mut StructureCx<'_>) {
+        let tags = this.tags.borrow();
+        let mut chips = this.chips.borrow_mut();
+        let same = |c: &(NodeId, String), t: &String| c.1 == *t;
+        let mut prefix = 0;
+        while prefix < chips.len().min(tags.len()) && same(&chips[prefix], &tags[prefix]) {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix < (chips.len() - prefix).min(tags.len() - prefix)
+            && same(
+                &chips[chips.len() - 1 - suffix],
+                &tags[tags.len() - 1 - suffix],
+            )
+        {
+            suffix += 1;
+        }
+        let (gone, fresh) = (prefix..chips.len() - suffix, prefix..tags.len() - suffix);
+        if gone.is_empty() && fresh.is_empty() {
+            return;
+        }
         let mut scratch = Vec::new();
-        let old: Vec<NodeId> = s
-            .store
-            .arena()
-            .children(this.root)
-            .filter(|&c| c != this.field)
-            .collect();
-        for c in old {
+        for &(c, _) in &chips[gone.clone()] {
             s.store.free_tree(c, s.effects, &mut scratch);
         }
-        let tags = this.tags.borrow().clone();
-        for (i, tag) in tags.iter().enumerate() {
+        let before = chips.get(gone.end).map_or(this.field, |&(c, _)| c);
+        let mut built = Vec::with_capacity(fresh.len());
+        for tag in &tags[fresh] {
             let node = {
                 let mut b = BuildCx::with_parent(s.store, s.states, s.bindings, this.root);
-                chip(&mut b, this, i, tag)
+                chip(&mut b, this, tag)
             };
             s.store.arena_detach(node);
-            s.store
-                .arena_insert_before(this.root, node, Some(this.field));
+            s.store.arena_insert_before(this.root, node, Some(before));
+            built.push((node, tag.clone()));
         }
+        chips.splice(gone, built);
         s.store.mark_dirty(
             this.root,
             DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT | DirtyClass::SEMANTICS,
@@ -272,8 +299,8 @@ impl TagState {
     }
 }
 
-/// Tag `at`'s chip: its tag on a body with a cross that removes it.
-fn chip(cx: &mut BuildCx<'_>, state: &Rc<TagState>, at: usize, tag: &str) -> NodeId {
+/// A tag's chip: its tag on a body with a cross that removes it.
+fn chip(cx: &mut BuildCx<'_>, state: &Rc<TagState>, tag: &str) -> NodeId {
     let node = cx.leaf(LeafStyle {
         size: Sizing {
             width: Length::Fit,
@@ -291,6 +318,7 @@ fn chip(cx: &mut BuildCx<'_>, state: &Rc<TagState>, at: usize, tag: &str) -> Nod
     );
     cx.semantics(node, Semantics::role(Role::Button).with_label(tag));
     cx.focusable(node, true);
+    let id = node.id();
     let s = Rc::clone(state);
     cx.on_pointer(node, move |ev| {
         let Some(&p) = ev.pointer() else { return };
@@ -299,7 +327,7 @@ fn chip(cx: &mut BuildCx<'_>, state: &Rc<TagState>, at: usize, tag: &str) -> Nod
             && ev.removes_at(p.x, p.y)
         {
             ev.stop_propagation();
-            s.remove(ev, at);
+            s.remove_chip(ev, id);
         }
     });
     let s = Rc::clone(state);
@@ -310,7 +338,7 @@ fn chip(cx: &mut BuildCx<'_>, state: &Rc<TagState>, at: usize, tag: &str) -> Nod
             && matches!(k.key, Key::Delete | Key::Backspace)
         {
             ev.stop_propagation();
-            s.remove(ev, at);
+            s.remove_chip(ev, id);
         }
     });
     node.id()
@@ -380,6 +408,7 @@ impl TagFieldParts {
             root: root.id(),
             field: field.id(),
             tags: RefCell::new(tags),
+            chips: RefCell::new(Vec::new()),
             typed: RefCell::new(String::new()),
             echo: RefCell::new(None),
             revision,
