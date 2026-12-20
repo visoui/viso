@@ -486,12 +486,37 @@ fn paint_at(spans: &[PaintSpan], at: usize) -> u16 {
     }
 }
 
-/// The inline x, in em, of the caret stop of `run` at or before `at`.
-fn run_x(run: &VisualRun, at: TextOffset) -> f32 {
-    run.caret_stops()
-        .take_while(|stop| stop.offset <= at)
-        .last()
-        .map_or(run.visual_inline_range.0, |stop| stop.inline_x)
+/// The inline x, in em, of the caret stop of a run at or before an offset,
+/// read walking the run's stops forward: offsets asked in order cost one
+/// walk of the run between them.
+struct RunX<'a> {
+    run: &'a VisualRun,
+    stops: std::iter::Peekable<viso_text::paragraph::CaretStops<'a>>,
+    /// The last offset asked, and the x of the stop at or before it.
+    at: TextOffset,
+    x: f32,
+}
+
+impl<'a> RunX<'a> {
+    fn new(run: &'a VisualRun) -> RunX<'a> {
+        RunX {
+            run,
+            stops: run.caret_stops().peekable(),
+            at: TextOffset(0),
+            x: run.visual_inline_range.0,
+        }
+    }
+
+    fn at(&mut self, at: TextOffset) -> f32 {
+        if at < self.at {
+            *self = RunX::new(self.run);
+        }
+        self.at = at;
+        while let Some(stop) = self.stops.next_if(|stop| stop.offset <= at) {
+            self.x = stop.inline_x;
+        }
+        self.x
+    }
 }
 
 /// How one style of a text sits on its lines, in logical pixels.
@@ -2029,13 +2054,14 @@ impl TextShaper {
                     continue;
                 }
                 let first = paint.partition_point(|span| span.end as usize <= from.0);
+                let mut run_x = RunX::new(run);
                 for span in paint[first..]
                     .iter()
                     .take_while(|span| (span.start as usize) < to.0)
                 {
                     let start = TextOffset(from.0.max(span.start as usize));
                     let end = TextOffset(to.0.min(span.end as usize));
-                    let (a, b) = (run_x(run, start), run_x(run, end));
+                    let (a, b) = (run_x.at(start), run_x.at(end));
                     let x = offset + a.min(b) * size;
                     let w = (a - b).abs() * size;
                     let metrics = &look.metrics;
