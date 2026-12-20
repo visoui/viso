@@ -123,6 +123,8 @@ impl AccessBridge {
                 wanted: &self.wanted,
                 changed: &mut changed,
                 derived: 0,
+                gone: Vec::new(),
+                listed: std::collections::HashSet::new(),
             };
             sync.targets.clear();
             sync.visit(root, None, store.inert(root), true, false);
@@ -143,8 +145,11 @@ impl AccessBridge {
                 wanted: &self.wanted,
                 changed: &mut changed,
                 derived: 0,
+                gone: Vec::new(),
+                listed: std::collections::HashSet::new(),
             };
             sync.visit(root, None, store.inert(root), false, false);
+            sync.drop_gone();
             #[cfg(test)]
             {
                 self.derived = sync.derived;
@@ -455,6 +460,10 @@ struct Sync<'a> {
     wanted: &'a SlotMap<u32, bool>,
     changed: &'a mut Vec<AccessNode>,
     derived: u32,
+    /// The children a re-derived node no longer reads, and every child the
+    /// re-derived nodes read: one read elsewhere now moved there, and stays.
+    gone: Vec<SemanticsId>,
+    listed: std::collections::HashSet<SemanticsId>,
 }
 
 impl Sync<'_> {
@@ -498,19 +507,14 @@ impl Sync<'_> {
             children.push(node.id);
             self.publish(node, (id, Some(link)));
         }
-        if self.before.is_none()
-            && let Some(old) = self.published.get(&own)
-            && old.children != children
-        {
-            let gone: Vec<SemanticsId> = old
-                .children
-                .iter()
-                .filter(|c| !children.contains(c))
-                .copied()
-                .collect();
-            for child in gone {
-                self.unpublish(child);
+        if self.before.is_none() {
+            if let Some(old) = self.published.get(&own)
+                && old.children != children
+            {
+                let gone = old.children.iter().filter(|c| !children.contains(c));
+                self.gone.extend(gone);
             }
+            self.listed.extend(children.iter().copied());
         }
         let node = self.node(row, Some(above), id == self.root, scrolled, children);
         self.publish(node, (id, None));
@@ -554,9 +558,20 @@ impl Sync<'_> {
         self.published.insert(node.id, node);
     }
 
+    /// Take what the re-derived nodes no longer read out of what is
+    /// published, but for what another of them reads now.
+    fn drop_gone(&mut self) {
+        for id in std::mem::take(&mut self.gone) {
+            self.unpublish(id);
+        }
+    }
+
     /// Take `id` and its published subtree out of what is published: the
-    /// tree no longer reads them.
+    /// tree no longer reads them, unless a re-derived node reads one now.
     fn unpublish(&mut self, id: SemanticsId) {
+        if self.listed.contains(&id) {
+            return;
+        }
         self.targets.remove(&id);
         if let Some(node) = self.published.remove(&id) {
             for child in node.children {
@@ -1265,6 +1280,28 @@ mod tests {
                 "put back",
                 Box::new(|s| {
                     s.arena_insert_before(groups[3], leaves[3][4], Some(leaves[3][0]));
+                    relayout(s);
+                }),
+            ),
+            (
+                "a leaf moved to a group read before its own",
+                Box::new(|s| {
+                    s.arena_detach(leaves[2][0]);
+                    s.arena_insert_before(groups[0], leaves[2][0], None);
+                    for group in [groups[0], groups[2]] {
+                        s.mark_dirty(group, DirtyClass::STRUCTURE | DirtyClass::LAYOUT);
+                    }
+                    relayout(s);
+                }),
+            ),
+            (
+                "and back to the group read after",
+                Box::new(|s| {
+                    s.arena_detach(leaves[2][0]);
+                    s.arena_insert_before(groups[2], leaves[2][0], Some(leaves[2][1]));
+                    for group in [groups[0], groups[2]] {
+                        s.mark_dirty(group, DirtyClass::STRUCTURE | DirtyClass::LAYOUT);
+                    }
                     relayout(s);
                 }),
             ),
