@@ -503,12 +503,15 @@ impl Parts {
             }
         }
         let mut m = self.model.borrow_mut();
+        // Each card's node found once, not by a walk of them all per card.
+        let node: std::collections::HashMap<CardId, NodeId> =
+            m.cards.iter().map(|n| (n.id, n.node)).collect();
         for col in &m.columns {
             let count = col.cards.len() as u32;
-            for (i, &card) in col.cards.iter().enumerate() {
-                if let Some(nodes) = m.nodes(card) {
+            for (i, card) in col.cards.iter().enumerate() {
+                if let Some(&node) = node.get(card) {
                     let state = SemanticState::default().with_position(i as u32 + 1, count);
-                    s.store.set_semantic_state(nodes.node, state);
+                    s.store.set_semantic_state(node, state);
                 }
             }
         }
