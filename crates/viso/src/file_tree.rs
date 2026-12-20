@@ -10,6 +10,7 @@
 //! `label` build the tree again. An entry whose folder is not among the
 //! entries is not shown.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -48,6 +49,15 @@ struct Shown {
     handle: Option<FileTreeHandle>,
     node: Option<NodeId>,
     events: Option<WidgetEvents>,
+    /// What the tree last reported, so the view handing it back sets nothing.
+    told: Rc<RefCell<Told>>,
+}
+
+/// The keys a tree reported as the user changed them.
+#[derive(Default)]
+struct Told {
+    selected: Option<Vec<NodeKey>>,
+    open: Option<Vec<NodeKey>>,
 }
 
 impl Shown {
@@ -68,14 +78,16 @@ impl Shown {
         }
         if let Some(events) = self.events.clone() {
             if events.handles(SELECTED_CHANGED) {
-                let events = events.clone();
+                let (events, told) = (events.clone(), Rc::clone(&self.told));
                 tree = tree.on_select(move |ev, keys| {
+                    told.borrow_mut().selected = Some(keys.to_vec());
                     events.fire(ev, SELECTED_CHANGED, key_list(keys));
                 });
             }
             if events.handles(OPEN_CHANGED) {
-                let events = events.clone();
+                let (events, told) = (events.clone(), Rc::clone(&self.told));
                 tree = tree.on_open(move |ev, keys| {
+                    told.borrow_mut().open = Some(keys.to_vec());
                     events.fire(ev, OPEN_CHANGED, key_list(keys));
                 });
             }
@@ -134,22 +146,22 @@ fn key_list(keys: &[NodeKey]) -> Value {
 
 /// One `TreeEntry`: its key, label, folder's key, whether it is a folder and
 /// whether its entries are here.
-struct Entry {
+struct Entry<'a> {
     key: i64,
-    label: String,
+    label: &'a str,
     parent: Option<i64>,
     folder: bool,
     loaded: bool,
 }
 
-fn entry(value: &Value) -> Option<Entry> {
+fn entry(value: &Value) -> Option<Entry<'_>> {
     let [key, label, parent, folder, loaded] = value.fields()? else {
         return None;
     };
     let truth = |v: &Value| v.as_int().is_some_and(|n| n != 0);
     Some(Entry {
         key: key.as_int()?,
-        label: label.as_str().unwrap_or_default().to_owned(),
+        label: label.as_str().unwrap_or_default(),
         parent: parent.as_int(),
         folder: truth(folder),
         loaded: truth(loaded),
@@ -196,7 +208,7 @@ pub(crate) fn roots(entries: &Value) -> Vec<TreeNode> {
     for &i in order.iter().rev() {
         let row = &rows[i];
         let key = NodeKey(row.key as u64);
-        let label = row.label.as_str();
+        let label = row.label;
         built[i] = Some(if !row.folder {
             TreeNode::file(key, label)
         } else if !row.loaded && kids[i].is_empty() {
@@ -219,6 +231,10 @@ impl RustWidget for Shown {
     fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
         match property {
             ENTRIES => {
+                // The same list handed over again changes nothing.
+                if *value == self.entries {
+                    return;
+                }
                 self.entries = value.clone();
                 if let Some(handle) = self.handle {
                     handle.set_roots(&mut *cx.states, roots(value));
@@ -226,13 +242,19 @@ impl RustWidget for Shown {
             }
             SELECTED => {
                 self.selected = keys(value);
-                if let Some(handle) = self.handle {
+                let echo = self.told.borrow_mut().selected.take();
+                if let Some(handle) = self.handle
+                    && echo.as_ref() != Some(&self.selected)
+                {
                     handle.set_selected(&mut *cx.states, &self.selected);
                 }
             }
             OPEN => {
                 self.open = keys(value);
-                if let Some(handle) = self.handle {
+                let echo = self.told.borrow_mut().open.take();
+                if let Some(handle) = self.handle
+                    && echo.as_ref() != Some(&self.open)
+                {
                     handle.set_open(&mut *cx.states, &self.open);
                 }
             }
