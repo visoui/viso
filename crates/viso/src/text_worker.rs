@@ -284,6 +284,33 @@ impl Fitting {
 /// The pen `x` device pixels from a line's whole-pixel start, stepped to
 /// `phases` per pixel: the whole pixel it lands on and its phase, in
 /// [`viso_text::SUBPIXEL_PHASES`] steps, the coverage is rastered at.
+/// The subpixel phases the glyph of the cluster starting at `cluster` in
+/// `text` is drawn at: one for an ideograph, a kana or a Hangul syllable,
+/// whose upright square cells need no finer pen, else `phases`.
+pub(crate) fn cluster_phases(text: &str, cluster: usize, phases: u8) -> u8 {
+    // Every such character encodes in at least three bytes, from 0xE3.
+    if phases == 1 || text.as_bytes().get(cluster).is_none_or(|&b| b < 0xE3) {
+        return phases;
+    }
+    let square = text.get(cluster..).and_then(|t| t.chars().next()).is_some_and(|c| {
+        matches!(
+            u32::from(c),
+            0x3000..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFF60 | 0x20000..=0x3FFFF
+        )
+    });
+    if square { 1 } else { phases }
+}
+
+/// [`cluster_phases`] for a glyph of its own text; an ellipsis keeps the
+/// run's.
+pub(crate) fn own_text_phases(own_text: bool, text: &str, cluster: usize, phases: u8) -> u8 {
+    if own_text {
+        cluster_phases(text, cluster, phases)
+    } else {
+        phases
+    }
+}
+
 pub(crate) fn pen_step(x: f32, phases: u8) -> (f32, u8) {
     let n = f32::from(phases);
     let steps = (x * n).round();
@@ -1263,7 +1290,7 @@ impl WorkerState {
                     glyph: glyph.glyph_id,
                     bucket: px,
                     kind: GlyphImageKind::MaskA8,
-                    phase: pen_step(x, phases).1,
+                    phase: pen_step(x, own_text_phases(own_text, &job.text, cluster, phases)).1,
                     ink: ink.1,
                     hint: job.hint,
                     halo: 0,

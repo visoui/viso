@@ -1717,6 +1717,11 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                     // frame's trace reflects only that frame's shaping / raster /
                     // upload work (a steady-state repaint reads back all zeros).
                     if let Some(text) = &mut ws.text {
+                        if let Some(gpu) = ws.gpu.as_mut() {
+                            text.grow_crowded_atlas(|texture| {
+                                gpu.renderer.release_texture(&mut gpu.backend, texture);
+                            });
+                        }
                         text.end_frame();
                     }
                     // Keep the loop beating while this window has live animations.

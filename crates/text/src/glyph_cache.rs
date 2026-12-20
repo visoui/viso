@@ -313,6 +313,9 @@ struct Pool {
     admission_failures: u64,
     /// Misses and evictions, with why. Empty unless [`inspect::ENABLED`].
     ledger: MissLedger,
+    /// Whether a frame needed more pages than the pool holds since the owner
+    /// last asked: it reclaimed a page that frame was drawing from.
+    crowded: bool,
 }
 
 impl Pool {
@@ -328,6 +331,7 @@ impl Pool {
             evictions: 0,
             admission_failures: 0,
             ledger: MissLedger::default(),
+            crowded: false,
         }
     }
 
@@ -517,6 +521,7 @@ impl Pool {
         }
         // The frame holds every page: its working set exceeds the pool, so the
         // coldest page goes regardless.
+        self.crowded = true;
         (0..n)
             .min_by_key(|&i| self.pages[i].last_used_epoch)
             .unwrap_or(0)
@@ -872,6 +877,35 @@ impl GlyphResidency {
         pool.evictions - before
     }
 
+    /// Whether a frame needed more of `kind`'s pages than its pool holds
+    /// since this was last asked, reclaiming a page it drew from.
+    pub fn take_crowded(&mut self, kind: GlyphImageKind) -> bool {
+        std::mem::take(&mut self.pool_mut(kind).crowded)
+    }
+
+    /// Give `kind`'s pool `budget`, reclaiming every page it holds: a plane
+    /// the pixel owner replaces with one of another geometry starts empty.
+    pub fn regrow_pool(&mut self, kind: GlyphImageKind, budget: PoolBudget) {
+        let epoch = self.epoch;
+        let reclaims = &mut self.reclaims;
+        let pool = match kind {
+            GlyphImageKind::MaskA8 => &mut self.a8,
+            GlyphImageKind::ScalableMtsdf => &mut self.mtsdf,
+            GlyphImageKind::ColorRgba8 => &mut self.rgba,
+            GlyphImageKind::OutlineVector | GlyphImageKind::ColorVector => &mut self.vector,
+        };
+        pool.shed_unused(|_| false, epoch, reclaims);
+        pool.pages.clear();
+        pool.index.clear();
+        pool.resident_glyphs = 0;
+        pool.clock_hand = 0;
+        pool.crowded = false;
+        pool.budget = PoolBudget::new(budget.pages.max(1), budget.page_bytes.max(1));
+        let pool_kind = pool.kind;
+        self.touched_this_frame
+            .retain(|&(kind, _)| kind != pool_kind);
+    }
+
     /// Shed one pool down to the pages `in_use` names, reclaiming every other
     /// occupied page, and return how many were reclaimed.
     ///
@@ -1185,6 +1219,38 @@ mod tests {
         );
         assert!(res.a8.pages[1].resident.contains(&key(999, 2)));
         assert_eq!(res.a8.pages[0].generation, 0);
+    }
+
+    #[test]
+    fn a_frame_drawing_every_page_crowds_the_pool_and_a_regrow_empties_it() {
+        let mut res = GlyphResidency::new(1);
+        for g in 0..PAGE_GLYPH_CAP as u16 {
+            res.get_or_admit_a8(key(g, 0), 10);
+        }
+        res.advance_epoch();
+        res.touch(key(0, 0));
+        res.get_or_admit_a8(key(999, 1), 10);
+        assert!(
+            res.take_crowded(GlyphImageKind::MaskA8),
+            "the drawn page went"
+        );
+        assert!(!res.take_crowded(GlyphImageKind::MaskA8), "asked once");
+        let mut reclaims = Vec::new();
+        res.take_reclaims(&mut reclaims);
+        reclaims.clear();
+        res.regrow_pool(
+            GlyphImageKind::MaskA8,
+            PoolBudget::new(4, DEFAULT_PAGE_BYTES),
+        );
+        res.take_reclaims(&mut reclaims);
+        assert_eq!(reclaims.len(), 1, "the page it held is reported");
+        assert_eq!(res.pool_resident_glyphs(GlyphImageKind::MaskA8), 0);
+        assert_eq!(res.pool_budget(GlyphImageKind::MaskA8).pages, 4);
+        for g in 0..3 * PAGE_GLYPH_CAP as u16 {
+            res.get_or_admit_a8(key(g, 2), 10);
+        }
+        assert_eq!(res.pool_page_count(GlyphImageKind::MaskA8), 3);
+        assert!(!res.take_crowded(GlyphImageKind::MaskA8));
     }
 
     #[test]

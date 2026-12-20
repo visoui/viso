@@ -227,6 +227,19 @@ impl TextHarness {
         self.shaper.end_frame();
     }
 
+    /// Grow the coverage plane when the frame needed more of it than it
+    /// holds, as the runtime does between frames.
+    pub fn grow_crowded_atlas(&mut self) {
+        let gpu = &mut self.gpu;
+        self.shaper
+            .grow_crowded_atlas(|texture| gpu.destroy_texture(texture));
+    }
+
+    /// The coverage plane's edge, in texels.
+    pub fn coverage_plane(&self) -> u32 {
+        self.shaper.coverage_plane()
+    }
+
     /// Drop every paragraph `live` rejects.
     pub fn retain(&mut self, mut live: impl FnMut(u32) -> bool) {
         self.shaper.retain_paragraphs(|at| live(at.index()));

@@ -535,6 +535,37 @@ fn assert_page_eviction_without_reset() {
     assert!(evictions > 0, "atlas_page_eviction: no page turned over");
 }
 
+/// A screen that needs more coverage than the plane holds grows the plane
+/// once instead of evicting what it draws every frame.
+fn assert_crowded_atlas_grows() {
+    let mut text = TextHarness::with_font_and_atlas(DEJAVU, 64, 32);
+    let plane = text.coverage_plane();
+    let mut late_evictions = 0;
+    for frame in 0..24 {
+        for (at, line) in PARAGRAPHS.iter().enumerate() {
+            text.draw(at as u32, line, 30.0, None);
+        }
+        // A plane too small for the screen never settles: frames commit
+        // what they can.
+        text.commit(Duration::MAX);
+        std::thread::sleep(Duration::from_millis(2));
+        if frame >= 16 {
+            late_evictions += text.stats().evictions;
+        }
+        text.grow_crowded_atlas();
+        text.end_frame();
+    }
+    text.settle();
+    assert!(
+        text.coverage_plane() > plane,
+        "atlas_grows: the crowded plane stayed {plane}"
+    );
+    assert_eq!(
+        late_evictions, 0,
+        "atlas_grows: the grown plane still evicts"
+    );
+}
+
 /// Steady state — a CJK document scrolled back and forth: once every line
 /// has been seen, frames at the same scroll position draw the same instances
 /// and do no text work.
@@ -699,6 +730,7 @@ fn gates(c: &mut Criterion) {
     assert_text_input_and_caret_rows();
     assert_code_editor_scroll();
     assert_page_eviction_without_reset();
+    assert_crowded_atlas_grows();
     assert_cjk_scroll_steady();
     assert_mixed_direction_session_steady();
     bench_steady_frame(c);

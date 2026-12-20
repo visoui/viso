@@ -50,8 +50,8 @@ mod startup;
 
 use crate::text_worker::{
     BoxEm, ClusterKey, Colored, ContentWidths, FaceStyle, FromWorker, Inks, LayoutDone, LayoutJob,
-    Rastered, RichShape, SpanStats, TextWorker, ToWorker, bucket, hinted, pen_step, starts_emoji,
-    subpixel_phases,
+    Rastered, RichShape, SpanStats, TextWorker, ToWorker, bucket, hinted, own_text_phases,
+    pen_step, starts_emoji, subpixel_phases,
 };
 use represent::{FieldPlacement, RunLook, representation_key};
 use startup::StartupFiles;
@@ -1067,6 +1067,10 @@ pub(crate) struct TextShaper {
     /// for the process; the pool budgets above are derived from it, so the
     /// metadata layer's "page full" and the packer's agree by construction.
     atlas_size: u32,
+    /// The coverage plane's edge: the atlas size until a frame needs more
+    /// coverage than it holds, then doubled, up to `coverage_max`.
+    coverage_size: u32,
+    coverage_max: u32,
     atlas_page: u32,
     provider: PlatformFontProvider,
     color_raster: PlatformColorRaster,
@@ -1113,7 +1117,10 @@ impl TextShaper {
     /// The bytes of the glyph atlas planes allocated on the device.
     pub(crate) fn atlas_bytes(&self) -> u64 {
         let plane = u64::from(self.atlas_size) * u64::from(self.atlas_size);
-        let coverage = self.coverage_atlas.as_ref().map_or(0, |_| plane);
+        let coverage = self
+            .coverage_atlas
+            .as_ref()
+            .map_or(0, |_| u64::from(self.coverage_size).pow(2));
         let color = self
             .color_atlas
             .as_ref()
@@ -1219,6 +1226,8 @@ impl TextShaper {
             ),
             reclaims: Vec::new(),
             atlas_size: size,
+            coverage_size: size,
+            coverage_max: (4 * size).clamp(size, 4 * ATLAS_SIZE),
             atlas_page: page,
             provider: PlatformFontProvider::new(live.clone()),
             color_raster: PlatformColorRaster::new(live),
@@ -1437,6 +1446,35 @@ impl TextShaper {
         &self.residency
     }
 
+    /// Double the coverage plane when a frame needed more of it than it
+    /// holds, so the glyphs a screen draws stop evicting each other: the
+    /// plane goes to `retire` and every glyph rasterizes again into the new
+    /// one, once. Call between frames.
+    pub(crate) fn grow_crowded_atlas(&mut self, retire: impl FnOnce(TextureId)) {
+        if !self.residency.take_crowded(GlyphImageKind::MaskA8)
+            || self.coverage_size >= self.coverage_max
+        {
+            return;
+        }
+        let size = (self.coverage_size * 2).min(self.coverage_max);
+        let per_axis = (size / self.atlas_page.max(1)).max(1) as usize;
+        let page_bytes = (self.atlas_page as usize).pow(2);
+        self.residency.regrow_pool(
+            GlyphImageKind::MaskA8,
+            PoolBudget::new(per_axis * per_axis, page_bytes),
+        );
+        self.drain_reclaims();
+        if let Some(atlas) = self.coverage_atlas.take() {
+            retire(atlas.texture());
+        }
+        self.coverage_size = size;
+    }
+
+    /// The coverage plane's edge, in texels.
+    pub(crate) fn coverage_plane(&self) -> u32 {
+        self.coverage_size
+    }
+
     /// Close the frame: fold the pages drawn this frame into page recency once
     /// (not once per glyph draw) and zero the per-frame counters.
     pub(crate) fn end_frame(&mut self) {
@@ -1637,7 +1675,7 @@ impl TextShaper {
             && let Some(atlas) = self.coverage_atlas.take()
         {
             retire(atlas.texture());
-            bytes += plane;
+            bytes += (self.coverage_size as usize).pow(2);
         }
         if self
             .residency
@@ -1952,7 +1990,11 @@ impl TextShaper {
                         bucket: look.bucket,
                         paint: paint_at(paint, painted),
                         emoji: own_text && starts_emoji(&target.text, cluster),
-                        phase: pen_step((pen + glyph.x_offset) * device, phases).1,
+                        phase: pen_step(
+                            (pen + glyph.x_offset) * device,
+                            own_text_phases(own_text, &target.text, cluster, phases),
+                        )
+                        .1,
                         ink: ink.1,
                         hint: placing.hint,
                         origin: [
@@ -4098,7 +4140,7 @@ impl TextShaper {
             let atlas = ensure_coverage_atlas(
                 &mut self.coverage_atlas,
                 backend,
-                self.atlas_size,
+                self.coverage_size,
                 self.atlas_page,
             );
             match atlas.alloc_in_page(page, bitmap) {
