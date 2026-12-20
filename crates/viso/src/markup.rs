@@ -48,6 +48,8 @@ struct Shown {
     color: Option<Rgba>,
     node: Option<NodeId>,
     events: Option<WidgetEvents>,
+    /// A property the document is built with changed since it was built.
+    stale: bool,
 }
 
 impl Shown {
@@ -60,6 +62,7 @@ impl Shown {
             color: None,
             node: None,
             events: None,
+            stale: false,
         }
     }
 
@@ -99,7 +102,8 @@ impl Shown {
 
     /// Builds the document again inside the node, as the node's properties
     /// now say it.
-    fn rebuild(&self, cx: &mut StructureCx<'_>) {
+    fn rebuild(&mut self, cx: &mut StructureCx<'_>) {
+        self.stale = false;
         let Some(node) = self.node else { return };
         let kids: Vec<NodeId> = cx.store.arena().children(node).collect();
         let mut scratch = Vec::new();
@@ -123,10 +127,11 @@ fn length(value: &Value) -> Option<f32> {
 }
 
 impl RustWidget for Shown {
-    fn build(&mut self, cx: &mut BuildCx<'_>, node: NodeId, events: &WidgetEvents) {
+    fn build(&mut self, _cx: &mut BuildCx<'_>, node: NodeId, events: &WidgetEvents) {
         self.node = Some(node);
         self.events = Some(events.clone());
-        self.make(cx);
+        // Built once its first values are in, in `settled`.
+        self.stale = true;
     }
 
     fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
@@ -141,24 +146,30 @@ impl RustWidget for Shown {
                 let selectable = value.as_int().is_some_and(|n| n != 0);
                 if selectable != self.selectable {
                     self.selectable = selectable;
-                    self.rebuild(cx);
+                    self.stale = true;
                 }
             }
             FONT_SIZE => {
                 let size = length(value).filter(|s| *s > 0.0).unwrap_or(BODY);
                 if size != self.font_size {
                     self.font_size = size;
-                    self.rebuild(cx);
+                    self.stale = true;
                 }
             }
             COLOR => {
                 let color = value.as_int().map(Rgba::from_packed);
                 if color != self.color {
                     self.color = color;
-                    self.rebuild(cx);
+                    self.stale = true;
                 }
             }
             _ => {}
+        }
+    }
+
+    fn settled(&mut self, cx: &mut StructureCx<'_>) {
+        if self.stale {
+            self.rebuild(cx);
         }
     }
 }

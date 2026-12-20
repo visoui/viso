@@ -21,6 +21,7 @@ viso::component! {
     Notes {
         state notes = "# Plan\n\nShip **the docs** first.\n\n- [ ] Write\n- [x] Review\n"
         state toggled = 0
+        state big = false
         view {
             Column {
                 width: 700dp
@@ -30,11 +31,15 @@ viso::component! {
                     bind source <=> notes
                     on changed(e) { toggled += 1 }
                 }
-                Markdown("# Fixed\n\n- [ ] Untouchable\n") {}
+                Markdown("# Fixed\n\n- [ ] Untouchable\n") {
+                    font_size: if big { 28dp } else { 14dp }
+                    color: if big { #ff0000 } else { #00ff00 }
+                }
                 Html("<h2>Digest</h2><p>One <b>two</b> three</p><ul><li>Item</li></ul>") {}
                 Button("Replace") { on click { notes = "# Other\n\nNew text.\n" } }
                 Text(notes) { width: 600dp; height: 60dp }
                 Text { width: 20dp; height: 20dp; visible: toggled > 0 }
+                Button("Grow") { on click { big = true } }
             }
         }
     }
@@ -195,4 +200,38 @@ fn a_task_box_toggles_only_where_the_view_takes_the_change() {
         Some(true),
         "it shows checked"
     );
+}
+
+/// The middle of the button labelled `label`.
+fn button(app: &DrivenApp<NotesApp>, label: &str) -> (f32, f32) {
+    let mut buttons = Vec::new();
+    all(app.store(), app.root().unwrap(), Role::Button, &mut buttons);
+    let found = buttons
+        .into_iter()
+        .find(|&b| app.store().semantics(b).and_then(|s| s.label.as_deref()) == Some(label))
+        .unwrap();
+    middle_of(app, found)
+}
+
+/// The heights of the shown headings labelled `label`.
+fn heading_heights(app: &DrivenApp<NotesApp>, label: &str) -> Vec<f32> {
+    let mut found = Vec::new();
+    all(app.store(), app.root().unwrap(), Role::Heading, &mut found);
+    found
+        .into_iter()
+        .filter(|&n| app.store().semantics(n).and_then(|s| s.label.as_deref()) == Some(label))
+        .map(|n| app.store().world(n).h)
+        .collect()
+}
+
+#[test]
+fn a_new_size_and_color_show_the_document_once_at_the_new_size() {
+    let app = run(&[]);
+    let small = heading_heights(&app, "Fixed");
+    assert_eq!(small.len(), 1);
+    let app = run(&[click(button(&app, "Grow"))]);
+    let big = heading_heights(&app, "Fixed");
+    assert_eq!(big.len(), 1, "one copy of the document: {big:?}");
+    assert!(big[0] > small[0] * 1.5, "{small:?} -> {big:?}");
+    assert_eq!(boxes(&app).len(), 3, "the task boxes");
 }

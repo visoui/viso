@@ -3631,6 +3631,7 @@ impl Shown {
         let Some(rust) = self.control.rust.as_deref() else {
             return;
         };
+        let mut given = false;
         let built = match &self.parts {
             Some(Parts::Rust(built)) if built.borrow().name == &*rust.widget => {
                 if reload {
@@ -3667,12 +3668,12 @@ impl Shown {
                     programs: Vec::new(),
                 }));
                 self.parts = Some(Parts::Rust(Rc::clone(&built)));
+                given = true;
                 built
             }
         };
         let mut built = built.borrow_mut();
         let built = &mut *built;
-        let mut given = false;
         for &(place, entry) in &rust.properties {
             let value = match host.evaluate(entry, &self.scope, None, &*cx.states) {
                 Ok(value) => value,

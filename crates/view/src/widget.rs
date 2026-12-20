@@ -33,10 +33,11 @@ pub trait RustWidget: 'static {
     /// each value its view sets, once built, and again only as it changes.
     fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value);
 
-    /// Called after a round of [`set`](Self::set)s that gave it any value:
-    /// a widget that builds itself again for a change of its properties does
-    /// it here, once for all the round gave, not once a property. Nothing by
-    /// default.
+    /// Called after the round of [`set`](Self::set)s that follows its
+    /// build, and after each later round that gave it any value: a widget
+    /// that builds itself again for a change of its properties does it
+    /// here, once for all the round gave, not once a property; one whose
+    /// build depends on its first values may build here. Nothing by default.
     fn settled(&mut self, cx: &mut StructureCx<'_>) {
         let _ = cx;
     }
