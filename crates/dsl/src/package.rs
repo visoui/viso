@@ -175,7 +175,7 @@ pub fn load_package_in(
     let mut paths = Vec::new();
     collect_sources(&root.join(SOURCE_ROOT), &mut paths, &mut unreadable);
 
-    let mut interner = NameInterner::new();
+    let mut interner = crate::resolve::prelude::interner();
     let mut files = Vec::with_capacity(paths.len());
     let mut units = Vec::with_capacity(paths.len());
     for path in paths {

@@ -46,7 +46,7 @@ impl NameId {
 /// one interner. Text is keyed by its NFC form, so two spellings
 /// that normalize alike are one name; the reverse direction
 /// ([`NameInterner::text`]) recovers that normalized string.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct NameInterner {
     /// Interned strings, indexed by `NameId`.
     names: Vec<String>,
@@ -92,6 +92,11 @@ impl NameInterner {
     /// Whether no name has been interned yet.
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
+    }
+
+    /// Whether it holds every name `other` holds, at the same ids.
+    pub(crate) fn extends(&self, other: &NameInterner) -> bool {
+        self.names.len() >= other.names.len() && self.names[..other.names.len()] == other.names
     }
 }
 

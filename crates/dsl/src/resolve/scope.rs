@@ -55,7 +55,7 @@ pub struct ModuleSymbol {
 /// [`SymbolTable::define`] reports a within-namespace repeat by returning the
 /// existing symbol (the caller emits the collision diagnostic with both spans);
 /// cross-namespace names never collide because the key includes the namespace.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SymbolTable {
     entries: HashMap<(NameId, Namespace), ModuleSymbol>,
     /// Each component's or system's own member table, by the owner's symbol.

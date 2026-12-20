@@ -169,6 +169,7 @@ pub(crate) fn video_record() -> SymbolId {
 }
 
 /// The parsed and resolved prelude.
+#[derive(Clone)]
 pub(crate) struct Prelude {
     pub(crate) unit: CompilationUnit,
     pub(crate) module: ResolvedModule,
@@ -201,9 +202,36 @@ pub fn enum_variants(name: &str) -> Option<Vec<String>> {
         })
 }
 
+thread_local! {
+    /// The prelude resolved once a thread, and the names it interned into
+    /// an interner of its own, at the ids an interner [`interner`] made
+    /// holds them.
+    static RESOLVED: (NameInterner, Prelude) = {
+        let mut names = NameInterner::new();
+        let prelude = Prelude::resolve(&mut names);
+        (names, prelude)
+    };
+}
+
+/// An interner for a compile: one holding the prelude's names already, so
+/// the compile takes the resolved prelude this thread keeps
+/// ([`Prelude::load`]) instead of resolving it again.
+pub(crate) fn interner() -> NameInterner {
+    RESOLVED.with(|(names, _)| names.clone())
+}
+
 impl Prelude {
-    /// Resolves the prelude, interning its names into `interner`.
+    /// The prelude resolved against `interner`: the one this thread keeps
+    /// when `interner` holds its names at the same ids, as one [`interner`]
+    /// made does, else resolved anew, its names interned into `interner`.
     pub(crate) fn load(interner: &mut NameInterner) -> Prelude {
+        RESOLVED
+            .with(|(names, prelude)| interner.extends(names).then(|| prelude.clone()))
+            .unwrap_or_else(|| Prelude::resolve(interner))
+    }
+
+    /// Resolves the prelude, interning its names into `interner`.
+    fn resolve(interner: &mut NameInterner) -> Prelude {
         let root = PARSED.with(Rc::clone);
         let unit = CompilationUnit::cast(SyntaxNode::new_root(root))
             .expect("a parse root is a compilation unit");

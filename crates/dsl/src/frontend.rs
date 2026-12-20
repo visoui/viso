@@ -538,7 +538,7 @@ fn compile_unit(
     let cu =
         CompilationUnit::cast(root.clone()).expect("every module entry roots a CompilationUnit");
 
-    let mut interner = NameInterner::new();
+    let mut interner = crate::resolve::prelude::interner();
     let segments: Vec<&str> = origin.module.iter().map(String::as_str).collect();
     let path = ModulePath::intern(&mut interner, &segments);
     let siblings = imported_modules(&cu, &origin.module, &origin.siblings);

@@ -155,6 +155,7 @@ pub struct SymbolDecl {
 
 /// The result of resolving one module: its symbol table, its resolved references,
 /// and any diagnostics gathered along the way.
+#[derive(Clone)]
 pub struct ResolvedModule {
     /// The module's own top-level declarations by name and namespace.
     pub table: SymbolTable,

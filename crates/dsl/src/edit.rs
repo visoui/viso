@@ -23,9 +23,7 @@ use std::str::FromStr;
 use crate::ast::{AstNode, ComponentDecl};
 use crate::diag::{Diagnostic, Severity, TextEdit};
 use crate::frontend::{Origin, compile_file_in};
-use crate::resolve::{
-    ModuleGraph, ModulePath, NameInterner, SourceUnit, SymbolDecl, SymbolId, resolve,
-};
+use crate::resolve::{ModuleGraph, ModulePath, SourceUnit, SymbolDecl, SymbolId, resolve};
 use crate::syntax::{
     Entry, SyntaxElement, SyntaxKind, SyntaxNode, TextRange, TextSize, parse_entry, tokenize,
 };
@@ -374,7 +372,7 @@ impl Document {
         let source = source.into();
         let parse = parse_entry(&tokenize(&source), &source, Entry::CompilationUnit);
         let root = SyntaxNode::new_root(parse.root.clone());
-        let mut interner = NameInterner::new();
+        let mut interner = crate::resolve::prelude::interner();
         let segments: Vec<&str> = origin.module.iter().map(String::as_str).collect();
         let path = ModulePath::intern(&mut interner, &segments);
         let mut units = vec![SourceUnit::new(path, parse)];
