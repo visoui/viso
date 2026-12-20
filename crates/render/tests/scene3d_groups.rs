@@ -1058,3 +1058,82 @@ fn a_baked_instance_s_alpha_is_its_share_of_the_sky() {
         }
     }
 }
+
+/// Three see-through cubes in a blended material, one behind the other
+/// along the view, over the ground: the middle one in the frame, the others
+/// in a group, or all three pushed with the frame.
+fn blended_content(k: &mut Kit) -> (SceneFrame, Vec<(Shape, SceneInstance)>) {
+    use viso_render::scene3d::{AlphaMode, Material};
+    let glassy = k.r.create_scene_material(
+        &mut k.gpu,
+        &Material {
+            alpha: AlphaMode::Blend,
+            ..Material::default()
+        },
+    );
+    let tint = |r, g, b| LinearStraight::new(r, g, b, 0.5);
+    let cube = |z: f32, color| {
+        instance(
+            vec3(0.0, 0.0, z),
+            Quat::IDENTITY,
+            vec3(0.8, 0.8, 0.1),
+            color,
+        )
+    };
+    let mut f = frame(Shadows::NONE);
+    f.push(
+        Shape::Cube,
+        instance(
+            vec3(0.0, -0.8, 0.0),
+            Quat::IDENTITY,
+            vec3(4.0, 0.2, 4.0),
+            LinearStraight::new(0.8, 0.8, 0.8, 1.0),
+        ),
+    );
+    f.push_with(Shape::Cube, glassy, cube(0.0, tint(0.1, 0.9, 0.1)));
+    let far = cube(-1.0, tint(0.9, 0.1, 0.1));
+    let near = cube(1.0, tint(0.1, 0.1, 0.9));
+    (f, vec![(Shape::Cube, far), (Shape::Cube, near)])
+}
+
+#[test]
+fn a_groups_blended_instances_draw_sorted_with_the_frames() {
+    use viso_render::scene3d::MaterialId;
+    let mut a = Kit::new();
+    let (mut f, rest) = blended_content(&mut a);
+    // The material the cubes in the frame were pushed in.
+    let glassy = f
+        .batches()
+        .map(|(m, _, _)| m)
+        .find(|&m| m != MaterialId::LIT)
+        .expect("the blended material");
+    for (shape, i) in &rest {
+        f.push_with(*shape, glassy, *i);
+    }
+    a.r.swap_scene(SLOT, &mut f);
+    let expected = a.present(1);
+
+    let mut b = Kit::new();
+    let (mut f, rest) = blended_content(&mut b);
+    let mut group = SceneGroup::new();
+    for (shape, i) in &rest {
+        group.push_with(*shape, glassy, *i);
+    }
+    let group = Arc::new(group);
+    f.push_group(&group);
+    b.r.swap_scene(SLOT, &mut f);
+    let px = b.present(1);
+    // The three tints mix where the cubes overlap: each drawn over the one
+    // behind it.
+    let mid = at(&px, W / 2, H / 2);
+    assert!(mid[0] > 20 && mid[1] > 20 && mid[2] > 20, "{mid:?}");
+    assert_eq!(differing(&px, &expected, 0), 0, "pixel for pixel");
+    // Drawn again from the group's buffer, the group is uploaded once.
+    b.r.take_scene_stats();
+    let (mut f, _) = blended_content(&mut b);
+    f.push_group(&group);
+    b.r.swap_scene(SLOT, &mut f);
+    assert_eq!(differing(&b.present(2), &expected, 0), 0);
+    let again = b.r.take_scene_stats();
+    assert_eq!(again.uploaded, 2 * SceneInstance::SIZE as u64, "{again:?}");
+}

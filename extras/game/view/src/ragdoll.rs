@@ -145,6 +145,11 @@ impl Ragdolls {
         self.posed.iter().any(|p| p.shown != p.toward)
     }
 
+    /// Whether `owner`'s bodies pose it, or blend into or out of doing so.
+    pub(crate) fn holds(&self, owner: EntityId) -> bool {
+        self.posed.binary_search_by_key(&owner, |p| p.owner).is_ok()
+    }
+
     /// `owner`'s model of `rig` posed by its bodies, blended over `pose` as
     /// far as it is, placed by `place`; `pose` for one not a ragdoll.
     pub(crate) fn pose<'a>(

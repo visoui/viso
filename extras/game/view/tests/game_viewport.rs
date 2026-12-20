@@ -397,3 +397,67 @@ fn a_viewport_follows_the_entity_a_query_names() {
     let away = (camera.eye - camera.target).length();
     assert!((away - 8.0).abs() < 0.5, "{camera:?}");
 }
+
+/// A glTF body standing still is drawn from rows the renderer keeps, and a
+/// level's glTF props as one retained group, once their model is resident.
+#[test]
+fn still_models_are_drawn_from_rows_and_props_from_a_group() {
+    inline();
+    let mut store = NodeStore::new();
+    let mut states = StateStore::new();
+    let mut bindings = BindingTable::new();
+    let mut lists = VirtualLists::new();
+    let mut text_edits = TextEdits::new();
+    let mut projectors = SemanticProjector::new();
+    let root = {
+        let mut cx = BuildCx::with_reactive(
+            &mut store,
+            &mut states,
+            &mut bindings,
+            &mut lists,
+            &mut text_edits,
+            &mut projectors,
+        );
+        viso::view!("fixtures/propped.vs")(&mut cx).id()
+    };
+    assert!(viso_view::take_session_faults().is_empty());
+    let crate_glb = viso::ui::resource::ResourceId::of("models/crate.glb");
+    store.run_frame_clients(TICK);
+    sync(&mut store);
+    let (revision, bytes) = store
+        .assets()
+        .undecoded()
+        .find(|(id, ..)| *id == crate_glb)
+        .map(|(_, revision, bytes)| (revision, bytes.to_vec()))
+        .expect("offered");
+    let asset = std::sync::Arc::new(ModelAsset::decode_embedded(&bytes).expect("a glTF model"));
+    store.provide_asset(crate_glb, revision, AssetPayload::Model(asset.clone()));
+    let mut backend = CpuRaster::new();
+    let surface = backend.create_surface(RawWindowHandle::Headless, 64, 64);
+    let format = backend.surface_format(surface);
+    viso_render::scene3d::link_for(&backend);
+    let mut renderer = Renderer::new(&mut backend, format);
+    let model = renderer.create_scene_model(&mut backend, &asset);
+    assert!(store.attach_model(crate_glb, revision, model).is_ok());
+    store.run_frame_clients(TICK);
+    let mut drawn = Vec::new();
+    store.scenes_mut().sync(|s| {
+        if let SceneSync::Frame(_, frame) = s {
+            let pushed: usize = frame.batches().map(|(_, _, b)| b.len()).sum();
+            let rows: usize = frame.bodies().map(|b| b.len()).sum();
+            let groups: Vec<_> = frame.groups().map(|g| g.instance_count()).collect();
+            drawn.push((pushed, rows, groups));
+        }
+    });
+    // The ground and the crate's two triangles are rows; the two props,
+    // two triangles each, one group.
+    assert_eq!(drawn, [(0, 3, vec![4])]);
+    store.run_frame_clients(TICK);
+    assert_eq!(
+        sync(&mut store).0,
+        Vec::<usize>::new(),
+        "still: no new frame"
+    );
+    let mut effects = EffectStore::new();
+    store.free_tree(root, &mut effects, &mut Vec::new());
+}

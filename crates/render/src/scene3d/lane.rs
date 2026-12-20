@@ -974,6 +974,9 @@ struct GpuGroup {
     runs: Vec<GroupRun>,
     /// Its runs' parts, each run's in order ([`GroupRun::parts`]).
     parts: Vec<GroupPart>,
+    /// The world box of each instance of its blended runs, each run's in
+    /// order ([`GroupRun::sorted`]): what sorts them along the view.
+    sorted: Vec<Aabb>,
     centre: [f32; 3],
     half: [f32; 3],
 }
@@ -1008,6 +1011,9 @@ struct GroupRun {
     whole: Reach,
     /// Its parts in its group's, none where it holds no more than one.
     parts: (u32, u32),
+    /// Where its instances' boxes start in its group's, for a run in a
+    /// blended material: each instance drawn sorted with the frame's.
+    sorted: Option<u32>,
 }
 
 /// How far from a centre the eye is for instances about it to be drawn
@@ -1676,8 +1682,11 @@ struct Blended {
     instance: SceneInstance,
     /// Into [`SceneLane::pipelines`].
     pipeline: usize,
-    /// A splat cloud's instances, drawn from its buffer: its splats.
-    splats: Option<(BufferId, u32)>,
+    /// Instances drawn from a buffer of their own in place of `instance`:
+    /// the buffer, the first and how many, and whether they moved in the
+    /// latest step. A splat cloud's splats, or a retained group's blended
+    /// instance.
+    from: Option<(BufferId, u32, u32, bool)>,
 }
 
 /// A look frames name, on the device: a strip of its blue slices, its
@@ -2470,6 +2479,7 @@ impl SceneLane {
     fn upload_group<B: GpuBackend>(&mut self, backend: &mut B, group: &SceneGroup) -> GpuGroup {
         let mut runs = Vec::new();
         let mut parts = Vec::new();
+        let mut sorted = Vec::new();
         let mut bytes = Vec::with_capacity(group.instance_count() * SceneInstance::SIZE);
         let mut boxed: Option<([f32; 3], [f32; 3])> = None;
         let mut first = 0u32;
@@ -2582,6 +2592,7 @@ impl SceneLane {
             let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
                 continue;
             };
+            let blends = self.material(material).1.alpha == Alpha::Blend;
             for winding in [Winding::Kept, Winding::Mirrored] {
                 // Its instances in runs of neighbours, along a Morton curve
                 // through their boxes: each run culled, hidden and drawn at
@@ -2645,8 +2656,12 @@ impl SceneLane {
                             moves: false,
                             whole: Reach::NONE,
                             parts: (0, 0),
+                            sorted: blends.then_some(sorted.len() as u32),
                         });
                         (r.centre, r.half) = union((r.centre, r.half), *placed);
+                        if blends {
+                            sorted.push(*placed);
+                        }
                         r.count += 1;
                         r.scale = r.scale.max(largest_scale(&instance.rows));
                         r.moves |= moved(instance);
@@ -2699,6 +2714,7 @@ impl SceneLane {
             lightmaps,
             runs,
             parts,
+            sorted,
             centre,
             half,
         }
@@ -5076,7 +5092,7 @@ impl SceneLane {
                     skin,
                     instance: *instance,
                     pipeline: glass_pipeline(mesh, pipeline),
-                    splats: None,
+                    from: None,
                 });
                 return;
             }
@@ -5088,7 +5104,7 @@ impl SceneLane {
                     skin,
                     instance: *instance,
                     pipeline,
-                    splats: None,
+                    from: None,
                 });
                 return;
             }
@@ -5636,7 +5652,47 @@ impl SceneLane {
                     }
                     continue;
                 }
-                if gpu.alpha == Alpha::Blend || away(run.centre, run.half) > reach {
+                if away(run.centre, run.half) > reach {
+                    continue;
+                }
+                // A blended run's instances are drawn with the frame's
+                // blended ones, sorted along the view, each from the
+                // group's buffer; they cast nothing.
+                if let Some(from) = run.sorted {
+                    if !visible || !frustum.sees(run.centre, run.half) {
+                        continue;
+                    }
+                    let margin = sway_margin(&gpu);
+                    let drawn = self.dithered(backend, material, (dither, false), fill);
+                    let pipeline = gpu.pipeline(&mesh, run.winding);
+                    for k in 0..run.count {
+                        let b = self.retained[at as usize].gpu.sorted[(from + k) as usize];
+                        let (centre, half) = grown(b, margin);
+                        if away(centre, half) > reach || !frustum.sees(centre, half) {
+                            self.stats.culled += 1;
+                            continue;
+                        }
+                        if (lag == 0.0 || !run.moves) && hidden(&occlusion, centre, half, &[0.0; 4])
+                        {
+                            self.stats.occluded += 1;
+                            continue;
+                        }
+                        let c = super::vec3(centre[0], centre[1], centre[2]);
+                        let depth = (c - eye).dot(forward);
+                        if gpu.lit {
+                            let r = super::vec3(half[0], half[1], half[2]).length();
+                            receivers = (receivers.0.min(depth - r), receivers.1.max(depth + r));
+                        }
+                        blended.push(Blended {
+                            depth,
+                            material: drawn,
+                            mesh: run.mesh,
+                            skin: None,
+                            instance: SceneInstance::default(),
+                            pipeline,
+                            from: Some((buffer, run.first + k, 1, run.moves)),
+                        });
+                    }
                     continue;
                 }
                 if casting && dither.casts() {
@@ -6118,7 +6174,12 @@ impl SceneLane {
         // A sky and the screen passes draw over an instance buffer too, when
         // nothing else fills it, and a frame that draws nothing still clears
         // its targets to its background.
-        if scratch.is_empty() && whole.is_empty() && blended.is_empty() && glassy.is_empty() {
+        // A group's blended instances are drawn from its own buffer.
+        if scratch.is_empty()
+            && whole.is_empty()
+            && blended.iter().all(|b| b.from.is_some())
+            && glassy.is_empty()
+        {
             push(&mut scratch, &SceneInstance::default());
             total += 1;
         }
@@ -6147,7 +6208,7 @@ impl SceneLane {
                 skin: None,
                 instance: sprite.facing((right, up, forward), least),
                 pipeline: sprite_pipeline,
-                splats: None,
+                from: None,
             });
         }
         // The emitters' particles, a chunk an instance, each emitter's
@@ -6187,7 +6248,7 @@ impl SceneLane {
                         tint,
                     ),
                     pipeline: 0,
-                    splats: None,
+                    from: None,
                 });
             }
         }
@@ -6301,7 +6362,7 @@ impl SceneLane {
                 skin: None,
                 instance: place,
                 pipeline: 0,
-                splats: Some((c.buffer, c.len())),
+                from: Some((c.buffer, 0, c.len(), false)),
             });
         }
         // The decals' boxes, drawn first of the blended, over the opaque.
@@ -6327,7 +6388,7 @@ impl SceneLane {
                 skin: None,
                 instance,
                 pipeline: 0,
-                splats: None,
+                from: None,
             });
         }
         if has_decals {
@@ -6354,7 +6415,7 @@ impl SceneLane {
                         skin: None,
                         instance,
                         pipeline: 0,
-                        splats: None,
+                        from: None,
                     });
                 }
             }
@@ -6365,18 +6426,32 @@ impl SceneLane {
             // one mesh in one material is one draw.
             blended.sort_by(|a, b| b.depth.total_cmp(&a.depth));
             for b in &blended {
-                if let Some((buffer, count)) = b.splats {
-                    draws.push(Draw {
-                        material: b.material,
-                        mesh: b.mesh,
-                        first: 0,
-                        count,
-                        pipeline: 0,
-                        skin: None,
-                        buffer: Some(buffer),
-                        moves: false,
-                        indirect: None,
-                    });
+                if let Some((buffer, first, count, moves)) = b.from {
+                    match draws.last_mut() {
+                        Some(d)
+                            if d.buffer == Some(buffer)
+                                && d.indirect.is_none()
+                                && d.skin.is_none()
+                                && d.pipeline == b.pipeline
+                                && d.material == b.material
+                                && d.mesh == b.mesh
+                                && d.first + d.count == first =>
+                        {
+                            d.count += count;
+                            d.moves |= moves;
+                        }
+                        _ => draws.push(Draw {
+                            material: b.material,
+                            mesh: b.mesh,
+                            first,
+                            count,
+                            pipeline: b.pipeline,
+                            skin: None,
+                            buffer: Some(buffer),
+                            moves,
+                            indirect: None,
+                        }),
+                    }
                     continue;
                 }
                 push(&mut scratch, &b.instance);

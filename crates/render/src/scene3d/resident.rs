@@ -17,7 +17,9 @@ use super::model::{
     AlphaMode, ModelAsset, ModelImage, ModelLight, ModelMaterial, ModelRig, ModelSkin,
     ModelTexture, MorphTarget, Pose, TextureRef, Wrap,
 };
-use super::{LinearStraight, MaterialId, MeshId, MorphJob, SceneFrame, SceneInstance, SceneLane};
+use super::{
+    LinearStraight, MaterialId, MeshId, MorphJob, SceneFrame, SceneGroup, SceneInstance, SceneLane,
+};
 use super::{MAX_JOINTS, SceneVertex, SkinnedVertex, VertexExtra, premultiplied};
 
 /// A model uploaded with [`Renderer::create_scene_model`]: what
@@ -211,6 +213,8 @@ struct Primitive {
     skinned: bool,
     /// Its place among the model's morphs, when it has targets.
     morph: Option<u32>,
+    /// Its material blends or is glass: drawn sorted along the view.
+    sorted: bool,
 }
 
 /// A material's maps in the order its program samples them, each with
@@ -482,11 +486,18 @@ impl SceneModel {
                     }
                     (morphs.len() - 1) as u32
                 });
+                let sorted = p
+                    .material
+                    .and_then(|m| asset.materials.get(m as usize))
+                    .is_some_and(|m| {
+                        m.alpha == AlphaMode::Blend || (m.transmission > 0.0 && !m.unlit)
+                    });
                 primitives.push(Primitive {
                     mesh,
                     material,
                     skinned: p.skinned(),
                     morph,
+                    sorted,
                 });
             }
             meshes.push(start..primitives.len() as u32);
@@ -578,6 +589,81 @@ impl SceneModel {
     /// Its `KHR_lights_punctual` lights, each at a node.
     pub fn lights(&self) -> &[ModelLight] {
         &self.lights
+    }
+
+    /// Whether `pose` draws it as plain instances: none of its primitives
+    /// skinned, none morphed by a weight. A rigid model in a pose that does
+    /// not change can be retained ([`SceneGroup::push_model`]).
+    pub fn is_rigid(&self, pose: &Pose) -> bool {
+        let rig = &self.rig;
+        rig.order.iter().all(|&n| {
+            let node = &rig.nodes[n as usize];
+            let Some(range) = node.mesh.and_then(|m| self.meshes.get(m as usize)) else {
+                return true;
+            };
+            let morphing = pose
+                .weights_of(rig, n)
+                .is_some_and(|w| w.iter().any(|w| w.abs() > 1e-6));
+            self.primitives[range.start as usize..range.end as usize]
+                .iter()
+                .all(|p| !p.skinned && !(morphing && p.morph.is_some()))
+        })
+    }
+
+    /// Calls `put` with each primitive of the model in `pose`, placed in
+    /// the world by `transform` and tinted by `tint`, as one plain instance
+    /// of its mesh in its material, and whether that material is drawn
+    /// sorted along the view (it blends, or is glass): what
+    /// [`SceneFrame::push_model`] draws of a model [`is_rigid`](Self::is_rigid)
+    /// in `pose`. A skinned primitive is skipped.
+    pub fn rigid_parts(
+        &self,
+        pose: &Pose,
+        transform: &Mat4,
+        tint: LinearStraight,
+        mut put: impl FnMut(MeshId, MaterialId, SceneInstance, bool),
+    ) {
+        let rig = &self.rig;
+        let color = premultiplied(tint);
+        for &n in &rig.order {
+            let node = &rig.nodes[n as usize];
+            let Some(range) = node.mesh.and_then(|m| self.meshes.get(m as usize)) else {
+                continue;
+            };
+            let world = match pose.world.get(n as usize) {
+                Some(at) => transform.mul(at),
+                None => *transform,
+            };
+            let instance = placed(&world, color);
+            for p in &self.primitives[range.start as usize..range.end as usize] {
+                if !p.skinned {
+                    put(p.mesh, p.material, instance, p.sorted);
+                }
+            }
+        }
+    }
+}
+
+impl SceneGroup {
+    /// Adds `model` in `pose`, placed by `transform` and tinted by `tint`:
+    /// each of its primitives an instance of its mesh in its material, its
+    /// blended and glass ones drawn sorted with the frame's. Nothing, and
+    /// `false`, for a model not [rigid](SceneModel::is_rigid) in `pose`,
+    /// which only [`SceneFrame::push_model`] draws.
+    pub fn push_model(
+        &mut self,
+        model: &SceneModel,
+        pose: &Pose,
+        transform: &Mat4,
+        tint: LinearStraight,
+    ) -> bool {
+        if !model.is_rigid(pose) {
+            return false;
+        }
+        model.rigid_parts(pose, transform, tint, |mesh, material, instance, _| {
+            self.push_with(mesh, material, instance);
+        });
+        true
     }
 }
 

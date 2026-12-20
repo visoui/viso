@@ -730,6 +730,8 @@ pub struct WorldScene {
     /// for: either changed, every row is written anew.
     rows_flat: Option<bool>,
     rows_sockets: Vec<viso_game::EntityId>,
+    /// The rows of the glTF bodies drawn still in their rest pose.
+    model_rows: ModelRows,
     /// An adaptive stage's tier, steered by what its frames cost.
     governor: Option<QualityGovernor>,
 }
@@ -778,6 +780,126 @@ fn drop_rows(rows: &mut SceneBodies, parts: &mut [u8], s: u32) {
     }
     if let Some(p) = parts.get_mut(s as usize) {
         *p = 0;
+    }
+}
+
+/// The rows the renderer keeps of glTF bodies whose model holds still in
+/// its rest pose: each primitive in an opaque material a row, written when
+/// the body, its step's motion or its model changes; those in a blended or
+/// glass material are pushed every fill, sorted with the frame's.
+#[derive(Debug, Default)]
+struct ModelRows {
+    rows: SceneBodies,
+    /// By render slot: its rows' keys and what they were written for.
+    slots: Vec<SlotRows>,
+    /// Keys let go of, and the next never used.
+    free: Vec<u32>,
+    next: u32,
+}
+
+#[derive(Debug, Default)]
+struct SlotRows {
+    keys: Vec<u32>,
+    /// The body at the latest step, its motion over it and its model, as
+    /// written.
+    written: Option<(Extracted, Vec3, Arc<SceneModel>)>,
+    /// Whether its model has primitives drawn sorted.
+    sorted: bool,
+}
+
+/// What a glTF body drawn from rows is drawn as: its render slot, the body
+/// at the latest step, its motion over it and its culling cell.
+#[derive(Debug, Clone, Copy)]
+struct Retained {
+    slot: u32,
+    latest: Extracted,
+    motion: Vec3,
+    cell: u32,
+}
+
+impl ModelRows {
+    /// Draws body `body` (as the fill interpolates it) of `model` in its
+    /// rest pose `rest` from rows as `r` says: written where what they were
+    /// written for changed, its sorted primitives pushed into `frame`.
+    /// Whether it wrote.
+    fn draw(
+        &mut self,
+        frame: &mut SceneFrame,
+        body: &Extracted,
+        r: Retained,
+        (model, rest): (&Arc<SceneModel>, &Pose),
+    ) -> bool {
+        let s = r.slot as usize;
+        if self.slots.len() <= s {
+            self.slots.resize_with(s + 1, SlotRows::default);
+        }
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        let slot = &mut self.slots[s];
+        let same = slot
+            .written
+            .as_ref()
+            .is_some_and(|(e, m, at)| *e == r.latest && *m == r.motion && Arc::ptr_eq(at, model));
+        let wrote = !same;
+        if wrote {
+            let (rows, free, next) = (&mut self.rows, &mut self.free, &mut self.next);
+            let mut n = 0;
+            let mut sorted = false;
+            let motion = [r.motion.x, r.motion.y, r.motion.z, 0.0];
+            let place = model_transform(&r.latest);
+            model.rigid_parts(
+                rest,
+                &place,
+                white,
+                |mesh, material, mut instance, sorts| {
+                    if sorts {
+                        sorted = true;
+                        return;
+                    }
+                    instance.motion = motion;
+                    let key = match slot.keys.get(n) {
+                        Some(&k) => k,
+                        None => {
+                            let k = free.pop().unwrap_or_else(|| {
+                                *next += 1;
+                                *next - 1
+                            });
+                            slot.keys.push(k);
+                            k
+                        }
+                    };
+                    rows.put(key, mesh, material, r.cell, instance);
+                    n += 1;
+                },
+            );
+            for k in slot.keys.drain(n..) {
+                rows.remove(k);
+                free.push(k);
+            }
+            slot.sorted = sorted;
+            slot.written = Some((r.latest, r.motion, model.clone()));
+        }
+        if slot.sorted {
+            let place = model_transform(body);
+            model.rigid_parts(rest, &place, white, |mesh, material, instance, sorts| {
+                if sorts {
+                    frame.push_with(mesh, material, instance);
+                }
+            });
+        }
+        wrote
+    }
+
+    /// Lets go of slot `s`'s rows.
+    fn release(&mut self, s: u32) {
+        let Some(slot) = self.slots.get_mut(s as usize) else {
+            return;
+        };
+        for k in slot.keys.drain(..) {
+            self.rows.remove(k);
+            self.free.push(k);
+        }
+        slot.written = None;
+        slot.sorted = false;
     }
 }
 
@@ -866,6 +988,9 @@ struct CellDraw {
     assets_group: Option<(Arc<SceneGroup>, MaterialId)>,
     /// The part of the pixels its glTF boxes draw in this fill.
     assets_dither: Dither,
+    /// Its glTF boxes' resources, each once, and its props as last held.
+    asset_kinds: Vec<u64>,
+    props: Option<Props>,
     /// Its Kit boxes as one mesh in the world lit by a lightmap of the
     /// fixed sun its terrain was baked under, drawn lit in place of their
     /// instances once baked; the bake under way off the frame's thread.
@@ -900,6 +1025,8 @@ impl CellDraw {
             assets_waiting: false,
             assets_group: None,
             assets_dither: Dither::ALL,
+            asset_kinds: Vec::new(),
+            props: None,
             lit: None,
             lit_bake: None,
             shapes_bytes: 0,
@@ -1029,7 +1156,69 @@ impl CellDraw {
             );
         }
         draw.assets_waiting = !draw.assets.is_empty();
+        for body in &draw.assets {
+            if !draw.asset_kinds.contains(&body.asset) {
+                draw.asset_kinds.push(body.asset);
+            }
+        }
         draw
+    }
+
+    /// Resolves each model its glTF boxes draw in `drawn` (asking `m` for
+    /// it), making its props again where one of them changed since: the
+    /// boxes of resident models still in their rest pose as one retained
+    /// group, standing in its stand-in in `material` while the lane holds
+    /// it back; the rest drawn each fill.
+    fn hold_props(&mut self, drawn: &mut Vec<Drawn>, m: &mut Models<'_, '_>, material: MaterialId) {
+        // A resource resolves once a fill: asking again finds it.
+        let mut same = self.props.is_some();
+        for (k, &r) in self.asset_kinds.iter().enumerate() {
+            let d = resolve(drawn, m, r);
+            let now = drawn[d].model.as_ref().map(|(model, _)| model);
+            same &= self
+                .props
+                .as_ref()
+                .and_then(|p| p.models.get(k))
+                .is_some_and(|was| match (was, now) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                });
+        }
+        if same {
+            return;
+        }
+        let models = self
+            .asset_kinds
+            .iter()
+            .map(|&r| {
+                let d = resolve(drawn, m, r);
+                drawn[d].model.as_ref().map(|(model, _)| model.clone())
+            })
+            .collect();
+        let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+        let mut group = SceneGroup::new();
+        let mut rest = Vec::new();
+        for (i, body) in self.assets.iter().enumerate() {
+            let d = resolve(drawn, m, body.asset);
+            let placed = drawn[d].model.as_ref().is_some_and(|(model, pose)| {
+                group.push_model(model, pose, &model_transform(body), white)
+            });
+            if !placed {
+                rest.push(i as u32);
+            }
+        }
+        let group = (!group.is_empty()).then(|| {
+            if let Some(stand_in) = self.assets_stand_in(material) {
+                group.set_stand_in(stand_in);
+            }
+            Arc::new(group)
+        });
+        self.props = Some(Props {
+            models,
+            group,
+            rest,
+        });
     }
 
     /// Looks for its glTF boxes' stand-ins in `m` while they are still
@@ -1183,6 +1372,16 @@ impl CellDraw {
             }
         }
     }
+}
+
+/// A cell's glTF boxes as drawn: the model each of its resources resolved
+/// to when made, those boxes whose model is resident and holds still as
+/// one retained group, and the others' places among its boxes.
+#[derive(Debug)]
+struct Props {
+    models: Vec<Option<Arc<SceneModel>>>,
+    group: Option<Arc<SceneGroup>>,
+    rest: Vec<u32>,
 }
 
 /// A lit cell's texel, in metres.
@@ -1522,6 +1721,7 @@ impl WorldScene {
             if !slot.live {
                 freed = true;
                 drop_rows(&mut self.rows, &mut self.parts, s);
+                self.model_rows.release(s);
                 continue;
             }
             let body = slots.extracted(slot, alpha);
@@ -1535,6 +1735,9 @@ impl WorldScene {
                 redraw = true;
             }
             let socketed = self.rows_sockets.binary_search(&slot.id).is_ok();
+            if body.asset == 0 || socketed {
+                self.model_rows.release(s);
+            }
             if body.asset != 0 || socketed {
                 drop_rows(&mut self.rows, &mut self.parts, s);
                 continue;
@@ -1805,17 +2008,44 @@ impl WorldScene {
         for drawn in &mut self.models {
             drawn.seen = false;
         }
-        let live = self.bodies.iter().zip(all).filter(|(_, slot)| slot.live);
-        let bodies = live.filter_map(|(body, _)| body.as_ref());
+        // Each cell's glTF boxes crossfade into their stand-in over the
+        // distances its group does, drawn whole without one; those of
+        // models resident and still draw as the cell's retained props.
+        let eye = camera.eye;
+        let want = material(view.flat);
+        let mut held = 0usize;
+        for cell in &mut self.cells {
+            if let Some(m) = models.as_mut() {
+                cell.find_assets_far(m);
+            }
+            let d = (cell.centre - eye).length();
+            let start = self.budget.proxy_beyond as f32;
+            let end = start * CROSSFADE;
+            let share = ((d - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
+            cell.assets_dither = Dither::ALL;
+            if let Some(g) = cell.assets_stand_in(want) {
+                let (near, far) = Dither::crossfade(share);
+                cell.assets_dither = near;
+                if !far.is_empty() {
+                    held += cell.assets_bytes;
+                    frame.push_group_dithered(&g, far);
+                }
+            }
+            match models.as_mut() {
+                Some(m) if !cell.assets.is_empty() && !cell.assets_dither.is_empty() => {
+                    cell.hold_props(&mut self.models, m, want);
+                }
+                Some(_) => {}
+                None => cell.props = None,
+            }
+        }
+        let live = self.bodies.iter().zip(all).enumerate();
+        let live = live.filter(|(_, (body, slot))| slot.live && body.is_some());
         let socketed = &self.by_id;
         let (anim, anim_index) = (&mut self.anim, &self.anim_index);
         let ragdolls = &mut self.ragdolls;
-        if let Some(m) = models.as_mut() {
-            for cell in &mut self.cells {
-                cell.find_assets_far(m);
-            }
-        }
-        let mut draw = |frame: &mut SceneFrame, body: &Extracted| {
+        let model_rows = &mut self.model_rows;
+        let mut draw = |frame: &mut SceneFrame, body: &Extracted, retain: Option<Retained>| {
             let drawn = match (&mut models, body.asset) {
                 (Some(m), resource) if resource != 0 => {
                     Some(resolve(&mut self.models, m, resource))
@@ -1824,9 +2054,23 @@ impl WorldScene {
             };
             match drawn.and_then(|d| self.models[d].model.as_ref()) {
                 Some((model, rest)) => {
-                    let transform = model_transform(body);
                     let play = world.played(body.id);
-                    let pose = match anim_index.binary_search_by(|(e, _)| e.cmp(&body.id)) {
+                    let animated = anim_index.binary_search_by(|(e, _)| e.cmp(&body.id));
+                    // A model holding still in its rest pose is drawn
+                    // from rows written when it moves.
+                    if let Some(r) = retain {
+                        if animated.is_err()
+                            && play.is_none()
+                            && !ragdolls.holds(body.id)
+                            && model.is_rigid(rest)
+                        {
+                            model_rows.draw(frame, body, r, (model, rest));
+                            return;
+                        }
+                        model_rows.release(r.slot);
+                    }
+                    let transform = model_transform(body);
+                    let pose = match animated {
                         Ok(k) => {
                             let a = &animators[anim_index[k].1 as usize];
                             anim.pose(a, model.rig(), &transform, dt, play.as_ref())
@@ -1839,50 +2083,57 @@ impl WorldScene {
                     let pose = ragdolls.pose(body.id, model.rig(), pose, &transform);
                     push_asset(frame, model, pose, &transform);
                 }
-                None => push(frame, body, view.flat),
+                None => {
+                    if let Some(r) = retain {
+                        model_rows.release(r.slot);
+                    }
+                    push(frame, body, view.flat);
+                }
             }
         };
-        // The Kit bodies are the rows; the glTF ones are drawn anew.
-        for body in bodies.filter(|b| b.asset != 0) {
-            if socketed.binary_search_by(|(e, _)| e.cmp(&body.id)).is_err() {
-                draw(frame, body);
+        // The Kit bodies are the rows; the glTF ones still in their rest
+        // pose are rows of their own, the rest drawn anew.
+        for (s, (body, slot)) in live {
+            let Some(body) = body.as_ref().filter(|b| b.asset != 0) else {
+                continue;
+            };
+            if socketed.binary_search_by(|(e, _)| e.cmp(&body.id)).is_ok() {
+                continue;
             }
+            let latest = Extracted {
+                position: slot.at,
+                ..slots.extracted(slot, 1.0)
+            };
+            let retain = Retained {
+                slot: s as u32,
+                latest,
+                motion: slots.motion(slot),
+                cell: cluster(slot.cell()),
+            };
+            draw(frame, body, Some(retain));
         }
         // The cells nearest the camera hold groups within the budget; a
         // cell past it, or whose group waits for the next fill's upload,
         // draws its proxy.
-        let eye = camera.eye;
         let mut order: Vec<usize> = (0..self.cells.len()).collect();
         order.sort_by(|&a, &b| {
             let d = |c: &CellDraw| (c.centre - eye).length();
             d(&self.cells[a]).total_cmp(&d(&self.cells[b]))
         });
-        let (mut made, mut held) = (0usize, 0usize);
+        let mut made = 0usize;
         self.waiting = false;
-        let want = material(view.flat);
         for &c in &order {
             let cell = &mut self.cells[c];
             if cell.poll_lit(self.settled) {
                 self.waiting = true;
             }
+            if cell.is_empty() {
+                continue;
+            }
             let d = (cell.centre - eye).length();
             let start = self.budget.proxy_beyond as f32;
             let end = start * CROSSFADE;
             let share = ((d - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
-            // Its glTF boxes crossfade into their stand-in over the same
-            // distances, drawn whole without one.
-            cell.assets_dither = Dither::ALL;
-            if let Some(g) = cell.assets_stand_in(want) {
-                let (near, far) = Dither::crossfade(share);
-                cell.assets_dither = near;
-                if !far.is_empty() {
-                    held += cell.assets_bytes;
-                    frame.push_group_dithered(&g, far);
-                }
-            }
-            if cell.is_empty() {
-                continue;
-            }
             // Past the proxy distance its group crossfades into its
             // stand-in. A cell holding its group keeps it a tenth past the
             // crossfade's end, so an eye about there does not upload the
@@ -1936,9 +2187,25 @@ impl WorldScene {
         scheduler.note_scene_bytes(made as u64, held as u64);
         for cell in &self.cells {
             let dither = cell.assets_dither;
-            for body in &cell.assets {
-                frame.push_dithered(dither, |frame| draw(frame, body));
+            match &cell.props {
+                Some(props) => {
+                    if let Some(g) = &props.group {
+                        frame.push_group_dithered(g, dither);
+                    }
+                    for &i in &props.rest {
+                        let body = &cell.assets[i as usize];
+                        frame.push_dithered(dither, |frame| draw(frame, body, None));
+                    }
+                }
+                None => {
+                    for body in &cell.assets {
+                        frame.push_dithered(dither, |frame| draw(frame, body, None));
+                    }
+                }
             }
+        }
+        if !self.model_rows.rows.is_empty() {
+            frame.push_bodies(&mut self.model_rows.rows);
         }
         if !stage.sockets().is_empty() {
             let mut by_id = core::mem::take(&mut self.by_id);

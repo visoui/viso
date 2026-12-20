@@ -76,9 +76,9 @@ impl Dither {
 /// ([`SceneFrame::push_group`](super::SceneFrame::push_group)): the lane
 /// uploads them the first time a frame names the group, keeps them while a
 /// slot's frame does, and lets them go after the first fill of every slot
-/// that no longer names it. A blended material's are skipped: a group draws
-/// among the opaque meshes, unsorted; a glass material's are drawn with the
-/// rest of the glass.
+/// that no longer names it. A blended material's are drawn with the frame's
+/// blended instances, each sorted along the view among them, from the
+/// group's buffer; a glass material's are drawn with the rest of the glass.
 #[derive(Debug, PartialEq)]
 pub struct SceneGroup {
     pub(crate) batches: Batches,
@@ -430,7 +430,7 @@ impl SceneGroup {
     }
 
     /// Add `instance` of `mesh`, which it uploads with itself, in
-    /// `material`. Opaque materials only, as for every instance it holds.
+    /// `material`.
     pub fn push_mesh(
         &mut self,
         mesh: &Arc<SceneMesh>,

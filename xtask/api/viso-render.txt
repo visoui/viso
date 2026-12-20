@@ -844,6 +844,7 @@ impl SceneGroup :: pub fn new() -> SceneGroup
 impl SceneGroup :: pub fn push(&mut self, mesh: impl Into<MeshId>, instance: SceneInstance)
 impl SceneGroup :: pub fn push_all( &mut self, mesh: impl Into<MeshId>, material: MaterialId, instances: &[SceneInstance], )
 impl SceneGroup :: pub fn push_mesh( &mut self, mesh: &Arc<SceneMesh>, material: MaterialId, instance: SceneInstance, )
+impl SceneGroup :: pub fn push_model( &mut self, model: &SceneModel, pose: &Pose, transform: &Mat4, tint: LinearStraight, ) -> bool
 impl SceneGroup :: pub fn push_with( &mut self, mesh: impl Into<MeshId>, material: MaterialId, instance: SceneInstance, )
 impl SceneGroup :: pub fn reach(&self) -> f32
 impl SceneGroup :: pub fn set_reach(&mut self, metres: f32)
@@ -865,8 +866,10 @@ impl SceneMesh :: pub fn vertices(&self) -> &[SceneVertex]
 impl SceneMesh :: pub fn with_lightmap(mut self, lightmap: Lightmap) -> SceneMesh
 impl SceneModel :: pub fn bounds(&self, pose: &Pose) -> Option<([f32; 3], [f32; 3])>
 impl SceneModel :: pub fn bytes(&self) -> u64
+impl SceneModel :: pub fn is_rigid(&self, pose: &Pose) -> bool
 impl SceneModel :: pub fn lights(&self) -> &[ModelLight]
 impl SceneModel :: pub fn rig(&self) -> &Arc<ModelRig>
+impl SceneModel :: pub fn rigid_parts( &self, pose: &Pose, transform: &Mat4, tint: LinearStraight, mut put: impl FnMut(MeshId, MaterialId, SceneInstance, bool), )
 impl ScenePass :: pub fn new( program: Arc<BrushProgram>, params: &[ParamValue], stage: PassStage, ) -> Result<ScenePass, PassError>
 impl SceneSprite :: pub fn new(position: Vec3, radius: f32, color: LinearStraight) -> SceneSprite
 impl ScreenReflections :: pub const NONE: ScreenReflections = ScreenReflections

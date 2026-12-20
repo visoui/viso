@@ -890,3 +890,61 @@ fn a_models_simpler_levels_draw_it_far_away() {
     assert!(levels > 0 && none == 0, "{levels} {none}");
     assert!(differing(&far, &far_whole, 24) < 16);
 }
+
+/// A red triangle with a see-through green one before it.
+fn panes() -> Vec<u8> {
+    let json = br#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0,1]}],
+"nodes":[{"mesh":0},{"mesh":1,"translation":[0.3,0.2,0.5]}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]},
+{"primitives":[{"attributes":{"POSITION":0},"material":1}]}],
+"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}},
+{"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,0.5]},"alphaMode":"BLEND"}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+"bufferViews":[{"buffer":0,"byteLength":36}],
+"buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AACAvwAAgL8AAAAAAACAPwAAgL8AAAAAAAAAAAAAgD8AAAAA"}]}"#;
+    json.to_vec()
+}
+
+#[test]
+fn a_rigid_model_in_a_group_draws_what_it_draws_pushed() {
+    use std::sync::Arc;
+    use viso_render::scene3d::SceneGroup;
+    let asset = ModelAsset::decode_embedded(&panes()).unwrap();
+    let white = LinearStraight::new(1.0, 1.0, 1.0, 1.0);
+    let place = Mat4::from_translation(vec3(0.0, 0.2, 0.0));
+    let camera = |frame: &mut SceneFrame| {
+        frame.camera = Camera {
+            eye: vec3(0.0, 0.0, 4.0),
+            target: Vec3::ZERO,
+            ..Camera::default()
+        };
+        frame.lighting.direction = vec3(0.0, 0.0, 1.0);
+    };
+    let mut a = Kit::new(64, 64);
+    let model = a.r.create_scene_model(&mut a.gpu, &asset);
+    let pose = model.rig().rest_pose();
+    let mut frame = SceneFrame::new();
+    camera(&mut frame);
+    frame.push_model(&model, &pose, &place, white);
+    let expected = a.present(&mut frame, 1);
+
+    let mut b = Kit::new(64, 64);
+    let model = b.r.create_scene_model(&mut b.gpu, &asset);
+    assert!(model.is_rigid(&pose));
+    let mut group = SceneGroup::new();
+    assert!(group.push_model(&model, &pose, &place, white));
+    assert_eq!(group.instance_count(), 2);
+    let group = Arc::new(group);
+    let mut frame = SceneFrame::new();
+    camera(&mut frame);
+    frame.push_group(&group);
+    let px = b.present(&mut frame, 1);
+    // The green pane over the red one, and the red one alone.
+    let rgb = |px: &[u8], x: u32, y: u32| {
+        let i = ((y * 64 + x) * 4) as usize;
+        [px[i + 2], px[i + 1], px[i]]
+    };
+    let over = rgb(&px, 32, 32);
+    assert!(over[0] > 30 && over[1] > 30, "{over:?}");
+    assert_eq!(differing(&px, &expected, 0), 0, "pixel for pixel");
+}
