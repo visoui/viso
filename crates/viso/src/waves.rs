@@ -80,6 +80,8 @@ struct Wave {
     cell: Option<StateId>,
     node: Option<NodeId>,
     events: Option<WidgetEvents>,
+    /// Whether a property the last round gave builds it again.
+    stale: bool,
 }
 
 impl Default for Wave {
@@ -94,6 +96,7 @@ impl Default for Wave {
             cell: None,
             node: None,
             events: None,
+            stale: false,
         }
     }
 }
@@ -162,7 +165,13 @@ impl RustWidget for Wave {
             WAVE_LABEL => retext(&mut self.label, value),
             _ => false,
         };
-        if again && let Some(node) = self.node {
+        self.stale |= again;
+    }
+
+    fn settled(&mut self, cx: &mut StructureCx<'_>) {
+        if std::mem::take(&mut self.stale)
+            && let Some(node) = self.node
+        {
             build_again(cx, node, |cx| self.make(cx));
         }
     }
@@ -177,6 +186,8 @@ struct Voice {
     label: Option<String>,
     cell: Option<StateId>,
     node: Option<NodeId>,
+    /// Whether a property the last round gave builds it again.
+    stale: bool,
 }
 
 impl Voice {
@@ -217,7 +228,13 @@ impl RustWidget for Voice {
             VOICE_LABEL => retext(&mut self.label, value),
             _ => false,
         };
-        if again && let Some(node) = self.node {
+        self.stale |= again;
+    }
+
+    fn settled(&mut self, cx: &mut StructureCx<'_>) {
+        if std::mem::take(&mut self.stale)
+            && let Some(node) = self.node
+        {
             build_again(cx, node, |cx| self.make(cx));
         }
     }

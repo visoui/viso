@@ -33,6 +33,14 @@ pub trait RustWidget: 'static {
     /// each value its view sets, once built, and again only as it changes.
     fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value);
 
+    /// Called after a round of [`set`](Self::set)s that gave it any value:
+    /// a widget that builds itself again for a change of its properties does
+    /// it here, once for all the round gave, not once a property. Nothing by
+    /// default.
+    fn settled(&mut self, cx: &mut StructureCx<'_>) {
+        let _ = cx;
+    }
+
     /// Shows `value`, the parameters of shader `program`, for its own
     /// property at `property` of type `Shader`, in place of
     /// [`set`](Self::set): given once built, and again as either changes.

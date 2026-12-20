@@ -41,6 +41,8 @@ struct Shown {
     placeholder: Option<String>,
     label: Option<String>,
     node: Option<NodeId>,
+    /// Whether a property the last round gave builds it again.
+    stale: bool,
     events: Option<WidgetEvents>,
 }
 
@@ -80,7 +82,7 @@ impl RustWidget for Shown {
         self.make(cx);
     }
 
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
+    fn set(&mut self, _: &mut StructureCx<'_>, property: usize, value: &Value) {
         let again = match property {
             ENTRIES => {
                 self.roots = crate::file_tree::roots(value);
@@ -94,7 +96,11 @@ impl RustWidget for Shown {
             LABEL => retext(&mut self.label, value),
             _ => false,
         };
-        if again {
+        self.stale |= again;
+    }
+
+    fn settled(&mut self, cx: &mut StructureCx<'_>) {
+        if std::mem::take(&mut self.stale) {
             self.rebuild(cx);
         }
     }

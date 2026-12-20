@@ -41,6 +41,8 @@ struct Shown {
     right: Rc<RefCell<Vec<usize>>>,
     titles: (Option<String>, Option<String>),
     node: Option<NodeId>,
+    /// Whether a property the last round gave builds it again.
+    stale: bool,
     events: Option<WidgetEvents>,
 }
 
@@ -79,7 +81,7 @@ impl RustWidget for Shown {
         self.make(cx);
     }
 
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
+    fn set(&mut self, _: &mut StructureCx<'_>, property: usize, value: &Value) {
         let again = match property {
             ITEMS => {
                 self.items = match value {
@@ -111,7 +113,11 @@ impl RustWidget for Shown {
             RIGHT_TITLE => retext(&mut self.titles.1, value),
             _ => false,
         };
-        if again {
+        self.stale |= again;
+    }
+
+    fn settled(&mut self, cx: &mut StructureCx<'_>) {
+        if std::mem::take(&mut self.stale) {
             self.rebuild(cx);
         }
     }

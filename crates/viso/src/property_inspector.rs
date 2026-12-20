@@ -48,6 +48,8 @@ struct Shown {
     properties: Rc<RefCell<Value>>,
     name_width: Option<f32>,
     node: Option<NodeId>,
+    /// Whether a property the last round gave builds it again.
+    stale: bool,
     events: Option<WidgetEvents>,
 }
 
@@ -178,7 +180,7 @@ impl RustWidget for Shown {
         self.make(cx);
     }
 
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
+    fn set(&mut self, _: &mut StructureCx<'_>, property: usize, value: &Value) {
         let again = match property {
             PROPERTIES => {
                 let same = *self.properties.borrow() == *value;
@@ -193,7 +195,13 @@ impl RustWidget for Shown {
             }
             _ => false,
         };
-        if again && let Some(node) = self.node {
+        self.stale |= again;
+    }
+
+    fn settled(&mut self, cx: &mut StructureCx<'_>) {
+        if std::mem::take(&mut self.stale)
+            && let Some(node) = self.node
+        {
             build_again(cx, node, |cx| self.make(cx));
         }
     }

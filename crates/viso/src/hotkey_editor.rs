@@ -37,6 +37,8 @@ struct Shown {
     chord: Rc<Cell<Option<Shortcut>>>,
     label: Option<String>,
     node: Option<NodeId>,
+    /// Whether a property the last round gave builds it again.
+    stale: bool,
     events: Option<WidgetEvents>,
 }
 
@@ -73,23 +75,29 @@ impl RustWidget for Shown {
         self.make(cx);
     }
 
-    fn set(&mut self, cx: &mut StructureCx<'_>, property: usize, value: &Value) {
+    fn set(&mut self, _: &mut StructureCx<'_>, property: usize, value: &Value) {
         match property {
             CHORD => {
                 let chord = chord_keys(value).map(|(key, modifiers)| Shortcut::new(key, modifiers));
                 if chord != self.chord.get() {
                     self.chord.set(chord);
-                    self.rebuild(cx);
+                    self.stale = true;
                 }
             }
             LABEL => {
                 let label = value.as_str().unwrap_or_default();
                 if self.label.as_deref() != Some(label) {
                     self.label = Some(label.to_owned());
-                    self.rebuild(cx);
+                    self.stale = true;
                 }
             }
             _ => {}
+        }
+    }
+
+    fn settled(&mut self, cx: &mut StructureCx<'_>) {
+        if std::mem::take(&mut self.stale) {
+            self.rebuild(cx);
         }
     }
 }

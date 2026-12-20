@@ -3672,6 +3672,7 @@ impl Shown {
         };
         let mut built = built.borrow_mut();
         let built = &mut *built;
+        let mut given = false;
         for &(place, entry) in &rust.properties {
             let value = match host.evaluate(entry, &self.scope, None, &*cx.states) {
                 Ok(value) => value,
@@ -3716,6 +3717,10 @@ impl Shown {
                     .set_shader(cx, usize::from(place), program, &value),
                 None => built.widget.set(cx, usize::from(place), &value),
             }
+            given = true;
+        }
+        if given {
+            built.widget.settled(cx);
         }
     }
 
