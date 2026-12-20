@@ -313,6 +313,8 @@ fn steer(
     run: Run,
 ) {
     let dt = time.dt as f32;
+    // What a chase may run after, by square, made for the first chase.
+    let mut near: Option<Near> = None;
     for (id, t, v, mut c, mut s) in movers.iter_mut() {
         if s.mode == NONE {
             continue;
@@ -337,18 +339,25 @@ fn steer(
                 // The nearest, the lower id on a tie, so the order the
                 // targets come in changes nothing.
                 let mut nearest: Option<(f32, EntityId, [f32; 3])> = None;
-                for (other, o, tags) in targets.iter() {
-                    if other == id || tags.bits & next.tags == 0 {
-                        continue;
+                let near = near.get_or_insert_with(|| {
+                    Near::new(
+                        targets
+                            .iter()
+                            .filter(|(_, _, tags)| tags.bits != 0)
+                            .map(|(other, o, tags)| (other, o.at.to_array(), tags.bits)),
+                    )
+                });
+                near.around(at, next.range, |other, to, bits| {
+                    if other == id || bits & next.tags == 0 {
+                        return;
                     }
-                    let to = o.at.to_array();
                     let d = planar(at, to);
                     let nearer =
                         nearest.is_none_or(|(best, by, _)| d < best || (d == best && other < by));
                     if d <= next.range && nearer {
                         nearest = Some((d, other, to));
                     }
-                }
+                });
                 nearest.map_or([0.0; 2], |(_, _, to)| toward(at, to, next.speed, dt))
             }
             PATROL => match routes.0.get(next.route as usize) {
@@ -380,6 +389,70 @@ fn steer(
         if walk != [0.0; 2] {
             c.walk.x += walk[0];
             c.walk.z += walk[1];
+        }
+    }
+}
+
+/// The entities a tick's chases may run after, by square of the ground
+/// they stand on, for a chaser to look round itself rather than at all.
+struct Near {
+    all: Vec<(EntityId, [f32; 3], u64)>,
+    /// Each one's square and index into `all`, in order of square; empty
+    /// for a few, all looked at then.
+    squares: Vec<(i32, i32, u32)>,
+}
+
+/// A square's side, in metres.
+const SQUARE: f32 = 16.0;
+
+impl Near {
+    fn new(all: impl Iterator<Item = (EntityId, [f32; 3], u64)>) -> Near {
+        let all: Vec<_> = all.collect();
+        let mut squares = Vec::new();
+        if all.len() > 64 {
+            squares.extend(all.iter().enumerate().map(|(k, (_, at, _))| {
+                let (x, z) = Near::square(at[0], at[2]);
+                (x, z, k as u32)
+            }));
+            squares.sort_unstable();
+        }
+        Near { all, squares }
+    }
+
+    fn square(x: f32, z: f32) -> (i32, i32) {
+        ((x / SQUARE).floor() as i32, (z / SQUARE).floor() as i32)
+    }
+
+    /// Each entity that may be within `reach` of `at` on the ground, and
+    /// some farther.
+    fn around(&self, at: [f32; 3], reach: f32, mut f: impl FnMut(EntityId, [f32; 3], u64)) {
+        // A little over, so rounding of the distance leaves none out.
+        let r = reach * 1.001 + 1e-3;
+        let (x0, z0) = Near::square(at[0] - r, at[2] - r);
+        let (x1, z1) = Near::square(at[0] + r, at[2] + r);
+        let span = |a: i32, b: i32| (i64::from(b) - i64::from(a) + 1).max(0);
+        let rows = span(x0, x1);
+        if self.squares.is_empty()
+            || !r.is_finite()
+            || rows.saturating_mul(span(z0, z1)) > self.squares.len() as i64
+        {
+            for &(id, place, bits) in &self.all {
+                f(id, place, bits);
+            }
+            return;
+        }
+        // A row of squares at a time: they lie together, in order.
+        for x in x0..=x1 {
+            let from = self
+                .squares
+                .partition_point(|&(sx, sz, _)| (sx, sz) < (x, z0));
+            for &(_, _, k) in self.squares[from..]
+                .iter()
+                .take_while(|&&(sx, sz, _)| sx == x && sz <= z1)
+            {
+                let (id, place, bits) = self.all[k as usize];
+                f(id, place, bits);
+            }
         }
     }
 }

@@ -129,6 +129,70 @@ impl Plugin for Brains {
 }
 
 /// The ground distance from `a` to `b`.
+/// The entities a tick's brains may see, by square of the ground they
+/// stand on, for a brain to look round itself rather than at all of them.
+struct Near {
+    all: Vec<(EntityId, Vec3, u64)>,
+    /// Each one's square and index into `all`, in order of square; empty
+    /// for a few, all looked at then.
+    squares: Vec<(i32, i32, u32)>,
+}
+
+/// A square's side, in metres.
+const SQUARE: f32 = 16.0;
+
+impl Near {
+    fn new(all: impl Iterator<Item = (EntityId, Vec3, u64)>) -> Near {
+        let all: Vec<_> = all.collect();
+        let mut squares = Vec::new();
+        if all.len() > 64 {
+            squares.extend(all.iter().enumerate().map(|(k, (_, at, _))| {
+                let (x, z) = Near::square(at.x, at.z);
+                (x, z, k as u32)
+            }));
+            squares.sort_unstable();
+        }
+        Near { all, squares }
+    }
+
+    fn square(x: f32, z: f32) -> (i32, i32) {
+        ((x / SQUARE).floor() as i32, (z / SQUARE).floor() as i32)
+    }
+
+    /// Each entity that may be within `reach` of `at` on the ground, and
+    /// some farther.
+    fn around(&self, at: Vec3, reach: f32, mut f: impl FnMut(EntityId, Vec3, u64)) {
+        // A little over, so rounding of the distance leaves none out.
+        let r = reach * 1.001 + 1e-3;
+        let (x0, z0) = Near::square(at.x - r, at.z - r);
+        let (x1, z1) = Near::square(at.x + r, at.z + r);
+        let span = |a: i32, b: i32| (i64::from(b) - i64::from(a) + 1).max(0);
+        let rows = span(x0, x1);
+        if self.squares.is_empty()
+            || !r.is_finite()
+            || rows.saturating_mul(span(z0, z1)) > self.squares.len() as i64
+        {
+            for &(id, place, bits) in &self.all {
+                f(id, place, bits);
+            }
+            return;
+        }
+        // A row of squares at a time: they lie together, in order.
+        for x in x0..=x1 {
+            let from = self
+                .squares
+                .partition_point(|&(sx, sz, _)| (sx, sz) < (x, z0));
+            for &(_, _, k) in self.squares[from..]
+                .iter()
+                .take_while(|&&(sx, sz, _)| sx == x && sz <= z1)
+            {
+                let (id, place, bits) = self.all[k as usize];
+                f(id, place, bits);
+            }
+        }
+    }
+}
+
 fn apart(a: Vec3, b: Vec3) -> f32 {
     let (dx, dz) = (b.x - a.x, b.z - a.z);
     (dx * dx + dz * dz).sqrt()
@@ -225,20 +289,28 @@ fn run_brains(
     run: Run,
 ) {
     let dt = time.dt as f32;
+    // Only what bears a tag can be a foe.
+    let near = Near::new(
+        others
+            .iter()
+            .filter(|(_, _, tags)| tags.bits != 0)
+            .map(|(other, o, tags)| (other, o.at, tags.bits)),
+    );
     for (id, t, mut c, mut b) in minds.iter_mut() {
         let at = t.at;
-        // The nearest foe in sight, the lower id on a tie.
+        // The nearest foe in sight, the lower id on a tie, so the order
+        // they are looked at in changes nothing.
         let mut foe: Option<(f32, EntityId, Vec3)> = None;
-        for (other, o, tags) in others.iter() {
-            if other == id || tags.bits & b.foes == 0 {
-                continue;
+        near.around(at, b.sight, |other, place, bits| {
+            if other == id || bits & b.foes == 0 {
+                return;
             }
-            let d = apart(at, o.at);
+            let d = apart(at, place);
             let nearer = foe.is_none_or(|(best, by, _)| d < best || (d == best && other < by));
             if d <= b.sight && nearer {
-                foe = Some((d, other, o.at));
+                foe = Some((d, other, place));
             }
-        }
+        });
         let mut next = *b;
         if let Some((_, other, place)) = foe {
             next.target = other;
@@ -378,6 +450,33 @@ pub static BRAINS: NativeLibrary = NativeLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_brain_looking_round_itself_misses_none_in_reach() {
+        let mut seed = 7u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 20_000) as f32 / 100.0 - 100.0
+        };
+        let all: Vec<(EntityId, Vec3, u64)> = (0..500)
+            .map(|i| (EntityId::new(i, 0), Vec3::new(next(), 0.0, next()), 1))
+            .collect();
+        let near = Near::new(all.iter().copied());
+        for _ in 0..200 {
+            let at = Vec3::new(next(), 0.0, next());
+            for reach in [0.0, 3.0, 16.0, 40.0, f32::INFINITY] {
+                let mut seen = Vec::new();
+                near.around(at, reach, |id, _, _| seen.push(id));
+                for (id, place, _) in &all {
+                    if apart(at, *place) <= reach {
+                        assert!(seen.contains(id), "{at:?} {reach}");
+                    }
+                }
+            }
+        }
+    }
 
     fn brain() -> Brain {
         Brain::new(Vec3::ZERO, 1, 10.0, 3.0)
