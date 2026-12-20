@@ -3,6 +3,7 @@
 
 mod draw;
 mod input;
+mod pieces;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

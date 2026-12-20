@@ -11,12 +11,12 @@ use std::sync::Arc;
 use viso_render::{Border, Quad};
 use viso_ui::{
     Align, Alignment2D, Axis, BoxStyle, BuildCx, Drawing, FlexStyle, FontSize, FontSlant,
-    FontWeight, InputKind, Inset, LeafStyle, Length, LengthTerms, NodeId, NodeStore, PathCmd,
-    Point, Primitive, Rect, Rgba, Role, ScrollRequest, Semantics, Sizing, SpanStyle, StackStyle,
-    Stroke, StructureCx, TextAlign, TextEntryRequest, TextLine, TextLines, TextRequest, TextSpan,
-    TextStyle, Vec2,
+    FontWeight, InputKind, Inset, LeafStyle, Length, LengthTerms, NodeId, PathCmd, Point,
+    Primitive, Rect, Rgba, Role, ScrollRequest, Semantics, Sizing, SpanStyle, StackStyle, Stroke,
+    StructureCx, TextAlign, TextEntryRequest, TextRequest, TextSpan, TextStyle, Vec2,
 };
 
+use super::pieces::{self, Line, Lines, Piece};
 use super::{Cover, Parts, RichTextStyle};
 use crate::rich_text::model::{Block, BlockId, BlockKind, DocPos, DocSelection, Mark};
 use viso_ui::virtual_list::ItemKey;
@@ -121,8 +121,10 @@ pub(crate) struct BlockView {
     pub marker: Option<NodeId>,
     /// The drawing over the text holding the selection and the caret.
     pub marks: NodeId,
-    /// The text node; a rule's body.
+    /// The column of the text's pieces; a rule's body.
     pub text: NodeId,
+    /// The pieces of what the text draws, a text node each, in order.
+    pub pieces: Vec<Piece>,
     pub shape: Shape,
     /// The block as last drawn.
     pub shown: Block,
@@ -133,8 +135,6 @@ pub(crate) struct BlockView {
     pub preedit: Option<(usize, String)>,
     /// The number a numbered item shows.
     pub number: u32,
-    /// The lines the text was last laid out with.
-    pub lines: Option<TextLines>,
     /// Whether its drawing holds anything.
     pub marked: bool,
 }
@@ -146,11 +146,8 @@ impl BlockView {
     }
 
     /// Its lines, while they are those of the text it draws.
-    pub fn lines(&self) -> Option<&[TextLine]> {
-        self.lines
-            .as_ref()
-            .filter(|l| l.text == self.drawn && !l.lines.is_empty())
-            .map(|l| l.lines.as_slice())
+    pub fn lines(&self) -> Option<Lines<'_>> {
+        Lines::of(&self.pieces)
     }
 
     /// The offset into what it draws of offset `o` of its block's text.
@@ -179,14 +176,9 @@ impl BlockView {
 
 /// The line of `lines` a caret at drawn offset `c` stands on; at a wrap,
 /// the line before when `upstream`.
-pub(crate) fn line_of(lines: &[TextLine], drawn: &str, c: usize, upstream: bool) -> usize {
-    let last = lines.len() - 1;
-    let k = lines
-        .iter()
-        .position(|l| c < l.range.end)
-        .unwrap_or(last)
-        .min(last);
-    if upstream && k > 0 && c == lines[k].range.start && !hard_end(drawn, &lines[k - 1]) {
+pub(crate) fn line_of(lines: &Lines<'_>, drawn: &str, c: usize, upstream: bool) -> usize {
+    let k = lines.ending_past(c);
+    if upstream && k > 0 && c == lines.get(k).start() && !hard_end(drawn, &lines.get(k - 1)) {
         k - 1
     } else {
         k
@@ -194,52 +186,45 @@ pub(crate) fn line_of(lines: &[TextLine], drawn: &str, c: usize, upstream: bool)
 }
 
 /// Whether `line` of `drawn` ends at a line break rather than a wrap.
-pub(crate) fn hard_end(drawn: &str, line: &TextLine) -> bool {
-    drawn
-        .get(..line.range.end)
-        .is_some_and(|t| t.ends_with('\n'))
+pub(crate) fn hard_end(drawn: &str, line: &Line<'_>) -> bool {
+    drawn.get(..line.end()).is_some_and(|t| t.ends_with('\n'))
 }
 
 /// The x a caret at drawn offset `o` stands at on `line`.
-pub(crate) fn x_at(line: &TextLine, o: usize) -> f32 {
-    if let Some(&(_, x)) = line.stops.iter().find(|s| s.0 == o) {
+pub(crate) fn x_at(line: &Line<'_>, o: usize) -> f32 {
+    if let Some((_, x)) = line.stops().find(|s| s.0 == o) {
         return x;
     }
-    line.stops
-        .iter()
+    line.stops()
         .filter(|s| s.0 <= o)
         .max_by_key(|s| s.0)
-        .or(line.stops.first())
+        .or(line.stops().next())
         .map_or(0.0, |s| s.1)
 }
 
 /// The rightmost x on `line`.
-fn end_x(line: &TextLine) -> f32 {
-    line.stops.iter().map(|s| s.1).fold(0.0, f32::max)
+fn end_x(line: &Line<'_>) -> f32 {
+    line.stops().map(|s| s.1).fold(0.0, f32::max)
 }
 
 /// The drawn offset on `line` nearest `x`, and whether it is the line's
 /// wrapped end.
-pub(crate) fn offset_at(line: &TextLine, drawn: &str, x: f32, last: bool) -> (usize, bool) {
+pub(crate) fn offset_at(line: &Line<'_>, drawn: &str, x: f32, last: bool) -> (usize, bool) {
     let mut o = line
-        .stops
-        .iter()
+        .stops()
         .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
-        .map_or(line.range.start, |s| s.0);
+        .map_or(line.start(), |s| s.0);
     // A press past a broken line's end lands before its break.
-    if hard_end(drawn, line) && o >= line.range.end {
-        o = line.range.end - 1;
+    if hard_end(drawn, line) && o >= line.end() {
+        o = line.end() - 1;
     }
-    let wrapped_end = !last && o >= line.range.end && !hard_end(drawn, line);
+    let wrapped_end = !last && o >= line.end() && !hard_end(drawn, line);
     (o, wrapped_end)
 }
 
 /// The line of `lines` nearest `y`.
-pub(crate) fn line_at(lines: &[TextLine], y: f32) -> usize {
-    lines
-        .iter()
-        .position(|l| y < l.bottom)
-        .unwrap_or(lines.len() - 1)
+pub(crate) fn line_at(lines: &Lines<'_>, y: f32) -> usize {
+    lines.below(y)
 }
 
 /// What block `block` draws, with the composition `pre` at its offset, and
@@ -339,7 +324,7 @@ fn spans(st: &RichTextStyle, block: &Block, pre: Option<&(usize, String)>) -> Ve
     out
 }
 
-/// The text request drawing `drawn`, the text of `block`.
+/// The text request drawing `drawn`, the text of `block` or a piece of it.
 fn request(st: &RichTextStyle, block: &Block, drawn: String, spans: Vec<TextSpan>) -> TextRequest {
     let kind = &block.kind;
     let muted = matches!(
@@ -501,13 +486,17 @@ fn build_row(st: &RichTextStyle, cx: &mut BuildCx<'_>, blocks: &[Block], i: usiz
                                         style: BoxStyle::solid(st.muted),
                                     });
                                 } else {
-                                    let t = cx.leaf(LeafStyle {
-                                        size: Sizing {
-                                            width: Length::fill(),
-                                            height: Length::Fit,
+                                    let t = cx.flex(
+                                        FlexStyle {
+                                            axis: Axis::Column,
+                                            size: Sizing {
+                                                width: Length::fill(),
+                                                height: Length::Fit,
+                                            },
+                                            ..FlexStyle::default()
                                         },
-                                        style: BoxStyle::NONE,
-                                    });
+                                        |_| {},
+                                    );
                                     text = Some(t.id());
                                 }
                                 let m = cx.leaf(LeafStyle {
@@ -533,12 +522,12 @@ fn build_row(st: &RichTextStyle, cx: &mut BuildCx<'_>, blocks: &[Block], i: usiz
         marker,
         marks: marks.expect("built"),
         text: text.expect("built"),
+        pieces: Vec::new(),
         shape,
         shown: block.clone(),
         drawn: String::new(),
         preedit: None,
         number: 0,
-        lines: None,
         marked: false,
     }
 }
@@ -547,7 +536,7 @@ fn build_row(st: &RichTextStyle, cx: &mut BuildCx<'_>, blocks: &[Block], i: usiz
 /// `pre`.
 fn declare(
     st: &RichTextStyle,
-    store: &mut NodeStore,
+    s: &mut StructureCx<'_>,
     view: &mut BlockView,
     block: &Block,
     number: u32,
@@ -556,8 +545,9 @@ fn declare(
     let drawn = drawn_text(block, pre.as_ref());
     if !view.shape.rule {
         let spans = spans(st, block, pre.as_ref());
-        store.set_text(view.text, request(st, block, drawn.clone(), spans));
+        lay_pieces(st, s, view, block, &drawn, &spans);
     }
+    let store = &mut *s.store;
     if let Some(marker) = view.marker {
         let gw = gutter_width(st);
         let line = st.line_of(&block.kind);
@@ -644,6 +634,98 @@ fn declare(
     view.number = number;
 }
 
+/// Gives `view`'s pieces `drawn`, what `block` draws now, with `spans`:
+/// the pieces the change reaches are cut again and drawn again, a node
+/// added or freed as there are more or fewer, the rest keep their nodes
+/// and lines, drawn again only when what they draw in changed.
+fn lay_pieces(
+    st: &RichTextStyle,
+    s: &mut StructureCx<'_>,
+    view: &mut BlockView,
+    block: &Block,
+    drawn: &str,
+    spans: &[TextSpan],
+) {
+    let restyled = view.pieces.is_empty() || view.shown.kind != block.kind;
+    let (front, back, between) = pieces::recut(&view.drawn, drawn, &view.pieces, |p| &p.range);
+    let grew = drawn.len() as isize - view.drawn.len() as isize;
+    let old = std::mem::take(&mut view.pieces);
+    let mut old = old.into_iter();
+    let mut out: Vec<Piece> = Vec::with_capacity(front + between.len() + (old.len() - back));
+    out.extend(old.by_ref().take(front));
+    let mut gone: Vec<Piece> = old.by_ref().take(back - front).collect();
+    let after: Vec<Piece> = old
+        .map(|mut p| {
+            p.range =
+                p.range.start.wrapping_add_signed(grew)..p.range.end.wrapping_add_signed(grew);
+            p
+        })
+        .collect();
+    let before = after.first().map(|p| p.node);
+    gone.reverse();
+    for range in between {
+        let node = match gone.pop() {
+            Some(p) => p.node,
+            None => {
+                let node = {
+                    let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, view.text);
+                    cx.leaf(LeafStyle {
+                        size: Sizing {
+                            width: Length::fill(),
+                            height: Length::Fit,
+                        },
+                        style: BoxStyle::NONE,
+                    })
+                    .id()
+                };
+                if before.is_some() {
+                    s.store.arena_detach(node);
+                    s.store.arena_insert_before(view.text, node, before);
+                }
+                s.store.keep_text_lines(node);
+                node
+            }
+        };
+        out.push(Piece {
+            node,
+            range,
+            spans: Vec::new(),
+            lines: None,
+            top: 0.0,
+            first: 0,
+        });
+        // A piece cut again is drawn again whatever it held.
+        out.last_mut().expect("pushed").first = usize::MAX;
+    }
+    let mut scratch = Vec::new();
+    for p in gone {
+        s.store.free_tree(p.node, s.effects, &mut scratch);
+    }
+    out.extend(after);
+    let mut next = 0;
+    for p in &mut out {
+        let own = pieces::spans_over(spans, &p.range, &mut next);
+        if !restyled && p.first != usize::MAX && own == p.spans {
+            continue;
+        }
+        let text = pieces::node_text(drawn, &p.range, END).to_owned();
+        let len = text.len();
+        let given = own
+            .iter()
+            .filter(|s| s.range.start < len)
+            .map(|s| TextSpan {
+                range: s.range.start..s.range.end.min(len),
+                style: s.style.clone(),
+            })
+            .collect();
+        s.store.set_text(p.node, request(st, block, text, given));
+        p.spans = own;
+        p.lines = None;
+        p.first = usize::MAX;
+    }
+    view.pieces = out;
+}
+
 /// The composition block `i` draws: the input method's text at the
 /// selection's start, in the block it starts in.
 fn composition(rt: &crate::rich_text::RichText, i: usize) -> Option<(usize, String)> {
@@ -670,10 +752,7 @@ pub(crate) fn mount(parts: &Parts, i: usize, cx: &mut BuildCx<'_>) {
     let list = parts.nodes.get().map(|n| n.list);
     let mut views = parts.views.borrow_mut();
     cx.structure(|s| {
-        if !v.shape.rule {
-            s.store.keep_text_lines(v.text);
-        }
-        declare(st, s.store, &mut v, &blocks[i], number, composition(&rt, i));
+        declare(st, s, &mut v, &blocks[i], number, composition(&rt, i));
         // Rows the list parked since are dropped now and then, so a long
         // scroll with nothing else to draw keeps no more than it shows.
         if views.len() >= parts.prune_at.get()
@@ -874,8 +953,8 @@ fn marks_of(
         });
         let extends = i < e.block;
         let last = lines.len() - 1;
-        for (k, line) in lines.iter().enumerate() {
-            let (ls, le) = (line.range.start, line.range.end);
+        for (k, line) in lines.from(lines.ending_past(from).saturating_sub(1)) {
+            let (ls, le) = (line.start(), line.end());
             if from > le || (from == le && k < last) {
                 continue;
             }
@@ -888,17 +967,17 @@ fn marks_of(
             if a >= b && !past {
                 continue;
             }
-            let x0 = x_at(line, a);
+            let x0 = x_at(&line, a);
             let x1 = if past {
-                end_x(line) + em * 0.35
+                end_x(&line) + em * 0.35
             } else if b == le && k < last {
-                end_x(line)
+                end_x(&line)
             } else {
-                x_at(line, b)
+                x_at(&line, b)
             };
             if x1 > x0 {
                 out.push(quad(
-                    Rect::new(x0, line.top, x1 - x0, line.bottom - line.top),
+                    Rect::new(x0, line.top(), x1 - x0, line.bottom() - line.top()),
                     st.selection,
                 ));
             }
@@ -909,10 +988,10 @@ fn marks_of(
             Some((at, _)) => view.to_drawn(*at),
             None => view.to_drawn(head.offset),
         };
-        let line = &lines[line_of(lines, &view.drawn, c, upstream)];
-        let x = x_at(line, c);
+        let line = lines.get(line_of(&lines, &view.drawn, c, upstream));
+        let x = x_at(&line, c);
         out.push(quad(
-            Rect::new(x - 0.75, line.top, 1.5, line.bottom - line.top),
+            Rect::new(x - 0.75, line.top(), 1.5, line.bottom() - line.top()),
             st.accent,
         ));
     }
@@ -926,8 +1005,8 @@ pub(crate) fn caret_box(view: &BlockView, offset: usize, upstream: bool, line_h:
         return Rect::new(0.0, 0.0, 1.0, line_h);
     };
     let c = view.to_drawn(offset);
-    let line = &lines[line_of(lines, &view.drawn, c, upstream)];
-    Rect::new(x_at(line, c), line.top, 1.0, line.bottom - line.top)
+    let line = lines.get(line_of(&lines, &view.drawn, c, upstream));
+    Rect::new(x_at(&line, c), line.top(), 1.0, line.bottom() - line.top())
 }
 
 /// Draws the editor again: tells the list the blocks that changed, gives
@@ -964,7 +1043,7 @@ pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
         }
         let p = composition(&rt, i);
         if v.shown != blocks[i] || v.number != number || v.preedit != p {
-            declare(st, s.store, v, &blocks[i], number, p);
+            declare(st, s, v, &blocks[i], number, p);
             *relaid.get_or_insert(0) += 1;
         }
     }
@@ -975,8 +1054,20 @@ pub(crate) fn update(parts: &Parts, s: &mut StructureCx<'_>) {
     let due = std::mem::take(&mut *parts.lines_due.borrow_mut());
     if !due.is_empty() {
         for v in views.by_id.values_mut() {
-            if due.contains(&v.text) {
-                v.lines = s.store.text_lines(v.text).cloned();
+            let mut told = false;
+            for p in &mut v.pieces {
+                if due.contains(&p.node)
+                    && let Some(lines) = s
+                        .store
+                        .text_lines(p.node)
+                        .filter(|l| l.text == pieces::node_text(&v.drawn, &p.range, END))
+                {
+                    p.lines = Some(pieces::fit(lines.clone(), &v.drawn[p.range.clone()]));
+                    told = true;
+                }
+            }
+            if told {
+                pieces::stack(&mut v.pieces);
             }
         }
     }

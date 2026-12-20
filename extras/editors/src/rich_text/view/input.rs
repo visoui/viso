@@ -354,18 +354,18 @@ fn line_edge(parts: &Parts, end: bool) -> Option<(DocPos, bool)> {
     }
     let lines = v.lines()?;
     let c = v.to_drawn(head.offset);
-    let k = line_of(lines, &v.drawn, c, parts.upstream.get());
-    let line = &lines[k];
+    let k = line_of(&lines, &v.drawn, c, parts.upstream.get());
+    let line = lines.get(k);
     let last = k + 1 == lines.len();
     let at = |o: usize| DocPos::new(head.block, v.to_block(o));
     Some(if !end {
-        (at(line.range.start), false)
+        (at(line.start()), false)
     } else if last {
         (DocPos::new(head.block, v.shown.len()), false)
-    } else if hard_end(&v.drawn, line) {
-        (at(line.range.end - 1), false)
+    } else if hard_end(&v.drawn, &line) {
+        (at(line.end() - 1), false)
     } else {
-        (at(line.range.end), true)
+        (at(line.end()), true)
     })
 }
 
@@ -388,8 +388,8 @@ fn vertical(
     let (mut k, x) = match v.lines() {
         Some(lines) => {
             let c = v.to_drawn(head.offset);
-            let k = line_of(lines, &v.drawn, c, parts.upstream.get());
-            (k, rect.x + x_at(&lines[k], c))
+            let k = line_of(&lines, &v.drawn, c, parts.upstream.get());
+            (k, rect.x + x_at(&lines.get(k), c))
         }
         None if v.shape_is_rule() => (0, rect.x),
         None => return None,
@@ -400,7 +400,7 @@ fn vertical(
         views
             .at(blocks, b)
             .and_then(|v| v.lines())
-            .map_or(1, <[_]>::len)
+            .map_or(1, |l| l.len())
     };
     let mut b = head.block;
     for _ in 0..steps {
@@ -430,7 +430,7 @@ fn vertical(
     };
     let k = k.min(lines.len() - 1);
     let left = ev.rect_of(t.text).map_or(rect.x, |r| r.x);
-    let (o, wrapped) = offset_at(&lines[k], &t.drawn, goal - left, k + 1 == lines.len());
+    let (o, wrapped) = offset_at(&lines.get(k), &t.drawn, goal - left, k + 1 == lines.len());
     Some((DocPos::new(b, t.to_block(o)), wrapped, goal))
 }
 
@@ -451,8 +451,8 @@ fn hit(parts: &Parts, ev: &EventCx<'_>, x: f32, y: f32) -> Option<(DocPos, bool)
     let (lx, ly) = (x - rect.x, y - rect.y);
     match v.lines() {
         Some(lines) => {
-            let k = line_at(lines, ly);
-            let (o, wrapped) = offset_at(&lines[k], &v.drawn, lx, k + 1 == lines.len());
+            let k = line_at(&lines, ly);
+            let (o, wrapped) = offset_at(&lines.get(k), &v.drawn, lx, k + 1 == lines.len());
             Some((DocPos::new(i, v.to_block(o)), wrapped))
         }
         None => {

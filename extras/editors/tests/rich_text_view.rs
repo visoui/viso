@@ -30,6 +30,7 @@ thread_local! {
     static ACTION: RefCell<Option<Action>> = const { RefCell::new(None) };
     static SOURCE: RefCell<Option<String>> = const { RefCell::new(None) };
     static CHANGES: Cell<usize> = const { Cell::new(0) };
+    static DOC: RefCell<Option<Document>> = const { RefCell::new(None) };
 }
 
 /// The document the rich text app starts from: a heading and paragraphs.
@@ -78,7 +79,9 @@ impl Application for App {
                 });
                 let editor = match SOURCE.with(|s| s.borrow().clone()) {
                     Some(src) => markdown_editor(&src),
-                    None => rich_text_editor(start_doc()),
+                    None => {
+                        rich_text_editor(DOC.with(|d| d.borrow().clone()).unwrap_or_else(start_doc))
+                    }
                 };
                 let h = editor
                     .on_change(|_, _| CHANGES.with(|c| c.set(c.get() + 1)))
@@ -421,4 +424,100 @@ fn a_long_document_holds_rows_for_what_it_shows_and_follows_the_caret() {
     let press = within(app.store(), t, 2.0, r.h * 0.5);
     settle(&mut app, &[click(press)]);
     assert_eq!(h.selection(app.states()).expect("built").head.block, i);
+}
+
+/// Runs `f` with the editor's handle at the press of the test's spot.
+fn act(app: &mut DrivenApp<App>, f: impl Fn(&mut EventCx<'_>, RichTextHandle) + 'static) {
+    ACTION.with(|a| *a.borrow_mut() = Some(Box::new(f)));
+    settle(app, &[click((20.0, 20.0))]);
+}
+
+/// Presses block 0 at the left edge of the selection drawn over it.
+fn press_selection(app: &mut DrivenApp<App>) {
+    let q = drawn_quads(app, 0)[0];
+    let p = within(app.store(), text_node(app, 0), q.x + 0.5, q.y + q.h * 0.5);
+    settle(app, &[click(p)]);
+}
+
+#[test]
+fn a_long_block_drawn_in_pieces_reads_as_one_run_of_lines() {
+    const LINE: usize = 19;
+    let code: String = (0..2000)
+        .map(|i| format!("line {i:05} of code\n"))
+        .collect();
+    assert_eq!(code.len(), 2000 * LINE);
+    DOC.with(|d| {
+        *d.borrow_mut() = Some(Document::new(vec![
+            Block::new(
+                BlockKind::Code {
+                    language: String::new(),
+                },
+                code.clone(),
+            ),
+            Block::paragraph("after"),
+        ]))
+    });
+    let mut app = run(None, &[]);
+    DOC.with(|d| d.borrow_mut().take());
+    let h = handle();
+    let store = app.store();
+    let column = text_node(&app, 0);
+    let mut pieces = 0;
+    let mut child = store.arena().first_child(column);
+    while let Some(c) = child {
+        pieces += 1;
+        child = store.arena().next_sibling(c);
+    }
+    assert!(pieces >= 5, "{pieces} pieces");
+    // The first piece ends at the line break past its size: down from three
+    // before its end lands on the next piece's first line, as far in.
+    let joint = code[4096..].find('\n').unwrap() + 4096 + 1;
+    assert_eq!(joint % LINE, 0);
+    let at = |o: usize| DocSelection::caret(DocPos::new(0, o));
+    let one = |o: usize| DocSelection::new(DocPos::new(0, o), DocPos::new(0, o + 1));
+    act(&mut app, move |ev, h| h.select(ev, one(joint - 3)));
+    press_selection(&mut app);
+    assert_eq!(h.selection(app.states()), Some(at(joint - 3)));
+    settle(&mut app, &[key(Key::Down)]);
+    assert_eq!(h.selection(app.states()), Some(at(joint + LINE - 3)));
+    settle(&mut app, &[key(Key::Up)]);
+    assert_eq!(h.selection(app.states()), Some(at(joint - 3)));
+    // The caret is drawn on its line, below the lines before it.
+    let caret = drawn_quads(&app, 0);
+    assert_eq!(caret.len(), 1, "{caret:?}");
+    let line_h = caret[0].h;
+    let row = (joint / LINE - 1) as f32;
+    assert!(
+        (caret[0].y - row * line_h).abs() < 1.0,
+        "{caret:?} on row {row}"
+    );
+    // A selection over the joint is drawn on both its lines.
+    act(&mut app, move |ev, h| {
+        h.select(
+            ev,
+            DocSelection::new(DocPos::new(0, joint - 3), DocPos::new(0, joint + 5)),
+        )
+    });
+    let sel = drawn_quads(&app, 0);
+    assert_eq!(sel.len(), 2, "{sel:?}");
+    assert!(sel[1].x.abs() < 0.5 && sel[1].y > sel[0].y, "{sel:?}");
+    // Typed text lands where the caret is; taking out the joint's break
+    // joins the two lines.
+    act(&mut app, move |ev, h| h.select(ev, one(joint)));
+    press_selection(&mut app);
+    assert_eq!(h.selection(app.states()), Some(at(joint)));
+    settle(&mut app, &[typed("Z"), key(Key::Left), key(Key::Backspace)]);
+    let text = h.text(app.states());
+    let mut want = code.clone();
+    want.insert(joint, 'Z');
+    want.remove(joint - 1);
+    assert!(text.starts_with(&want[..want.len() - 1]), "edited");
+    assert_eq!(h.selection(app.states()), Some(at(joint - 1)));
+    let caret = drawn_quads(&app, 0);
+    assert_eq!(caret.len(), 1, "{caret:?}");
+    assert!(
+        (caret[0].y - row * line_h).abs() < 1.0,
+        "{caret:?} on row {row}"
+    );
+    assert!(caret[0].x > 50.0, "after the line's text: {caret:?}");
 }
