@@ -176,10 +176,12 @@ impl Decorations {
                 continue;
             }
             any = true;
+            // Starts come in order; ends mostly do.
+            let (mut starts, mut ends) = (changes.mapper(), changes.mapper());
             set.list.retain_mut(|d| {
                 let was_empty = d.range.is_empty();
-                let start = changes.map(d.range.start, Assoc::After);
-                let end = changes.map(d.range.end, Assoc::Before).max(start);
+                let start = starts.map(d.range.start, Assoc::After);
+                let end = ends.map(d.range.end, Assoc::Before).max(start);
                 d.range = start..end;
                 was_empty || !d.range.is_empty()
             });

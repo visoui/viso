@@ -505,15 +505,15 @@ impl Session {
         // Inlays move with their text; one in a changed range goes.
         if !self.inlays.is_empty() {
             let cs = changes.changes();
+            let mut mapper = changes.mapper();
             self.inlays.retain_mut(|i| {
-                let touched = cs
-                    .iter()
-                    .any(|c| c.range.start < i.at && i.at < c.range.end);
+                let first = cs.partition_point(|c| c.range.end <= i.at);
+                let touched = cs.get(first).is_some_and(|c| c.range.start < i.at);
                 let assoc = match i.kind {
                     InlayKind::Parameter => Assoc::Before,
                     _ => Assoc::After,
                 };
-                i.at = changes.map(i.at, assoc);
+                i.at = mapper.map(i.at, assoc);
                 !touched
             });
         }

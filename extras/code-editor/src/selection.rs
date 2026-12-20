@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crate::document::{Assoc, ChangeSet};
+use crate::document::{Assoc, ChangeSet, Mapper};
 
 /// A selection from `anchor` to `head`, a caret when they meet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,13 +76,18 @@ impl Selection {
     /// Where it is after `changes`. A caret stays after text inserted at
     /// it; a selection keeps text inserted at either edge out.
     pub fn map(self, changes: &ChangeSet) -> Selection {
+        self.map_by(&mut changes.mapper())
+    }
+
+    /// Where it is after the changes `mapper` maps through.
+    pub(crate) fn map_by(self, mapper: &mut Mapper) -> Selection {
         if self.is_empty() {
-            let at = changes.map(self.head, Assoc::After);
+            let at = mapper.map(self.head, Assoc::After);
             return Selection::caret(at);
         }
         let (start, end) = (
-            changes.map(self.start(), Assoc::After),
-            changes.map(self.end(), Assoc::Before),
+            mapper.map(self.start(), Assoc::After),
+            mapper.map(self.end(), Assoc::Before),
         );
         let end = end.max(start);
         if self.is_backward() {
@@ -171,7 +176,8 @@ impl Selections {
 
     /// Where the cursors are after `changes`.
     pub fn map(&self, changes: &ChangeSet) -> Selections {
-        self.map_each(|s| s.map(changes))
+        let mut mapper = changes.mapper();
+        self.map_each(|s| s.map_by(&mut mapper))
     }
 
     /// The cursors with `selection` added, primary.

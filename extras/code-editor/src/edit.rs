@@ -82,10 +82,11 @@ impl Session {
         let landed: Vec<Range<usize>> = changes.ranges_after().collect();
         let mut placed: Vec<Option<Selection>> = Vec::with_capacity(merged.len());
         let mut k = 0;
+        let mut mapper = changes.mapper();
         for e in &merged {
             if e.change.is_noop() {
                 placed.push(e.select.map(|(a, h)| {
-                    let at = changes.map(e.change.range.start, crate::Assoc::Before);
+                    let at = mapper.map(e.change.range.start, crate::Assoc::Before);
                     Selection::new(at + a, at + h)
                 }));
                 continue;
@@ -97,14 +98,29 @@ impl Session {
         // Every cursor: the one its edit placed, or mapped.
         let mut list = Vec::with_capacity(self.sel.len());
         let mut primary = self.sel.primary_index();
+        let mut mapper = changes.mapper();
+        // Cursors and edits both go in order: an edit ending before a
+        // cursor starts is no later cursor's either.
+        let mut from = 0;
         for (i, s) in self.sel.list().iter().enumerate() {
-            let own = merged.iter().position(|e| {
-                let r = &e.change.range;
-                (r.start <= s.start() && s.end() <= r.end) || (r.is_empty() && r.start == s.head)
-            });
+            while merged
+                .get(from)
+                .is_some_and(|e| e.change.range.end < s.start())
+            {
+                from += 1;
+            }
+            let own = merged[from..]
+                .iter()
+                .take_while(|e| e.change.range.start <= s.end())
+                .position(|e| {
+                    let r = &e.change.range;
+                    (r.start <= s.start() && s.end() <= r.end)
+                        || (r.is_empty() && r.start == s.head)
+                })
+                .map(|j| from + j);
             let next = match own.and_then(|j| placed[j]) {
                 Some(p) => p,
-                None => s.map(&changes),
+                None => s.map_by(&mut mapper),
             };
             if i == self.sel.primary_index() {
                 primary = list.len();

@@ -151,30 +151,18 @@ impl ChangeSet {
 
     /// Where position `at` of the text before is in the text after.
     pub fn map(&self, at: usize, assoc: Assoc) -> usize {
-        let mut delta = 0isize;
-        for c in &self.changes {
-            let (s, e) = (c.range.start, c.range.end);
-            if at < s || (at == s && assoc == Assoc::Before) {
-                break;
-            }
-            let grow = c.text.len() as isize - (e - s) as isize;
-            if at > e || (at == e && s < e) {
-                delta += grow;
-                continue;
-            }
-            if s == e {
-                // After an insert at it; another insert may follow at it.
-                delta += grow;
-                continue;
-            }
-            // Inside a replaced range: to an end of its replacement.
-            let to = match assoc {
-                Assoc::Before => s,
-                Assoc::After => s + c.text.len(),
-            };
-            return (to as isize + delta) as usize;
+        self.mapper().map(at, assoc)
+    }
+
+    /// A mapper for positions taken in order: each costs the changes
+    /// between it and the one before, not every change before it.
+    pub(crate) fn mapper(&self) -> Mapper<'_> {
+        Mapper {
+            changes: &self.changes,
+            next: 0,
+            delta: 0,
+            last: 0,
         }
-        (at as isize + delta) as usize
     }
 
     /// The text after it changes `text`, a string.
@@ -192,6 +180,57 @@ impl ChangeSet {
             delta += c.text.len() as isize - c.range.len() as isize;
             start..start + c.text.len()
         })
+    }
+}
+
+/// Maps positions through a change set, walking its changes forward from
+/// the last position asked; a position before that one starts again.
+pub(crate) struct Mapper<'a> {
+    changes: &'a [Change],
+    /// The first change not wholly before the last position.
+    next: usize,
+    /// What the changes before `next` grew the text by.
+    delta: isize,
+    last: usize,
+}
+
+impl Mapper<'_> {
+    /// Where position `at` of the text before is in the text after.
+    pub(crate) fn map(&mut self, at: usize, assoc: Assoc) -> usize {
+        if at < self.last {
+            self.next = 0;
+            self.delta = 0;
+        }
+        self.last = at;
+        // Changes ending before it move it whichever way it leans.
+        while let Some(c) = self.changes.get(self.next) {
+            let (s, e) = (c.range.start, c.range.end);
+            if !(at > e || (at == e && s < e)) {
+                break;
+            }
+            self.delta += c.text.len() as isize - (e - s) as isize;
+            self.next += 1;
+        }
+        let mut delta = self.delta;
+        for c in &self.changes[self.next..] {
+            let (s, e) = (c.range.start, c.range.end);
+            if at < s || (at == s && assoc == Assoc::Before) {
+                break;
+            }
+            let grow = c.text.len() as isize - (e - s) as isize;
+            if s == e {
+                // After an insert at it; another insert may follow at it.
+                delta += grow;
+                continue;
+            }
+            // Inside a replaced range: to an end of its replacement.
+            let to = match assoc {
+                Assoc::Before => s,
+                Assoc::After => s + c.text.len(),
+            };
+            return (to as isize + delta) as usize;
+        }
+        (at as isize + delta) as usize
     }
 }
 
@@ -484,6 +523,26 @@ mod tests {
         cs.apply_to_string(&mut s);
         assert_eq!(s, "abxycdzgh");
         assert_eq!(cs.ranges_after().collect::<Vec<_>>(), [2..4, 6..7]);
+    }
+
+    #[test]
+    fn a_mapper_maps_as_the_set_does_in_any_order() {
+        let cs = ChangeSet::new(vec![
+            Change::insert(2, "xy"),
+            Change::insert(2, "w"),
+            Change::replace(4..6, "z"),
+            Change::delete(8..10),
+            Change::insert(12, "!"),
+        ]);
+        let mut at: Vec<usize> = (0..=14).collect();
+        at.extend((0..=14).rev());
+        at.extend([3, 9, 4, 12, 0, 14]);
+        let mut mapper = cs.mapper();
+        for &a in &at {
+            for assoc in [Assoc::Before, Assoc::After] {
+                assert_eq!(mapper.map(a, assoc), cs.map(a, assoc), "{a} {assoc:?}");
+            }
+        }
     }
 
     #[test]

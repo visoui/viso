@@ -236,10 +236,12 @@ fn fold(
         return None;
     }
     let mut out = Vec::with_capacity(a.len());
+    // `prev`'s changes are in order: their ends map forward.
+    let mut mapper = forward.mapper();
     for (a, b) in a.iter().zip(b) {
         // `a` in the offsets after `forward`.
-        let start = forward.map(a.range.start, Assoc::Before);
-        let end = forward.map(a.range.end, Assoc::Before).max(start);
+        let start = mapper.map(a.range.start, Assoc::Before);
+        let end = mapper.map(a.range.end, Assoc::Before).max(start);
         let change = match kind {
             // Typed right after the text typed before.
             EditKind::Typing if b.text.is_empty() && b.range.start == end => {
