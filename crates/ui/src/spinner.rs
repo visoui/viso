@@ -12,7 +12,10 @@
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
 
-use viso_render::{LineCap, Path, PathCmd, Point, Primitive, Rect, Rgba, Stroke};
+use viso_render::{
+    AnalyticEllipse, AnalyticLine, Border, LineCap, LineJoin, Path, PathCmd, Point, Primitive,
+    Rect, Rgba, Stroke,
+};
 
 use crate::component::{BuildCx, Handle, LeafStyle, NodeStore};
 use crate::content::Content;
@@ -61,6 +64,9 @@ pub struct Spinner {
 const SPOKES: usize = 8;
 /// How long the lead stays on a spoke.
 const STEP: Duration = Duration::from_millis(125);
+
+/// How often spokes out of sight look for whether they show again.
+const UNSEEN_STEP: Duration = Duration::from_millis(500);
 /// The arc's chase: one grow-and-shrink, how far the arc reaches at most
 /// (turns), and how far the ring turns over it.
 const CYCLE: f32 = 1.332;
@@ -117,15 +123,13 @@ impl Spinner {
                 x: center.x + r * cos,
                 y: center.y + r * sin,
             };
-            let mut stroke = Stroke::new(width, faded(self.color, alpha));
-            stroke.cap = LineCap::Round;
-            out.push(Primitive::Path(Box::new(Path {
-                cmds: vec![PathCmd::MoveTo(at(inner)), PathCmd::LineTo(at(outer))],
-                fill: None,
-                stroke: Some(stroke),
-                shadow: None,
-                paint: Default::default(),
-            })));
+            out.push(line(
+                at(inner),
+                at(outer),
+                width,
+                faded(self.color, alpha),
+                LineCap::Round,
+            ));
         }
     }
 
@@ -143,6 +147,12 @@ impl Spinner {
             (turn, turn + grown * REACH, grown)
         };
         if to - from <= 0.0 {
+            return;
+        }
+        // Spinning, the arc changes every frame: an opaque one draws as
+        // analytic segments, which no path is tessellated for.
+        if self.spinning && self.color.a >= 1.0 {
+            arc_segments(center, radius, width, from * TAU, to * TAU, self.color, out);
             return;
         }
         let mut cmds = Vec::with_capacity(14);
@@ -176,6 +186,82 @@ impl Spinner {
                 shadow: None,
                 paint: Default::default(),
             })));
+        }
+    }
+}
+
+/// A stroked segment from `p0` to `p1`.
+fn line(p0: Point, p1: Point, width: f32, color: Rgba, cap: LineCap) -> Primitive {
+    Primitive::AnalyticLine(AnalyticLine {
+        p0,
+        p1,
+        width,
+        color,
+        cap,
+        join: LineJoin::Round,
+        miter_limit: 4.0,
+        border: Border::NONE,
+    })
+}
+
+/// The widest turn one segment of [`arc_segments`] spans: its chord stays
+/// within a hundredth of the radius of the ring.
+const SEGMENT_TURN: f32 = PI / 12.0;
+
+/// The opaque arc of the ring about `center` of `radius`, `width` wide, from
+/// `from` to `to` (radians clockwise from the top), square-ended: chords
+/// with a disc at each joint between them.
+fn arc_segments(
+    center: Point,
+    radius: f32,
+    width: f32,
+    from: f32,
+    to: f32,
+    color: Rgba,
+    out: &mut Vec<Primitive>,
+) {
+    let at = |a: f32, r: f32| {
+        let (sin, cos) = (a - PI * 0.5).sin_cos();
+        Point {
+            x: center.x + r * cos,
+            y: center.y + r * sin,
+        }
+    };
+    let pieces = ((to - from) / SEGMENT_TURN).ceil().max(1.0) as usize;
+    let step = (to - from) / pieces as f32;
+    let half = width * 0.5;
+    for k in 0..pieces {
+        let (a0, a1) = (from + step * k as f32, from + step * (k + 1) as f32);
+        let (mut p0, mut p1) = (at(a0, radius), at(a1, radius));
+        // The ends reach on along the ring by half the width, as a square
+        // cap does.
+        let along = |p: Point, q: Point, by: f32| {
+            let (dx, dy) = (q.x - p.x, q.y - p.y);
+            let len = (dx * dx + dy * dy).sqrt().max(f32::EPSILON);
+            Point {
+                x: p.x - dx / len * by,
+                y: p.y - dy / len * by,
+            }
+        };
+        if k == 0 {
+            p0 = along(p0, p1, half);
+        }
+        if k + 1 == pieces {
+            p1 = along(p1, p0, half);
+        }
+        out.push(line(p0, p1, width, color, LineCap::Butt));
+        if k + 1 < pieces {
+            let joint = at(a1, radius);
+            out.push(Primitive::AnalyticEllipse(AnalyticEllipse {
+                rect: Rect {
+                    x: joint.x - half,
+                    y: joint.y - half,
+                    w: width,
+                    h: width,
+                },
+                color,
+                border: Border::NONE,
+            }));
         }
     }
 }
@@ -373,11 +459,23 @@ impl NodeStore {
             if !store.spinners.spokes.contains(&(id, chain)) {
                 return;
             }
-            // Spokes out of sight keep their step without moving.
+            // Spokes out of sight keep their step without moving, and look
+            // again for whether they show only now and then.
             if store.in_view(id) {
                 store.set_rotation(id, (step % SPOKES) as f32 * TAU / SPOKES as f32);
+                store.queue_step(id, chain, (step + 1) % SPOKES);
+            } else {
+                store.queue_step_after(id, chain, step, UNSEEN_STEP);
             }
-            store.queue_step(id, chain, (step + 1) % SPOKES);
+        }));
+    }
+
+    /// [`queue_step`](Self::queue_step) after `after` rather than a step.
+    fn queue_step_after(&mut self, id: NodeId, chain: u32, step: usize, after: Duration) {
+        self.queue_timer(TimerRequest::new(id, after, move |store| {
+            if store.spinners.spokes.contains(&(id, chain)) {
+                store.queue_step(id, chain, step);
+            }
         }));
     }
 
@@ -437,7 +535,7 @@ mod tests {
         let alphas: Vec<f32> = painted(&s)
             .iter()
             .map(|p| match p {
-                Primitive::Path(path) => path.stroke.unwrap().color.a,
+                Primitive::AnalyticLine(line) => line.color.a,
                 _ => unreachable!(),
             })
             .collect();
@@ -456,8 +554,19 @@ mod tests {
         s.spinning = true;
         for t in [0.0, 0.3, 0.7, 1.2, 5.0] {
             s.time = t;
-            assert_eq!(painted(&s).len(), 1, "no arrow spinning");
+            let p = painted(&s);
+            assert!(
+                p.iter().all(|p| !matches!(p, Primitive::Path(_))),
+                "an opaque arc spinning draws no path"
+            );
+            let lines = p
+                .iter()
+                .filter(|p| matches!(p, Primitive::AnalyticLine(_)))
+                .count();
+            assert_eq!(p.len(), 2 * lines - 1, "a disc at each joint, no arrow");
         }
+        s.color.a = 0.5;
+        assert_eq!(painted(&s).len(), 1, "a see-through arc is one path");
         assert!((fast_out_slow_in(0.5) - 0.7756).abs() < 0.01);
         assert!(fast_out_slow_in(0.0).abs() < 1e-4);
         assert!((fast_out_slow_in(1.0) - 1.0).abs() < 1e-4);
