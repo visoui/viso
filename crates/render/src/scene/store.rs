@@ -1453,7 +1453,25 @@ pub struct VectorPathStore {
     spare: Vec<PathGeometry>,
     /// The revision the next tessellation takes.
     revisions: u64,
+    /// Tessellations this walk replaced in their slot, the last
+    /// [`SHIFT_REACH`]: a path an insert shifted to the next slot finds its
+    /// geometry here.
+    displaced: Vec<Displaced>,
 }
+
+/// A slot's tessellation before the walk replaced it, with the outline and
+/// placement it drew.
+#[derive(Debug)]
+struct Displaced {
+    key: GeometryKey,
+    xform: PathTransform,
+    path: Path,
+    geometry: PathGeometry,
+}
+
+/// How far an insert or a removal may shift a path and its tessellation
+/// still be found: the slots displaced behind the cursor and ahead of it.
+const SHIFT_REACH: usize = 8;
 
 /// `dst` made `src`, keeping its command buffer.
 fn copy_path(dst: &mut Path, src: &Path) {
@@ -1609,7 +1627,65 @@ impl VectorPathStore {
             }
             return;
         }
+        if self.reuse_shifted(path, key, out, slot) {
+            // Moved, not tessellated: no churn.
+            self.churning -= path.cmds.len();
+            return;
+        }
         path.tessellate_geometry_into(key.quality_bucket, out);
+    }
+
+    /// Make `out` the geometry of a slot an insert or removal shifted
+    /// `path` from: one this walk displaced, or one ahead of `slot`, whose
+    /// outline `path` is moved whole. Whether one was.
+    fn reuse_shifted(
+        &mut self,
+        path: &Path,
+        key: GeometryKey,
+        out: &mut PathGeometry,
+        slot: usize,
+    ) -> bool {
+        // Where the geometry of `from` drawn under `xform` moves to draw
+        // `path` with no transform.
+        let moved_by = |from: &Path, xform: PathTransform| {
+            (xform.scale == 1.0)
+                .then(|| path.translation_from(from))
+                .flatten()
+                .map(|t| [t[0] + xform.offset[0], t[1] + xform.offset[1]])
+        };
+        let behind = self.displaced.iter().enumerate().find_map(|(at, d)| {
+            (d.key == key)
+                .then(|| moved_by(&d.path, d.xform))
+                .flatten()
+                .map(|by| (at, by))
+        });
+        if let Some((at, by)) = behind {
+            let d = self.displaced.swap_remove(at);
+            if by == [0.0, 0.0] {
+                self.spare.push(std::mem::replace(out, d.geometry));
+            } else {
+                out.copy_moved(&d.geometry, by);
+                self.spare.push(d.geometry);
+            }
+            return true;
+        }
+        let ahead = (self
+            .entries
+            .iter()
+            .enumerate()
+            .skip(slot + 1)
+            .take(SHIFT_REACH))
+        .find_map(|(at, e)| {
+            (e.geom_key == key)
+                .then(|| moved_by(&e.path, e.xform))
+                .flatten()
+                .map(|by| (at, by))
+        });
+        if let Some((at, by)) = ahead {
+            out.copy_moved(&self.entries[at].geometry, by);
+            return true;
+        }
+        false
     }
 
     /// Trim entries the frame did not revisit. Returns whether a trim ran.
@@ -1622,6 +1698,8 @@ impl VectorPathStore {
                 self.spare.push(made.geometry);
             }
         }
+        self.spare
+            .extend(self.displaced.drain(..).map(|d| d.geometry));
         self.spare.truncate(keep);
         self.churned = self.churning;
         if self.cursor < self.entries.len() {
@@ -1792,7 +1870,20 @@ impl VectorPathStore {
                     fingerprint,
                     quality_bucket: bucket,
                 };
-                let mut geometry = std::mem::take(&mut self.entries[index].geometry);
+                // What the slot drew may be what a path shifted here or
+                // later draws.
+                let prev = &mut self.entries[index];
+                self.displaced.push(Displaced {
+                    key: prev.geom_key,
+                    xform: prev.xform,
+                    path: prev.path.clone(),
+                    geometry: std::mem::take(&mut prev.geometry),
+                });
+                if self.displaced.len() > SHIFT_REACH {
+                    let oldest = self.displaced.remove(0);
+                    self.spare.push(oldest.geometry);
+                }
+                let mut geometry = self.spare.pop().unwrap_or_default();
                 self.geometry(path, geom_key, &mut geometry, index);
                 self.revisions += 1;
                 let entry = &mut self.entries[index];
@@ -2946,6 +3037,63 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_inserted_or_removed_path_tessellates_nothing_it_shifts() {
+        let outline = |i: usize, dx: f32| {
+            let mut path = curved_path();
+            let mut cmds = vec![PathCmd::MoveTo(Point::new(dx, 0.0))];
+            for k in 0..12 {
+                let y = ((k * 7) % 13 + i) as f32;
+                cmds.push(PathCmd::LineTo(Point::new((k + 1) as f32 * 3.0 + dx, y)));
+            }
+            cmds.push(PathCmd::Close);
+            path.cmds = cmds;
+            path
+        };
+        let check = |store: &VectorPathStore, paths: &[Path]| {
+            for (path, entry) in paths.iter().zip(&store.entries) {
+                let want = path.tessellate_geometry();
+                assert_eq!(entry.xform, PathTransform::IDENTITY);
+                assert_eq!(entry.geometry.verts.len(), want.verts.len());
+                for (got, want) in entry.geometry.verts.iter().zip(&want.verts) {
+                    assert!((got.pos[0] - want.pos[0]).abs() < 1e-3);
+                    assert!((got.pos[1] - want.pos[1]).abs() < 1e-3);
+                }
+            }
+        };
+        let mut store = VectorPathStore::default();
+        let mut paths: Vec<Path> = (0..6).map(|i| outline(i, 0.0)).collect();
+        store.begin_frame();
+        for path in &paths {
+            store.ingest(path, 1.0);
+        }
+        store.finish_frame();
+        // A path moves, then one goes in at the front.
+        paths[3] = outline(3, 5.0);
+        store.begin_frame();
+        for path in &paths {
+            store.ingest(path, 1.0);
+        }
+        store.finish_frame();
+        paths.insert(0, outline(40, 0.0));
+        store.begin_frame();
+        for path in &paths {
+            store.ingest(path, 1.0);
+        }
+        assert_eq!(store.churning, paths[0].cmds.len(), "only the new one");
+        check(&store, &paths);
+        store.finish_frame();
+        // And goes again.
+        paths.remove(0);
+        store.begin_frame();
+        for path in &paths {
+            store.ingest(path, 1.0);
+        }
+        assert_eq!(store.churning, 0, "a removal tessellates nothing");
+        check(&store, &paths);
+        store.finish_frame();
     }
 
     #[test]
