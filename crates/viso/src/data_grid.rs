@@ -305,6 +305,10 @@ impl RustWidget for Shown {
                         .collect(),
                     _ => Vec::new(),
                 };
+                // The grid's own report coming back: it shows it already.
+                if self.table.borrow().selected == rows {
+                    return;
+                }
                 self.table.borrow_mut().selected = rows;
                 if let Some(handle) = self.handle {
                     self.reselect(&mut *cx.states, handle);
