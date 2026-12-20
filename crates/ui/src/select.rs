@@ -26,8 +26,9 @@
 //! expanded, the list a `listbox`, each option an `option` announcing whether
 //! it is selected and its place in the list.
 //!
-//! Invalidation: the list builds once with the field. Opening and closing
-//! show and hide it; a highlight is a `PAINT` of one option's look, and a
+//! Invalidation: the list's rows build the first time it opens, so a closed
+//! select holds its field and an empty panel. Opening and closing show and
+//! hide it; a highlight is a `PAINT` of one option's look, and a
 //! choice shapes the field's label again.
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -39,13 +40,14 @@ use crate::glyphs::{GLYPH, check, chevron_down, chevrons_up_down, glyph_slot};
 use crate::menu::TYPE_AHEAD;
 use crate::multi_select::{Many, ManySeed};
 use crate::part_writes::PartWrites;
+use crate::structure::StructureCx;
 use crate::theme::LengthToken;
 use crate::{
     Align, AnchorAlign, Anchoring, Axis, BoxRules, BoxStyle, BuildCx, CheckMark, CheckShape,
-    DispatchPhase, EventCx, FlexStyle, FontSize, Handle, ImeEvent, Inset, InteractionStyle,
-    Justify, Key, KeyEvent, LeafStyle, Length, NodeId, PointerButtons, PointerPhase, Rgba, Role,
-    ScrollStyle, SemanticState, Semantics, Shadow, Side, Sizing, Span, StateId, StateValue,
-    TextOverflow, TextRequest, TextStyle, Vec2, primary_is_logo,
+    DirtyClass, DispatchPhase, EventCx, FlexStyle, FontSize, Handle, ImeEvent, Inset,
+    InteractionStyle, Justify, Key, KeyEvent, LeafStyle, Length, NodeId, PointerButtons,
+    PointerPhase, Rgba, Role, ScrollStyle, SemanticState, Semantics, Shadow, Side, Sizing, Span,
+    StateId, StateValue, TextOverflow, TextRequest, TextStyle, Vec2, primary_is_logo,
 };
 
 /// How far a release lands from the press that opened the list before it
@@ -384,19 +386,11 @@ pub(crate) fn build(
                 },
             );
             cx.unhit_below(field);
-            let (panel, scroller, rows) = panel(
-                cx,
-                select,
-                field,
-                chosen,
-                chosen_cell,
-                many.as_ref(),
-                &shared,
-            );
-            parts = Some((field, text.expect("built"), panel, scroller, rows));
+            let (panel, scroller, list, rows) = panel(cx, select, field, many.as_ref(), &shared);
+            parts = Some((field, text.expect("built"), panel, scroller, list, rows));
         },
     );
-    let (field, text, panel, scroller, options) = parts.expect("built");
+    let (field, text, panel, scroller, list, options) = parts.expect("built");
     cx.focusable(field, true);
     let mut semantics = Semantics::role(Role::ComboBox);
     semantics.label = select.label.clone();
@@ -429,8 +423,13 @@ pub(crate) fn build(
         field: field.id(),
         panel: panel.id(),
         scroller,
+        list,
         text,
         options,
+        rows: RefCell::new(Vec::new()),
+        spec: select.options.clone(),
+        style: select.style,
+        shared: Rc::clone(&shared),
         shown: (0..n)
             .map(|i| shown(Some(i)))
             .chain(std::iter::once(shown(None)))
@@ -450,6 +449,12 @@ pub(crate) fn build(
         many,
     });
     let _ = shared.set(Rc::clone(&state));
+    // The rows build the first time the list opens.
+    let (rows, wrapper_id) = (Rc::clone(&state), wrapper.id());
+    cx.structure(|s| {
+        s.store
+            .add_structure_hook(wrapper_id, [open_cell], move |s, _| rows.build_rows(s));
+    });
     if cell.is_some() {
         let (shown, wrapper) = (Rc::clone(&state), wrapper.id());
         cx.structure(|s| {
@@ -466,21 +471,28 @@ pub(crate) fn build(
     state
 }
 
-/// Build the list's panel against `field`: returns it, its scroll viewport
-/// and its options.
+/// Build the list's panel against `field`, its rows left for its first
+/// opening: returns it, its scroll viewport, the column the rows go in and
+/// the options.
 fn panel(
     cx: &mut BuildCx<'_>,
     select: &SelectSpec,
     field: Handle,
-    chosen: Option<usize>,
-    chosen_cell: StateId,
     many: Option<&Many>,
     shared: &Shared,
-) -> (Handle, NodeId, Vec<Opt>) {
+) -> (Handle, NodeId, NodeId, Vec<Opt>) {
     let style = &select.style;
-    let n = select.options.len();
-    let mut options = Vec::with_capacity(n);
+    let options = select
+        .options
+        .iter()
+        .map(|option| Opt {
+            lit: cx.state(StateValue::Bool(false)),
+            enabled: option.enabled,
+            key: option.label.to_lowercase(),
+        })
+        .collect();
     let mut scroller = None;
+    let mut list = None;
     let panel = cx.flex(
         FlexStyle {
             axis: Axis::Column,
@@ -499,45 +511,16 @@ fn panel(
                     ..Default::default()
                 },
                 |cx| {
-                    cx.flex(
+                    let column = cx.flex(
                         FlexStyle {
                             axis: Axis::Column,
                             align: Align::Stretch,
                             size: FIT,
                             ..FlexStyle::default()
                         },
-                        |cx| {
-                            for (i, option) in select.options.iter().enumerate() {
-                                let boxed = many.map(|m| m.on[i]);
-                                let (opt, node) = row(cx, option, style, chosen == Some(i), boxed);
-                                let s = Rc::clone(shared);
-                                cx.on_pointer(node, move |ev| {
-                                    with(&s, |state| state.row_pointer(ev, i))
-                                });
-                                let position = Some((i as u32 + 1, n as u32));
-                                match boxed {
-                                    Some(on) => {
-                                        cx.bind_semantic_state(node, move |cx| SemanticState {
-                                            position,
-                                            ..SemanticState::checked(matches!(
-                                                cx.get(on),
-                                                Some(StateValue::Bool(true))
-                                            ))
-                                        })
-                                    }
-                                    None => cx.bind_semantic_state(node, move |cx| SemanticState {
-                                        selected: Some(matches!(
-                                            cx.get(chosen_cell),
-                                            Some(StateValue::Int(c)) if c == i as i32
-                                        )),
-                                        position,
-                                        ..SemanticState::default()
-                                    }),
-                                };
-                                options.push(opt);
-                            }
-                        },
+                        |_| {},
                     );
+                    list = Some(column.id());
                 },
             );
             let room = style.max_height - style.padding.top - style.padding.bottom;
@@ -588,19 +571,29 @@ fn panel(
     let mut semantics = Semantics::role(role);
     semantics.label = select.label.clone();
     cx.semantics(panel, semantics);
-    (panel, scroller.expect("built"), options)
+    (
+        panel,
+        scroller.expect("built"),
+        list.expect("built"),
+        options,
+    )
 }
 
 /// One option of the list.
 struct Opt {
-    node: NodeId,
     /// The cell its highlighted look reads.
     lit: StateId,
-    /// Its check, over the field.
-    mark: Option<NodeId>,
     enabled: bool,
     /// Its label, lowercased, which typing matches.
     key: String,
+}
+
+/// One option's row, once the list has opened.
+#[derive(Clone, Copy)]
+struct Row {
+    node: NodeId,
+    /// Its check, over the field.
+    mark: Option<NodeId>,
 }
 
 /// One option's row: a check glyph before its label over the field, a check
@@ -609,10 +602,10 @@ fn row(
     cx: &mut BuildCx<'_>,
     option: &SelectOption,
     style: &SelectStyle,
+    lit: StateId,
     chosen: bool,
     boxed: Option<StateId>,
-) -> (Opt, Handle) {
-    let lit = cx.state(StateValue::Bool(false));
+) -> (Row, Handle) {
     let mut mark = None;
     let node = cx.flex(
         FlexStyle {
@@ -681,14 +674,13 @@ fn row(
         Role::ListOption
     };
     cx.semantics(node, Semantics::role(role).with_label(option.label.clone()));
-    let opt = Opt {
-        node: node.id(),
-        lit,
-        mark,
-        enabled: option.enabled,
-        key: option.label.to_lowercase(),
-    };
-    (opt, node)
+    (
+        Row {
+            node: node.id(),
+            mark,
+        },
+        node,
+    )
 }
 
 /// Which way a move of the highlight or the choice goes.
@@ -705,9 +697,17 @@ pub(crate) struct SelectState {
     field: NodeId,
     panel: NodeId,
     scroller: NodeId,
+    /// The column the rows go in.
+    list: NodeId,
     /// The field's label.
     text: NodeId,
     options: Vec<Opt>,
+    /// The options' rows: none until the list first opens.
+    rows: RefCell<Vec<Row>>,
+    /// What the rows are built from.
+    spec: Vec<SelectOption>,
+    style: SelectStyle,
+    shared: Shared,
     /// What the field's label shows for each option, then for none.
     shown: Vec<TextRequest>,
     chosen_cell: StateId,
@@ -737,22 +737,92 @@ impl SelectState {
         }
         ev.set_hidden(self.panel, false);
         ev.set(self.open_cell, StateValue::Bool(true));
-        let over = self
-            .chosen
-            .get()
-            .filter(|_| self.over)
-            .map(|i| self.options[i].node);
-        ev.anchor_over(self.panel, over);
         ev.request_focus(self.panel);
         self.sweep.set(sweep);
+        // A first opening places the list once its rows are built.
+        if self.rows.borrow().is_empty() && !self.options.is_empty() {
+            return;
+        }
+        ev.anchor_over(self.panel, self.over_row());
+        let start = self.start();
+        self.light(ev, start);
+    }
+
+    /// The row the list opens level with the field over: the chosen one.
+    fn over_row(&self) -> Option<NodeId> {
+        let chosen = self.chosen.get().filter(|_| self.over)?;
+        self.node(chosen)
+    }
+
+    /// The option the list opens highlighted.
+    fn start(&self) -> Option<usize> {
         let chosen = match &self.many {
             Some(many) => many.first(),
             None => self.chosen.get(),
         };
-        let start = chosen
+        chosen
             .filter(|&i| self.options[i].enabled)
-            .or_else(|| self.end(Step::First));
-        self.light(ev, start);
+            .or_else(|| self.end(Step::First))
+    }
+
+    /// Option `i`'s row, once built.
+    fn node(&self, i: usize) -> Option<NodeId> {
+        self.rows.borrow().get(i).map(|r| r.node)
+    }
+
+    /// Builds the rows when the list opens for the first time, then places
+    /// it and highlights its start, as an opening with rows does.
+    fn build_rows(&self, s: &mut StructureCx<'_>) {
+        if !self.open.get() || !self.rows.borrow().is_empty() || self.options.is_empty() {
+            return;
+        }
+        let n = self.spec.len();
+        let mut rows = Vec::with_capacity(n);
+        {
+            let mut cx = BuildCx::with_parent(s.store, s.states, s.bindings, self.list);
+            for (i, option) in self.spec.iter().enumerate() {
+                let boxed = self.many.as_ref().map(|m| m.on[i]);
+                let chosen = self.chosen.get() == Some(i);
+                let lit = self.options[i].lit;
+                let (built, node) = row(&mut cx, option, &self.style, lit, chosen, boxed);
+                let shared = Rc::clone(&self.shared);
+                cx.on_pointer(node, move |ev| {
+                    with(&shared, |state| state.row_pointer(ev, i))
+                });
+                let position = Some((i as u32 + 1, n as u32));
+                let chosen_cell = self.chosen_cell;
+                match boxed {
+                    Some(on) => cx.bind_semantic_state(node, move |cx| SemanticState {
+                        position,
+                        ..SemanticState::checked(matches!(cx.get(on), Some(StateValue::Bool(true))))
+                    }),
+                    None => cx.bind_semantic_state(node, move |cx| SemanticState {
+                        selected: Some(matches!(
+                            cx.get(chosen_cell),
+                            Some(StateValue::Int(c)) if c == i as i32
+                        )),
+                        position,
+                        ..SemanticState::default()
+                    }),
+                };
+                rows.push(built);
+            }
+        }
+        s.store.mark_dirty(
+            self.list,
+            DirtyClass::MEASURE | DirtyClass::LAYOUT | DirtyClass::PAINT | DirtyClass::SEMANTICS,
+        );
+        *self.rows.borrow_mut() = rows;
+        s.store.set_anchor_over(self.panel, self.over_row());
+        let start = self.start();
+        self.lit.set(start);
+        if let Some(r) = start {
+            s.states.set(self.options[r].lit, StateValue::Bool(true));
+            if let Some(node) = self.node(r) {
+                s.store.set_focused(Some(node));
+                s.scroll_into_view(node);
+            }
+        }
     }
 
     pub(crate) fn close(&self, ev: &mut EventCx<'_>) {
@@ -779,10 +849,11 @@ impl SelectState {
             ev.set(self.options[r].lit, StateValue::Bool(false));
         }
         if let Some(r) = row {
-            let node = self.options[r].node;
             ev.set(self.options[r].lit, StateValue::Bool(true));
-            ev.request_focus(node);
-            ev.scroll_into_view(node);
+            if let Some(node) = self.node(r) {
+                ev.request_focus(node);
+                ev.scroll_into_view(node);
+            }
         }
     }
 
@@ -805,7 +876,8 @@ impl SelectState {
             return false;
         }
         for (r, on) in [(was, false), (row, true)] {
-            if let Some(mark) = r.and_then(|r| self.options[r].mark) {
+            let mark = r.and_then(|r| self.rows.borrow().get(r).and_then(|row| row.mark));
+            if let Some(mark) = mark {
                 w.set_hidden(mark, !on);
             }
         }
@@ -892,9 +964,8 @@ impl SelectState {
     fn page(&self, ev: &EventCx<'_>) -> isize {
         let view = ev.rect_of(self.scroller).map_or(0.0, |r| r.h);
         let row = self
-            .options
-            .first()
-            .and_then(|o| ev.rect_of(o.node))
+            .node(0)
+            .and_then(|node| ev.rect_of(node))
             .map_or(0.0, |r| r.h);
         if row <= 0.0 {
             return 1;
@@ -905,7 +976,7 @@ impl SelectState {
     /// Whether the focus is on the open list: its panel or an option.
     fn in_list(&self, ev: &EventCx<'_>) -> bool {
         ev.focused()
-            .is_some_and(|f| f == self.panel || self.options.iter().any(|o| o.node == f))
+            .is_some_and(|f| f == self.panel || self.rows.borrow().iter().any(|r| r.node == f))
     }
 
     fn field_pointer(&self, ev: &mut EventCx<'_>, hover: StateId) {
