@@ -697,6 +697,8 @@ pub struct WorldScene {
     /// The resident static cells as last drawn, and what each draws.
     static_set: Vec<ResidentCell>,
     cells: Vec<CellDraw>,
+    /// Cells that streamed in and wait for a fill to make their draws.
+    cells_pending: bool,
     /// The bytes of cell groups a fill may make, and the bytes the groups
     /// held may take; past them a cell draws its proxy.
     budget: CellBudget,
@@ -1609,9 +1611,10 @@ impl WorldScene {
         self.pass_time += dt;
         let same_sockets = self.sockets.as_slice() == stage.sockets();
         let world = scheduler.world();
-        let same_statics = !world.sync_static_set(&mut self.static_set);
+        let same_statics = !world.sync_static_set(&mut self.static_set) && !self.cells_pending;
         if !same_statics {
-            redraw_cells(&self.static_set, &mut self.cells, world);
+            let budget = (!self.settled).then_some(CELLS_BUDGET);
+            self.cells_pending = !redraw_cells(&self.static_set, &mut self.cells, world, budget);
         }
         self.ragdolls.begin(world, alpha, dt);
         if !redraw
@@ -2317,21 +2320,56 @@ fn light_of(l: &StageLight, cast: bool) -> Light {
     if cast { light.casting() } else { light }
 }
 
+/// The time a fill spends making the draws of cells that streamed in
+/// beside ones drawn already; the rest wait for the fills after.
+const CELLS_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+
 /// Makes what the resident static cells draw: a cell resident as it
-/// was keeps what it drew.
-fn redraw_cells(set: &[ResidentCell], cells: &mut Vec<CellDraw>, world: &viso_game::GameWorld) {
+/// was keeps what it drew. With a `budget`, a cell new to a set some of
+/// whose cells were drawn already is made within it, one at least, the
+/// others left for a later fill; a set drawn anew (the first, or one a
+/// rebase renamed) is made whole. Whether every cell was made.
+fn redraw_cells(
+    set: &[ResidentCell],
+    cells: &mut Vec<CellDraw>,
+    world: &viso_game::GameWorld,
+    budget: Option<std::time::Duration>,
+) -> bool {
     // The set as synced, its cells' data alongside, and what was drawn,
     // all by cell.
     let data = world.static_cells();
+    let streaming = budget.filter(|_| {
+        cells
+            .iter()
+            .any(|d| set.binary_search_by_key(&d.cell.cell, |c| c.cell).is_ok())
+    });
+    let start = std::time::Instant::now();
+    let mut made = 0usize;
+    let mut whole = true;
     let mut old = core::mem::take(cells).into_iter().peekable();
     for (cell, (_, _, data)) in set.iter().zip(&data) {
         while old.next_if(|d| d.cell.cell < cell.cell).is_some() {}
         if let Some(d) = old.next_if(|d| d.cell == *cell) {
             cells.push(d);
         } else if let Some(data) = data {
+            // A cell drawn before keeps drawing what it drew until its
+            // new draws are made.
+            let before = old.next_if(|d| d.cell.cell == cell.cell);
+            if let Some(budget) = streaming
+                && made > 0
+                && start.elapsed() >= budget
+            {
+                whole = false;
+                if let Some(d) = before {
+                    cells.push(d);
+                }
+                continue;
+            }
             cells.push(CellDraw::new(cell, data));
+            made += 1;
         }
     }
+    whole
 }
 
 /// What the sockets' entities are animated by: the stage's animators, by
