@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use viso::render::asset::{RasterImage, texture};
 use viso::render::{Border, Path, PathPaint, Primitive, Quad};
 use viso::ui::adaptive::{AnchorId, EnvField, LayoutDirection};
 use viso::ui::{
@@ -695,7 +696,7 @@ fn image_asset(image: &PageImage, m: &[f32; 6]) -> Option<(Asset, Rect)> {
                 }
                 _ => (image.width, image.height, rgba.to_vec()),
             };
-            Asset::bytes(qoi(w, h, &pixels))
+            Asset::bytes(raster(w, h, &pixels)?)
         }
     };
     Some((asset, rect))
@@ -736,68 +737,12 @@ fn orient_pixels(w: u32, h: u32, rgba: &[u8], o: Orient) -> (u32, u32, Vec<u8>) 
     (ow as u32, oh as u32, out)
 }
 
-/// `rgba`'s straight sRGB pixels, `w` by `h`, as a QOI file: lossless, and
-/// as quick to write as to read.
-fn qoi(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(14 + rgba.len() / 2 + 8);
-    out.extend_from_slice(b"qoif");
-    out.extend_from_slice(&w.to_be_bytes());
-    out.extend_from_slice(&h.to_be_bytes());
-    out.extend_from_slice(&[4, 0]);
-    let mut seen = [[0u8; 4]; 64];
-    let mut prev = [0u8, 0, 0, 255];
-    let mut run = 0u8;
-    let hash = |p: [u8; 4]| {
-        (usize::from(p[0]) * 3
-            + usize::from(p[1]) * 5
-            + usize::from(p[2]) * 7
-            + usize::from(p[3]) * 11)
-            % 64
-    };
-    let pixels = rgba.as_chunks::<4>().0;
-    let last = pixels.len().saturating_sub(1);
-    for (n, &px) in pixels.iter().enumerate() {
-        if px == prev {
-            run += 1;
-            if run == 62 || n == last {
-                out.push(0xc0 | (run - 1));
-                run = 0;
-            }
-            continue;
-        }
-        if run > 0 {
-            out.push(0xc0 | (run - 1));
-            run = 0;
-        }
-        let at = hash(px);
-        if seen[at] == px {
-            out.push(at as u8);
-        } else {
-            seen[at] = px;
-            if px[3] == prev[3] {
-                let dr = px[0].wrapping_sub(prev[0]) as i8;
-                let dg = px[1].wrapping_sub(prev[1]) as i8;
-                let db = px[2].wrapping_sub(prev[2]) as i8;
-                let (dr_dg, db_dg) = (dr.wrapping_sub(dg), db.wrapping_sub(dg));
-                if (-2..=1).contains(&dr) && (-2..=1).contains(&dg) && (-2..=1).contains(&db) {
-                    out.push(0x40 | ((dr + 2) as u8) << 4 | ((dg + 2) as u8) << 2 | (db + 2) as u8);
-                } else if (-32..=31).contains(&dg)
-                    && (-8..=7).contains(&dr_dg)
-                    && (-8..=7).contains(&db_dg)
-                {
-                    out.push(0x80 | (dg + 32) as u8);
-                    out.push(((dr_dg + 8) as u8) << 4 | (db_dg + 8) as u8);
-                } else {
-                    out.extend_from_slice(&[0xfe, px[0], px[1], px[2]]);
-                }
-            } else {
-                out.extend_from_slice(&[0xff, px[0], px[1], px[2], px[3]]);
-            }
-        }
-        prev = px;
-    }
-    out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
-    out
+/// `rgba`'s straight sRGB pixels, `w` by `h`, as a converted image: the
+/// premultiplied texels behind a header, shown with no decode, the decoded
+/// image borrowing the asset's bytes.
+fn raster(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let image = RasterImage::from_straight_rgba8(w, h, rgba).ok()?;
+    Some(texture::write(&image))
 }
 
 /// A child over the box `r` of an absolute parent over the box `of`.
@@ -1327,27 +1272,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qoi_writes_runs_and_literals() {
-        let px = [10u8, 20, 30, 255];
-        let mut rgba = Vec::new();
-        for _ in 0..3 {
-            rgba.extend_from_slice(&px);
-        }
-        rgba.extend_from_slice(&[200, 0, 0, 128]);
-        let file = qoi(4, 1, &rgba);
-        assert_eq!(&file[..4], b"qoif");
-        assert_eq!(&file[4..12], &[0, 0, 0, 4, 0, 0, 0, 1]);
-        // An RGB literal for the first, a run of the two after it, then an
-        // RGBA literal.
-        assert_eq!(
-            &file[14..file.len() - 8],
-            &[0xfe, 10, 20, 30, 0xc1, 0xff, 200, 0, 0, 128]
-        );
-        assert!(file.ends_with(&[0, 0, 0, 0, 0, 0, 0, 1]));
-    }
-
-    #[test]
-    fn qoi_decodes_to_its_pixels() {
+    fn an_image_shows_its_pixels() {
         let (w, h) = (37u32, 11u32);
         let mut rgba = Vec::new();
         let mut s = 7u32;
@@ -1365,7 +1290,8 @@ mod tests {
             };
             rgba.extend_from_slice(&px);
         }
-        let image = viso_image::decode_raster(&qoi(w, h, &rgba)).expect("decodes");
+        let bytes = raster(w, h, &rgba).expect("an image");
+        let image = viso_image::decode_raster(&bytes).expect("reads");
         assert_eq!(image.size(), [w as f32, h as f32]);
         let back = image.to_straight_rgba8().unwrap();
         // Opaque pixels come back as they were; translucent ones through
