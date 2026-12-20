@@ -320,6 +320,9 @@ pub struct Gles3Backend {
     uniform_ring: GlBuffer,
     /// Program instance chunks, a [`INSTANCE_CHUNK`] each.
     instance_ring: GlBuffer,
+    /// What a partial buffer write is copied from, its storage fresh each
+    /// write.
+    staging: GlBuffer,
     /// Red and blue swapped, for a `Bgra8Unorm` upload.
     swizzle: Vec<u8>,
     current: Option<EGLSurface>,
@@ -384,6 +387,7 @@ impl Gles3Backend {
             uniform_offsets: Vec::new(),
             uniform_ring: GlBuffer { name: 0, size: 0 },
             instance_ring: GlBuffer { name: 0, size: 0 },
+            staging: GlBuffer { name: 0, size: 0 },
             swizzle: Vec::new(),
             current: None,
             epoch: 0,
@@ -611,6 +615,7 @@ impl Gles3Backend {
         self.caps.program_instance_align = 4;
         self.uniform_ring = new_buffer(gl, 0);
         self.instance_ring = new_buffer(gl, 0);
+        self.staging = new_buffer(gl, 0);
     }
 
     fn make_current(&mut self, surface: EGLSurface) {
@@ -2108,16 +2113,52 @@ impl GpuBackend for Gles3Backend {
             offset + bytes.len() <= b.size,
             "a write past the buffer's end"
         );
-        // SAFETY: the context is current; the range lies inside the buffer
-        // and `bytes` is live for the call.
+        if bytes.is_empty() {
+            return;
+        }
+        let gl = &self.libs.gl;
+        let (name, size) = (b.name, b.size);
+        // A draw already queued may still read the buffer: writing into the
+        // storage it reads would have the driver wait for it or copy it.
+        // SAFETY: the context is current; the range lies inside the buffer,
+        // the staging store is sized to `bytes`, and `bytes` is live for the
+        // calls.
         unsafe {
-            (self.libs.gl.glBindBuffer)(GL_COPY_WRITE_BUFFER, b.name);
-            (self.libs.gl.glBufferSubData)(
-                GL_COPY_WRITE_BUFFER,
-                offset as GLintptr,
-                bytes.len() as GLsizeiptr,
-                bytes.as_ptr().cast(),
-            );
+            if offset == 0 && bytes.len() == size {
+                // All of it goes: onto fresh storage, the old left to the
+                // draws that read it.
+                (gl.glBindBuffer)(GL_COPY_WRITE_BUFFER, name);
+                (gl.glBufferData)(
+                    GL_COPY_WRITE_BUFFER,
+                    size as GLsizeiptr,
+                    std::ptr::null(),
+                    GL_DYNAMIC_DRAW,
+                );
+                (gl.glBufferSubData)(
+                    GL_COPY_WRITE_BUFFER,
+                    0,
+                    size as GLsizeiptr,
+                    bytes.as_ptr().cast(),
+                );
+            } else {
+                // Part of it goes: through fresh staging storage, copied in
+                // on the GPU behind what reads it.
+                (gl.glBindBuffer)(GL_COPY_READ_BUFFER, self.staging.name);
+                (gl.glBufferData)(
+                    GL_COPY_READ_BUFFER,
+                    bytes.len() as GLsizeiptr,
+                    bytes.as_ptr().cast(),
+                    GL_STREAM_DRAW,
+                );
+                (gl.glBindBuffer)(GL_COPY_WRITE_BUFFER, name);
+                (gl.glCopyBufferSubData)(
+                    GL_COPY_READ_BUFFER,
+                    GL_COPY_WRITE_BUFFER,
+                    0,
+                    offset as GLintptr,
+                    bytes.len() as GLsizeiptr,
+                );
+            }
         }
     }
 
