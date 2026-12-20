@@ -874,6 +874,11 @@ pub struct WebGpuBackend {
     bind_groups: SlotMap<WebGpuBindGroup>,
     pipelines: SlotMap<WebGpuPipeline>,
     computes: SlotMap<WebGpuCompute>,
+    /// Each dispatch's bind group, by its pipeline and buffers, with the
+    /// encode that last bound it: a dispatch bound alike reuses its group.
+    compute_groups: RefCell<HashMap<ComputeGroupKey, (GpuBindGroup, u64)>>,
+    /// Encodes so far.
+    encodes: u64,
     program_groups: Vec<ProgramGroup>,
     /// The device's `maxStorageBufferBindingSize`.
     max_storage_binding: usize,
@@ -1202,6 +1207,8 @@ impl WebGpuBackend {
             bind_groups: SlotMap::new(),
             pipelines: SlotMap::new(),
             computes: SlotMap::new(),
+            compute_groups: RefCell::new(HashMap::new()),
+            encodes: 0,
             program_groups: Vec::new(),
             max_storage_binding: limits.max_storage_buffer_binding_size() as usize,
             surfaces: SlotMap::new(),
@@ -1926,40 +1933,51 @@ impl WebGpuBackend {
             return;
         }
         let cp = encoder.begin_compute_pass();
+        let mut groups = self.compute_groups.borrow_mut();
         for d in dispatches {
             let Some(kernel) = self.computes.get(d.pipeline.into()) else {
                 continue;
             };
-            let entries: Vec<JsValue> = d
-                .buffers
-                .iter()
-                .enumerate()
-                .filter_map(|(k, b)| {
-                    let (id, offset) = (*b)?;
-                    let resource = obj(&[
-                        ("buffer", self.buffer(id).buffer.clone()),
-                        ("offset", (offset as f64).into()),
-                    ]);
-                    Some(
-                        obj(&[
-                            ("binding", (k as u32).into()),
-                            ("resource", resource.into()),
-                        ])
-                        .into(),
-                    )
-                })
-                .collect();
-            let group = self.device.create_bind_group(&obj(&[
-                ("layout", kernel.layout.clone()),
-                ("entries", arr(&entries).into()),
-            ]));
+            let (group, used) = groups.entry((d.pipeline, d.buffers)).or_insert_with(|| {
+                let entries: Vec<JsValue> = d
+                    .buffers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, b)| {
+                        let (id, offset) = (*b)?;
+                        let resource = obj(&[
+                            ("buffer", self.buffer(id).buffer.clone()),
+                            ("offset", (offset as f64).into()),
+                        ]);
+                        Some(
+                            obj(&[
+                                ("binding", (k as u32).into()),
+                                ("resource", resource.into()),
+                            ])
+                            .into(),
+                        )
+                    })
+                    .collect();
+                let group = self.device.create_bind_group(&obj(&[
+                    ("layout", kernel.layout.clone()),
+                    ("entries", arr(&entries).into()),
+                ]));
+                (group, 0)
+            });
+            *used = self.encodes;
             cp.set_compute_pipeline(&kernel.pipeline);
-            cp.set_compute_bind_group(0, &group);
+            cp.set_compute_bind_group(0, group);
             cp.dispatch_workgroups(d.groups[0].max(1), d.groups[1].max(1), d.groups[2].max(1));
         }
         cp.end_compute();
     }
 }
+
+/// What a dispatch binds: its pipeline and its buffers at their offsets.
+type ComputeGroupKey = (PipelineId, [Option<(BufferId, usize)>; DISPATCH_BUFFERS]);
+
+/// How many encodes a compute bind group outlives its last use by.
+const COMPUTE_GROUP_ENCODES: u64 = 8;
 
 /// A `{width, height}` extent.
 fn extent(width: u32, height: u32) -> Object {
@@ -2472,6 +2490,9 @@ impl GpuBackend for WebGpuBackend {
     fn destroy_compute_pipeline(&mut self, id: PipelineId) {
         // The pipeline is kept by the work that used it until that finishes.
         self.computes.remove(id.into());
+        self.compute_groups
+            .get_mut()
+            .retain(|(pipeline, _), _| *pipeline != id);
     }
 
     fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId {
@@ -2845,12 +2866,19 @@ impl GpuBackend for WebGpuBackend {
         let mut quad_indices = self.quad_indices;
         crate::backend::quad_index_buffer(self, &mut quad_indices);
         self.quad_indices = quad_indices;
+        self.encodes += 1;
         let encoder = self.device.create_command_encoder();
         for (i, pass) in list.passes.iter().enumerate() {
             self.record_dispatches(&encoder, list.dispatches_before(i));
             self.record_pass(&encoder, pass, &list.commands[pass.command_range()]);
         }
         self.record_dispatches(&encoder, list.dispatches_before(list.passes.len()));
+        // A group none of the last few encodes bound goes: its buffers may
+        // be gone, and their handles are never handed out again.
+        let encodes = self.encodes;
+        self.compute_groups
+            .get_mut()
+            .retain(|_, (_, used)| *used + COMPUTE_GROUP_ENCODES > encodes);
         self.submit(&encoder);
         if self.acquired.is_none() {
             // Offscreen-only work never reaches `begin_frame`, so reclaim here too.
