@@ -76,15 +76,17 @@ impl Access {
         }
     }
 
-    /// Fold `delta` in and rebuild the element list; returns the focused
-    /// element when the focus moved, and what to say when a viewport a
-    /// scroll asked for turned its page.
+    /// Fold `delta` in and bring the elements up to date: the list again
+    /// when what holds what changed, else just the changed nodes' elements
+    /// and those under one that moved. Returns the focused element when the
+    /// focus moved, what to say when a viewport a scroll asked for turned
+    /// its page, and whether the list changed.
     fn apply(
         &mut self,
         view: &VisoView,
         delta: SemanticsDelta,
         scale: f64,
-    ) -> (Option<Retained<AccessElement>>, Option<String>) {
+    ) -> (Option<Retained<AccessElement>>, Option<String>, bool) {
         let changes = self.mirror.apply(delta);
         let changed: HashSet<SemanticsId> = changes.changed.into_iter().collect();
         let status = match self.paging {
@@ -101,6 +103,47 @@ impl Access {
         } = self;
         for id in &changes.removed {
             elements.remove(id);
+        }
+        // A node turning announced or not changes the list as much as one
+        // coming or going.
+        let relisted = changes.restructured
+            || self.order.is_none()
+            || changed.iter().any(|id| {
+                mirror
+                    .get(*id)
+                    .is_some_and(|node| announced(node.role) != elements.contains_key(id))
+            });
+        if !relisted {
+            let mut refresh = |node: &AccessNode, at: SemanticsTransform, resent: bool| {
+                let Some(placed) = elements.get_mut(&node.id) else {
+                    return;
+                };
+                if resent {
+                    placed.element.describe(node);
+                }
+                if resent || placed.at != at {
+                    placed.at = at;
+                    placed.element.place(at.rect(node.bounds), scale);
+                }
+            };
+            for &id in &changes.moved {
+                mirror.walk_placed_from(id, |node, _, at| {
+                    refresh(node, at, changed.contains(&node.id))
+                });
+            }
+            for &id in &changed {
+                if changes.moved.contains(&id) {
+                    continue;
+                }
+                if let Some(node) = mirror.get(id) {
+                    refresh(node, mirror.placed(id), true);
+                }
+            }
+            let focus = changes
+                .focus_moved
+                .then(|| Some(self.elements.get(&self.mirror.focus())?.element.clone()))
+                .flatten();
+            return (focus, status, false);
         }
         let mut order = Vec::with_capacity(elements.len());
         mirror.walk_placed(|node, _, at| {
@@ -136,7 +179,7 @@ impl Access {
                 Some(placed.element.clone())
             })
             .flatten();
-        (focus, status)
+        (focus, status, true)
     }
 }
 
@@ -159,16 +202,20 @@ pub(super) fn elements() -> Option<Retained<NSArray>> {
 /// Publish `delta` if an assistive technology has asked for the elements.
 pub(super) fn update(view: &VisoView, delta: SemanticsDelta) {
     let scale = view.contentScaleFactor();
-    let Some((focus, status)) = LOOP.with(|l| {
+    let Some((focus, status, relisted)) = LOOP.with(|l| {
         let mut access = l.access.borrow_mut();
         access.active.then(|| access.apply(view, delta, scale))
     }) else {
         return;
     };
-    let focus: Option<&AnyObject> = focus.as_deref().map(|e| -> &AnyObject { e });
-    // SAFETY: the layout-changed notification takes the element to move the
-    // cursor to, or nil; the constant is an immutable UIKit value.
-    unsafe { UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, focus) };
+    // UIKit reads a changed element's facts as they are; the list changing
+    // or the focus moving is what it is told of.
+    if relisted || focus.is_some() {
+        let focus: Option<&AnyObject> = focus.as_deref().map(|e| -> &AnyObject { e });
+        // SAFETY: the layout-changed notification takes the element to move
+        // the cursor to, or nil; the constant is an immutable UIKit value.
+        unsafe { UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification, focus) };
+    }
     if let Some(status) = status {
         let status = NSString::from_str(&status);
         let status: &AnyObject = &status;
