@@ -354,6 +354,19 @@ pub trait LayoutTree {
     }
     /// Write a node's resolved layout box.
     fn set_bounds(&mut self, index: u32, r: Rect);
+    /// Whether node `index`'s last layout holds for `bounds`, `basis` and
+    /// `within`: it was laid out in them, and nothing in its subtree that
+    /// lays it out changed since, so [`layout_on`] need not enter it. Else
+    /// [`layout_on`] enters it, and calls [`left_layout`](Self::left_layout)
+    /// once it is done. Never by default.
+    fn layout_holds(&mut self, index: u32, bounds: Rect, basis: Basis, within: Vec2) -> bool {
+        let _ = (index, bounds, basis, within);
+        false
+    }
+    /// [`layout_on`] is done with node `index`, which it entered.
+    fn left_layout(&mut self, index: u32) {
+        let _ = index;
+    }
     /// Record a scroll viewport's content extent (the laid-out size of its
     /// content along each axis) so the scroll clamp reads it without re-walking.
     /// A no-op for non-scroll nodes; the [`LayoutInput::Scroll`] layout arm is
@@ -1267,6 +1280,23 @@ pub fn layout(tree: &mut impl LayoutTree, root: u32, bounds: Rect, scratch: &mut
 /// padding reads: a subtree re-laid in place passes what its ancestry gives
 /// it.
 pub fn layout_on(
+    tree: &mut impl LayoutTree,
+    root: u32,
+    bounds: Rect,
+    basis: Basis,
+    within: Vec2,
+    scratch: &mut Vec<u32>,
+) {
+    if tree.layout_holds(root, bounds, basis, within) {
+        return;
+    }
+    lay_out(tree, root, bounds, basis, within, scratch);
+    tree.left_layout(root);
+}
+
+/// [`layout_on`] node `root`, entered.
+#[inline(always)]
+fn lay_out(
     tree: &mut impl LayoutTree,
     root: u32,
     bounds: Rect,

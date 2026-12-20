@@ -194,6 +194,35 @@ fn layout_10k_dirty(c: &mut Criterion) {
     dirty_bench(c, "layout_10k_dirty_100pct", 1, true);
 }
 
+/// Time one frame of the 10k list in which the first row narrows and widens
+/// again: its card and the column re-measure to the sizes they had, so
+/// every other card keeps its box and its layout.
+fn layout_10k_one_row(c: &mut Criterion) {
+    let mut t = build(100);
+    let row = t.containers[0];
+    let mut scratch = Vec::new();
+    let mut roots = Vec::new();
+    let mut odd = false;
+    t.store.set_fixed_size(row, Sizing::fixed(1160.0, 24.0));
+    let (measured, laid_out) = t
+        .store
+        .relayout_dirty(t.root, SURFACE, &mut scratch, &mut roots);
+    eprintln!("layout_10k_one_row: the relayout measures {measured} and places {laid_out}");
+    t.store.clear_dirty();
+    c.bench_function("layout_10k_one_row", |b| {
+        b.iter(|| {
+            let w = if odd { 1160.0 } else { 1168.0 };
+            odd = !odd;
+            t.store.set_fixed_size(row, Sizing::fixed(w, 24.0));
+            let work = t
+                .store
+                .relayout_dirty(t.root, SURFACE, &mut scratch, &mut roots);
+            t.store.clear_dirty();
+            black_box(work)
+        })
+    });
+}
+
 fn layout_1k_static(c: &mut Criterion) {
     let mut t = build(10);
     let nodes = t.store.arena().live_count();
@@ -216,5 +245,5 @@ fn layout_1k_static(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, layout_10k_dirty, layout_1k_static);
+criterion_group!(benches, layout_10k_dirty, layout_10k_one_row, layout_1k_static);
 criterion_main!(benches);

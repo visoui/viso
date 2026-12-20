@@ -468,7 +468,7 @@ impl NodeStore {
                 if let Some(id) = self.arena().live_id(index)
                     && self.arena().parent(id).is_none()
                 {
-                    self.mark_dirty(id, DirtyClass::LAYOUT);
+                    self.relayout_whole(id);
                 }
             }
         }
@@ -512,7 +512,7 @@ impl NodeStore {
         if changed {
             table.mark(LengthDeps::DIRECTION);
             table.text_resized = true;
-            self.mark_dirty(id, DirtyClass::LAYOUT);
+            self.relayout_whole(id);
             self.request_repaint();
         }
     }

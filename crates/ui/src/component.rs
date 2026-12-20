@@ -597,6 +597,10 @@ pub(crate) const NO_OWNER: u32 = u32::MAX;
 
 /// The tag on a [`NodeStore::boxes_moved`] slot whose subtree moved with it.
 const SUBTREE_MOVED: u32 = 1 << 31;
+
+/// The most redo roots a relayout keeps the subtrees whose layout holds
+/// under: past them, a change spread wide and a hold is seldom found.
+const HOLDING_ROOTS: usize = 8;
 /// Tags an owner whose node sits in the instance's block.
 pub(crate) const OWNER_KEPT: u32 = 1 << 31;
 
@@ -814,6 +818,24 @@ pub struct NodeStore {
     /// and place, and nothing marked it since: a relayout later in the frame
     /// redoes only what was marked after.
     laid: SlotBits,
+    /// By slot, the basis each node was last laid out on: bit 0 its width
+    /// definite, bit 1 its height.
+    laid_basis: Vec<u8>,
+    /// During [`relayout_dirty`](Self::relayout_dirty)'s layout, by slot,
+    /// whether the node or one under it was marked MEASURE or LAYOUT: a node
+    /// off that path whose box holds keeps its subtree's layout.
+    dirt_path: SlotBits,
+    /// During that layout, by slot, the nodes whose layout held, which the
+    /// reach join after it does not enter either.
+    held: SlotBits,
+    /// Whether a layout now may keep the subtrees whose layout holds.
+    holding: bool,
+    /// By slot, the nodes whose whole subtree lays out anew whatever holds:
+    /// a direction set on them, a parked row back in the tree.
+    whole: SlotBits,
+    /// How deep the layout now is under a node laid out whole: nothing
+    /// under it holds.
+    forcing: u32,
     /// Warm: by slot, whether the node may show only some of its children —
     /// it has been folded or paged — so a child of any other parent is in
     /// layout without asking the folds and pages. One bit a node.
@@ -1342,6 +1364,7 @@ impl NodeStore {
         self.flow_extents.clear();
         self.settled.clear();
         self.laid.clear();
+        self.laid_basis.clear();
         self.estimated.clear();
         self.boxes_moved.clear();
         self.boxes_overflowed = false;
@@ -1557,6 +1580,10 @@ impl NodeStore {
             + self.settled.held_bytes()
             + self.estimated.held_bytes()
             + self.laid.held_bytes()
+            + self.laid_basis.capacity()
+            + self.dirt_path.held_bytes()
+            + self.held.held_bytes()
+            + self.whole.held_bytes()
             + self.choosers.held_bytes()
             + self.parked.held_bytes()
             + self.row_lane.held_bytes()
@@ -1768,6 +1795,9 @@ impl NodeStore {
         while let Some(c) = child {
             count += if concealed {
                 self.subtree_len(c)
+            } else if self.held.get(c.index() as usize) {
+                // Its layout held: its boxes, and so its reach, are as they were.
+                1
             } else {
                 self.rejoin_subtree(c)
             };
@@ -5646,6 +5676,9 @@ impl NodeStore {
     pub(crate) fn set_parked(&mut self, id: NodeId, parked: bool) {
         if self.arena.is_live(id) {
             self.parked.set(self.arena.slot(id), parked);
+            if !parked {
+                self.relayout_whole(id);
+            }
         }
     }
 
@@ -7567,6 +7600,7 @@ impl NodeStore {
         }
         candidates.clear();
         self.redo_candidates = candidates;
+        self.mark_dirt_path(redo_roots.len());
 
         let mut measured = 0;
         let mut laid_out = 0;
@@ -7626,6 +7660,7 @@ impl NodeStore {
             laid_out += self.rejoin_subtree(redo);
             self.lift_reach(redo, was);
         }
+        self.clear_dirt_path();
         // A layout of the whole tree skipped its layers, and a new surface
         // moves them; a relayout may have moved an anchor or resized an
         // anchored layer.
@@ -7660,6 +7695,53 @@ impl NodeStore {
             return (measured + m, laid_out + l);
         }
         (measured, laid_out)
+    }
+
+    /// Set the dirt path: every node marked MEASURE or LAYOUT and each of its
+    /// ancestors, stopping at one already on it. Holding pays only where
+    /// little is marked under few redo roots, at most [`HOLDING_ROOTS`]: a
+    /// change that bubbled up far. Else the layout enters everything without
+    /// asking.
+    fn mark_dirt_path(&mut self, roots: usize) {
+        let marked = self.dirty_lists.of(DirtyClass::MEASURE).len()
+            + self.dirty_lists.of(DirtyClass::LAYOUT).len();
+        self.holding = roots <= HOLDING_ROOTS && marked * 8 < self.arena.live_count() as usize;
+        if !self.holding {
+            return;
+        }
+        for class in [DirtyClass::MEASURE, DirtyClass::LAYOUT] {
+            for k in 0..self.dirty_lists.of(class).len() {
+                let index = self.dirty_lists.of(class)[k];
+                if !self.dirty[index as usize].intersects(class) {
+                    continue;
+                }
+                let mut at = NodeIndex::new(index);
+                while !self.dirt_path.get(at.slot()) {
+                    self.dirt_path.set(at.slot(), true);
+                    match self.arena.parent_of(at).get_some() {
+                        Some(parent) => at = parent,
+                        None => break,
+                    }
+                }
+            }
+        }
+    }
+
+    fn clear_dirt_path(&mut self) {
+        self.holding = false;
+        self.dirt_path.clear();
+        self.held.clear();
+        self.whole.clear();
+        self.forcing = 0;
+    }
+
+    /// Lay node `id`'s whole subtree out anew at the next relayout, whatever
+    /// of it holds: what it reads from above changed.
+    pub(crate) fn relayout_whole(&mut self, id: NodeId) {
+        if self.arena.is_live(id) {
+            self.whole.set(self.arena.slot(id), true);
+            self.mark_dirty(id, DirtyClass::LAYOUT);
+        }
     }
 
     /// Whether re-measured node `id` is placed alone: its parent, not
@@ -8168,6 +8250,54 @@ impl LayoutTree for NodeStore {
     #[inline]
     fn measure_settled(&self, index: u32) -> bool {
         self.settled.get(index as usize)
+    }
+
+    fn layout_holds(
+        &mut self,
+        index: u32,
+        bounds: Rect,
+        basis: layout::Basis,
+        within: Vec2,
+    ) -> bool {
+        let i = index as usize;
+        // A leaf's layout is its box alone: holding it saves nothing, and it
+        // is never asked whether it holds.
+        if self.arena.first_child_of(NodeIndex::new(index)).is_none() {
+            self.forcing += u32::from(self.forcing > 0);
+            return false;
+        }
+        let code = u8::from(basis.width) | u8::from(basis.height) << 1;
+        if self.holding {
+            if self.forcing > 0 {
+                self.forcing += 1;
+            } else if self.whole.get(i) || self.arena.is_relinked(NodeIndex::new(index)) {
+                // A node whose children entered, left or moved lays out
+                // whole: what they last laid out in may be another place's.
+                self.forcing = 1;
+            } else if !self.dirt_path.get(i)
+                && self.bounds[i] == bounds
+                && self.laid_basis.get(i) == Some(&code)
+                && self.settled.get(i)
+                && !self.flags[i].has(NodeFlags::HIDDEN)
+                && (self.rules_at[i] == NO_RULES || {
+                    let kept = self.kept_within(index);
+                    kept.x.to_bits() == within.x.to_bits() && kept.y.to_bits() == within.y.to_bits()
+                })
+            {
+                self.held.set(i, true);
+                return true;
+            }
+        }
+        if i >= self.laid_basis.len() {
+            self.laid_basis
+                .resize(self.arena.slot_count().max(i + 1), 0);
+        }
+        self.laid_basis[i] = code;
+        false
+    }
+
+    fn left_layout(&mut self, _index: u32) {
+        self.forcing = self.forcing.saturating_sub(1);
     }
 
     #[inline]
