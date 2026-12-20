@@ -1050,6 +1050,9 @@ impl WindowState {
         let Some(gpu) = &mut self.gpu else {
             return;
         };
+        // The programs this frame's sync started compiling, in place before
+        // the draws that paint with them go up.
+        self.shaders.finish(&mut gpu.backend, &mut gpu.renderer);
         let (w, h) = gpu.size;
         gpu.renderer
             .set_surface_size([w as f32, h as f32], self.dpi.max(1.0));
