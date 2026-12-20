@@ -1008,7 +1008,8 @@ impl Patch<'_, '_> {
                 }
                 if force || shown.reads_any(self.changed, self.cx.store) {
                     shown.heard(self.changed, &host);
-                    shown.deliver(self.cx, &mut host);
+                    let changed = (current && !force).then_some(self.changed);
+                    shown.deliver(self.cx, &mut host, changed);
                 }
             }
         }
@@ -1325,7 +1326,7 @@ impl Patch<'_, '_> {
             {
                 let control = Arc::clone(control);
                 let mut node = Shown::new(id, control, frag_scope.clone(), &host, self.cx);
-                node.deliver(self.cx, &mut host);
+                node.deliver(self.cx, &mut host, None);
                 shown.push(node);
             }
         }

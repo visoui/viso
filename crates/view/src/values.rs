@@ -185,7 +185,7 @@ pub(crate) fn mount_shared_values(
         })
         .collect();
     for node in &mut shown {
-        node.deliver(cx, &mut view);
+        node.deliver(cx, &mut view, None);
     }
     // A node that showed values before and is given no entry now shows each
     // property's default once, as a kept node's dropped entry does.
@@ -202,7 +202,7 @@ pub(crate) fn mount_shared_values(
         let mut reset = Shown::new(before.node, control, Scope::EMPTY, &view, cx);
         reset.shows = Some(shows.clone());
         reset.seeded = true;
-        reset.deliver(cx, &mut view);
+        reset.deliver(cx, &mut view, None);
     }
     if let Some(prior) = view.replace_values_hook(None) {
         cx.store.remove_structure_hook(prior);
@@ -228,7 +228,7 @@ pub(crate) fn mount_shared_values(
             for node in &mut shown {
                 if node.reads_any(changed, cx.store) {
                     node.heard(changed, &view);
-                    node.deliver(cx, &mut view);
+                    node.deliver(cx, &mut view, Some(changed));
                 }
             }
             view.shown = shown;
@@ -822,9 +822,16 @@ impl Shown {
     }
 
     /// Evaluates its value and range against the current states and delivers
-    /// them unless the node already shows them. A fault is kept as the host's
-    /// [`last_fault`](ViewHost::last_fault) and leaves the node as it is.
-    pub(crate) fn deliver(&mut self, cx: &mut StructureCx<'_>, host: &mut ViewHost) {
+    /// them unless the node already shows them; a Rust widget's properties
+    /// that read none of `changed`, when given, it leaves as they are. A
+    /// fault is kept as the host's [`last_fault`](ViewHost::last_fault) and
+    /// leaves the node as it is.
+    pub(crate) fn deliver(
+        &mut self,
+        cx: &mut StructureCx<'_>,
+        host: &mut ViewHost,
+        changed: Option<&[StateId]>,
+    ) {
         let reload = self.seeded;
         if self.seeded {
             self.laid = None;
@@ -833,7 +840,7 @@ impl Shown {
             return;
         }
         if self.control.kind == ControlKind::Rust {
-            self.show_rust(cx, host, reload);
+            self.show_rust(cx, host, reload, changed);
         }
         let mut entries = [None; SHOWN];
         for &at in &self.inputs {
@@ -3627,7 +3634,13 @@ impl Shown {
     /// again once a reload names another widget, and is given each own
     /// property's value it does not hold. After a `reload` its events run
     /// the handlers the reload lowered.
-    fn show_rust(&mut self, cx: &mut StructureCx<'_>, host: &mut ViewHost, reload: bool) {
+    fn show_rust(
+        &mut self,
+        cx: &mut StructureCx<'_>,
+        host: &mut ViewHost,
+        reload: bool,
+        changed: Option<&[StateId]>,
+    ) {
         let Some(rust) = self.control.rust.as_deref() else {
             return;
         };
@@ -3674,7 +3687,18 @@ impl Shown {
         };
         let mut built = built.borrow_mut();
         let built = &mut *built;
+        // A widget just built or reloaded takes every value; else only those
+        // whose entries read a cell that changed.
+        let changed = changed.filter(|_| !given && !reload);
+        let mut reads = Vec::new();
         for &(place, entry) in &rust.properties {
+            if let Some(changed) = changed {
+                reads.clear();
+                host.entry_cells(entry, &self.scope, &mut reads);
+                if !reads.iter().any(|cell| changed.contains(cell)) {
+                    continue;
+                }
+            }
             let value = match host.evaluate(entry, &self.scope, None, &*cx.states) {
                 Ok(value) => value,
                 Err(fault) => {
