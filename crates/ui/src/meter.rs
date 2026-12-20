@@ -184,6 +184,23 @@ impl WavePeaks {
     }
 }
 
+/// How far apart a waveform's bars `bar` wide and `gap` apart stand.
+fn wave_pitch(bar: f32, gap: f32) -> f32 {
+    if bar > 0.0 { bar + gap.max(0.0) } else { 1.0 }
+}
+
+/// How many bars `bar` wide and `gap` apart a waveform `width` wide draws.
+fn wave_columns(width: f32, bar: f32, gap: f32) -> usize {
+    (width / wave_pitch(bar, gap)).floor().max(0.0) as usize
+}
+
+/// How many of `columns` bars show played when `shown` of it played: those
+/// whose middle it passed.
+fn lit_columns(shown: f32, columns: usize) -> usize {
+    let played = shown * columns as f32;
+    ((played - 0.5).ceil().max(0.0) as usize).min(columns)
+}
+
 /// What a meter draws, with what only its kind has.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MeterKind {
@@ -318,6 +335,17 @@ impl Meter {
     /// A voice wave of `bars` bars, hearing `level`.
     pub fn voice(ink: MeterInk, natural: Vec2, bars: u16, level: f32) -> Meter {
         Meter::of(MeterKind::Voice { bars }, ink, natural, level)
+    }
+
+    /// How many of a waveform's bars `width` wide show played; `None` for
+    /// another kind.
+    fn wave_lit(&self, width: f32) -> Option<usize> {
+        match self.kind {
+            MeterKind::Wave { bar, gap, .. } => {
+                Some(lit_columns(self.shown, wave_columns(width, bar, gap)))
+            }
+            _ => None,
+        }
     }
 
     /// Whether it moves: a level falling or its peak held, a needle easing,
@@ -612,8 +640,8 @@ impl Meter {
         (bar, gap): (f32, f32),
         out: &mut Vec<Primitive>,
     ) {
-        let pitch = if bar > 0.0 { bar + gap.max(0.0) } else { 1.0 };
-        let columns = (rect.w / pitch).floor().max(0.0) as usize;
+        let columns = wave_columns(rect.w, bar, gap);
+        let pitch = wave_pitch(bar, gap);
         if columns == 0 || peaks.is_empty() {
             return;
         }
@@ -622,14 +650,14 @@ impl Meter {
         let mid = rect.y + rect.h * 0.5;
         let half = rect.h * 0.5;
         // Columns at or past this one are not yet played.
-        let played = self.shown * columns as f32;
+        let lit = lit_columns(self.shown, columns);
         let quads: Arc<[Quad]> = lows_highs
             .iter()
             .enumerate()
             .map(|(i, &[lo, hi])| {
                 let slot = if rtl { columns - 1 - i } else { i };
                 let x = rect.x + slot as f32 * pitch;
-                let color = if (i as f32) + 0.5 < played {
+                let color = if i < lit {
                     self.ink.fill
                 } else {
                     self.ink.track
@@ -803,16 +831,22 @@ impl NodeStore {
     }
 
     /// Tell meter `id` its new value — a level, a reading or a voice's level,
-    /// `0` to `1`; how much of a wave has played — repainting it. A node
-    /// with no meter is left be.
+    /// `0` to `1`; how much of a wave has played — repainting it, a wave
+    /// only when a bar changes color. A node with no meter is left be.
     pub fn set_meter_value(&mut self, id: NodeId, value: f32) {
         let snap = self.reduced_motion();
+        let width = self.bounds(id).w;
         let Some(meter) = self.meter_mut(id) else {
             return;
         };
         let was = (meter.value, meter.shown, meter.peak);
+        let lit = meter.wave_lit(width);
         meter.tell(value, snap);
         if (meter.value, meter.shown, meter.peak) == was {
+            return;
+        }
+        // A waveform whose bars all keep their color draws as it did.
+        if lit.is_some() && meter.wave_lit(width) == lit {
             return;
         }
         let moving = meter.moving();
@@ -1027,6 +1061,32 @@ mod tests {
         assert_eq!(batch.quads[0].color, INK.fill);
         assert_eq!(batch.quads[24].color, INK.track);
         assert!((batch.quads[0].rect.h - 12.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_wave_repaints_only_as_a_bar_changes_color() {
+        let peaks = Arc::new(WavePeaks::from_samples(&[0.5; 400]));
+        let (mut store, id) = one(Meter::wave(INK, Vec2::new(200.0, 20.0), peaks, 0.0));
+        let mut scratch = Vec::new();
+        store.layout(id, Rect::new(0.0, 0.0, 200.0, 20.0), &mut scratch);
+        store.clear_dirty();
+        // 200 wide: 50 bars, each 1/50 of it.
+        store.set_meter_value(id, 0.001);
+        assert!(
+            !store.dirty(id).contains(DirtyClass::PAINT),
+            "no bar lit yet"
+        );
+        assert_eq!(store.meter(id).unwrap().value, 0.001, "it holds the value");
+        store.set_meter_value(id, 0.011);
+        assert!(
+            store.dirty(id).contains(DirtyClass::PAINT),
+            "the first bar lit"
+        );
+        store.clear_dirty();
+        store.set_meter_value(id, 0.02);
+        assert!(!store.dirty(id).contains(DirtyClass::PAINT));
+        store.set_meter_value(id, 0.0);
+        assert!(store.dirty(id).contains(DirtyClass::PAINT), "back to none");
     }
 
     #[test]
