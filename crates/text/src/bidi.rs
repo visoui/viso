@@ -161,24 +161,39 @@ impl BidiInfo {
     /// base direction (first-strong for [`BaseDirection::Auto`]) and every
     /// character's level, and retains the result for level and reorder queries.
     pub fn resolve(text: &str, base: BaseDirection) -> Self {
-        // ASCII has no right-to-left letter and no embedding control, so one
-        // paragraph of it under a left-to-right or first-strong base resolves
-        // to level 0 throughout.
-        let one_ascii_paragraph = !text.is_empty()
+        // ASCII has no right-to-left letter and no embedding control, so
+        // under a left-to-right or first-strong base each of its paragraphs
+        // resolves to level 0 throughout; they part after each paragraph
+        // separator, as the full algorithm parts them.
+        if !text.is_empty()
             && text.is_ascii()
-            && !text
-                .bytes()
-                .any(|b| matches!(b, b'\n' | b'\r' | 0x1c..=0x1e));
-        if one_ascii_paragraph && matches!(base, BaseDirection::Auto | BaseDirection::LeftToRight) {
+            && matches!(base, BaseDirection::Auto | BaseDirection::LeftToRight)
+        {
+            let bytes = text.as_bytes();
+            let mut paragraphs = Vec::new();
+            let mut start = 0;
+            for (i, &b) in bytes.iter().enumerate() {
+                if matches!(b, b'\n' | b'\r' | 0x1c..=0x1e) {
+                    paragraphs.push(Paragraph {
+                        start: TextOffset(start),
+                        end: TextOffset(i + 1),
+                        base_level: BidiLevel(0),
+                    });
+                    start = i + 1;
+                }
+            }
+            if start < text.len() {
+                paragraphs.push(Paragraph {
+                    start: TextOffset(start),
+                    end: TextOffset(text.len()),
+                    base_level: BidiLevel(0),
+                });
+            }
             return Self {
                 text: text.to_owned(),
                 levels: vec![Level::ltr(); text.len()],
                 original_classes: Vec::new(),
-                paragraphs: vec![Paragraph {
-                    start: TextOffset(0),
-                    end: TextOffset(text.len()),
-                    base_level: BidiLevel(0),
-                }],
+                paragraphs,
                 has_rtl: false,
             };
         }
@@ -211,7 +226,7 @@ impl BidiInfo {
                 for p in paragraphs.iter_mut().filter(|p| neutral(p)) {
                     levels[p.start.0..p.end.0].copy_from_slice(&rtl.levels[p.start.0..p.end.0]);
                     p.base_level = BidiLevel(Level::rtl().number());
-                    has_rtl = true;
+                    has_rtl |= levels[p.start.0..p.end.0].iter().any(|l| l.is_rtl());
                 }
             }
         }
@@ -233,6 +248,171 @@ impl BidiInfo {
             paragraphs,
             has_rtl,
         }
+    }
+
+    /// Bring the resolution of the text before an edit up to `text`, the
+    /// text after it, resolving again only its paragraphs
+    /// `[start, new_end)`, which stood at `[start, old_end)`: everything
+    /// before `start` is as it was, everything after moves by the edit's
+    /// length. `start` and `new_end` lie on paragraph boundaries of `text`,
+    /// `start` and `old_end` on the old text's. UAX #9 resolves each
+    /// paragraph alone, so this equals resolving `text` whole.
+    /// [`Self::splice`] for an edit of a text resolved by the ASCII path that
+    /// leaves it one and touches no paragraph separator: every level stays 0
+    /// and only the edited paragraph's extent moves. The edit replaced
+    /// `[from, old_to)` with `text[from..to]`. `false`, touching nothing,
+    /// for any other edit.
+    pub(crate) fn splice_ascii(
+        &mut self,
+        text: &str,
+        from: usize,
+        old_to: usize,
+        to: usize,
+        base: BaseDirection,
+    ) -> bool {
+        let separator = |b: &u8| matches!(b, b'\n' | b'\r' | 0x1c..=0x1e);
+        let inserted = &text.as_bytes()[from..to];
+        if !self.plain()
+            || text.is_empty()
+            || self.text.is_empty()
+            || !matches!(base, BaseDirection::Auto | BaseDirection::LeftToRight)
+            || !inserted.is_ascii()
+            || inserted.iter().any(separator)
+            || self.text.as_bytes()[from..old_to].iter().any(separator)
+        {
+            return false;
+        }
+        let mut at = self.paragraphs.partition_point(|p| p.end.0 <= from);
+        if at == self.paragraphs.len() {
+            // Past a separator ending the text, the edit opens a paragraph.
+            if self.text.as_bytes().last().is_some_and(separator) {
+                return false;
+            }
+            at -= 1;
+        }
+        let delta = to as isize - old_to as isize;
+        let edited = self.paragraphs[at];
+        if edited.end.0 as isize + delta <= edited.start.0 as isize {
+            // The edit empties its paragraph.
+            return false;
+        }
+        let shift = |o: &mut TextOffset| *o = TextOffset((o.0 as isize + delta) as usize);
+        shift(&mut self.paragraphs[at].end);
+        for later in &mut self.paragraphs[at + 1..] {
+            shift(&mut later.start);
+            shift(&mut later.end);
+        }
+        self.levels
+            .splice(from..old_to, std::iter::repeat_n(Level::ltr(), to - from));
+        self.text.replace_range(from..old_to, &text[from..to]);
+        true
+    }
+
+    pub(crate) fn splice(
+        &mut self,
+        text: &str,
+        start: TextOffset,
+        old_end: TextOffset,
+        new_end: TextOffset,
+        base: BaseDirection,
+    ) {
+        let (start, old_end, new_end) = (start.0, old_end.0, new_end.0);
+        let sub = Self::resolve(&text[start..new_end], base);
+        let delta = new_end as isize - old_end as isize;
+        // Classes are kept by a text with a level not 0 or not under a
+        // left-to-right base; when one side kept them and the other did not,
+        // the other's are read from its characters.
+        let classes_of = |t: &str| -> Vec<BidiClass> {
+            let mut out = Vec::with_capacity(t.len());
+            for c in t.chars() {
+                let class = unicode_bidi::bidi_class(c);
+                out.extend(std::iter::repeat_n(class, c.len_utf8()));
+            }
+            out
+        };
+        match (
+            self.original_classes.is_empty(),
+            sub.original_classes.is_empty(),
+        ) {
+            (true, true) => {}
+            (false, false) => {
+                self.original_classes
+                    .splice(start..old_end, sub.original_classes.iter().copied());
+            }
+            (false, true) => {
+                self.original_classes
+                    .splice(start..old_end, classes_of(&text[start..new_end]));
+            }
+            (true, false) => self.original_classes = classes_of(text),
+        }
+        self.levels
+            .splice(start..old_end, sub.levels.iter().copied());
+        self.text
+            .replace_range(start..old_end, &text[start..new_end]);
+        // An empty text's one paragraph is a caret's place, not text: it
+        // goes, and comes back if the text is empty again.
+        self.paragraphs.retain(|p| p.end > p.start);
+        let first = self.paragraphs.partition_point(|p| p.end.0 <= start);
+        let after = self.paragraphs.partition_point(|p| p.start.0 < old_end);
+        let shift = |o: TextOffset| TextOffset((o.0 as isize + delta) as usize);
+        let moved: Vec<Paragraph> = self.paragraphs[after..]
+            .iter()
+            .map(|p| Paragraph {
+                start: shift(p.start),
+                end: shift(p.end),
+                base_level: p.base_level,
+            })
+            .collect();
+        self.paragraphs.truncate(first);
+        // An empty text's one paragraph is a caret's place, not text.
+        self.paragraphs
+            .extend(
+                sub.paragraphs
+                    .iter()
+                    .filter(|p| p.end > p.start)
+                    .map(|p| Paragraph {
+                        start: TextOffset(p.start.0 + start),
+                        end: TextOffset(p.end.0 + start),
+                        base_level: p.base_level,
+                    }),
+            );
+        self.paragraphs.extend(moved);
+        if self.paragraphs.is_empty() {
+            self.paragraphs.push(Paragraph {
+                start: TextOffset(0),
+                end: TextOffset(0),
+                base_level: BidiLevel(base.neutral_level().number()),
+            });
+        }
+        // Only a text that had a right-to-left level can still have one
+        // outside the paragraphs resolved again.
+        self.has_rtl = sub.has_rtl
+            || (self.has_rtl
+                && (self.levels[..start].iter().any(|l| l.is_rtl())
+                    || self.levels[start + sub.levels.len()..]
+                        .iter()
+                        .any(|l| l.is_rtl())));
+    }
+
+    /// Whether every byte resolves to level 0 in a left-to-right paragraph.
+    pub(crate) fn plain(&self) -> bool {
+        self.original_classes.is_empty()
+    }
+
+    /// The level every byte of `para` resolves to when that is the
+    /// paragraph's own base level throughout; `None` when any byte embeds
+    /// deeper. Lines of such a paragraph hold one level whatever breaks them.
+    pub(crate) fn uniform_level(&self, para: &Paragraph) -> Option<BidiLevel> {
+        if self.original_classes.is_empty() {
+            return Some(para.base_level);
+        }
+        let level = Level::new(para.base_level.0).ok()?;
+        let hi = para.end.0.min(self.levels.len());
+        let lo = para.start.0.min(hi);
+        self.levels[lo..hi]
+            .iter()
+            .all(|&l| l == level)
+            .then_some(para.base_level)
     }
 
     /// The paragraph containing `[start, end)` — the paragraph a line belongs
@@ -495,6 +675,13 @@ mod tests {
             "1+2=3, 4.5% $6 #7",
             "x\u{7f}y\u{1}z",
             "-12 / 3",
+            "a\nb",
+            "one\ntwo\n",
+            "\n",
+            "\n\nx",
+            "a\r\nb\rc",
+            "x\u{1c}y\u{1d}z\u{1e}",
+            "  lead\n\ttab \n",
         ];
         for text in texts {
             for base in [BaseDirection::Auto, BaseDirection::LeftToRight] {
@@ -515,11 +702,6 @@ mod tests {
                 }
             }
         }
-        assert!(
-            !BidiInfo::resolve("a\nb", BaseDirection::Auto)
-                .original_classes
-                .is_empty()
-        );
         assert!(
             !BidiInfo::resolve("12", BaseDirection::AutoRightToLeft)
                 .original_classes

@@ -203,12 +203,56 @@ fn bench_incremental_edit(c: &mut Criterion) {
     });
 }
 
+/// `lines` hard lines of four fixed-width tokens, each with a `tail` after
+/// them: a multi-line field's text.
+fn hard_lines(lines: usize, tail: &str) -> String {
+    let mut s = String::with_capacity(lines * 40);
+    for l in 0..lines {
+        for w in 0..4 {
+            s.push_str(&format!("word{:04} ", (l * 4 + w) % 10000));
+        }
+        s.push_str(tail);
+        s.push('\n');
+    }
+    s
+}
+
+/// One same-width token edit in the middle line of a 2000-line text, laid
+/// out unwrapped as a multi-line field is: the text's hard lines around the
+/// edit are what it costs, not the text.
+fn bench_hard_line_edit(c: &mut Criterion) {
+    for (name, tail) in [
+        ("text_incremental_edit_2000_hard_lines", "end"),
+        ("text_incremental_edit_2000_hard_lines_accented", "é"),
+    ] {
+        let text = hard_lines(2000, tail);
+        let target = format!("word{:04}", 1000 * 4);
+        let mid = text.find(&target).expect("mid token present");
+        let mut shape_fn = |s: &str, d: Direction, _: u16| ShapedSpan::from(shape_run(s, d));
+        let mut p = Paragraph::new(&text, BaseDirection::Auto, 0);
+        p.layout(f32::INFINITY, &mut shape_fn);
+        let mut toggle = false;
+        c.bench_function(name, |b| {
+            b.iter(|| {
+                let replacement = if toggle { "word9999" } else { "word8888" };
+                toggle = !toggle;
+                p.edit(
+                    (TextOffset(mid), TextOffset(mid + 8)),
+                    black_box(replacement),
+                );
+                black_box(p.layout(f32::INFINITY, &mut shape_fn));
+            });
+        });
+    }
+}
+
 /// Run the two gates once before the criterion measurement, so a violated
 /// incremental-reflow invariant fails the bench binary immediately.
 fn gates(c: &mut Criterion) {
     assert_reshape_is_bounded_independent_of_document_size();
     assert_incremental_equals_full();
     bench_incremental_edit(c);
+    bench_hard_line_edit(c);
 }
 
 criterion_group!(benches, gates);

@@ -190,12 +190,66 @@ impl LineBreaker {
     }
 }
 
-/// Whether `text` holds only ASCII letters, digits and spaces, whose breaks
-/// UAX #14 fixes outright: after each run of spaces (LB18), at the end (LB3),
+/// The bytes `[start, end)` of `text` whose breaks an edit of `[from, to)`
+/// can change, where `text` is the text after it: every break before `start`
+/// and after `end` stands as it was, the one at `start` too, and those inside
+/// are found again from `text[start..end]` alone, whose last break is the
+/// one at `end`.
+///
+/// Breaks start over after a line feed (UAX #14 LB5), and after spaces that
+/// follow a letter, digit or ASCII stop and come before an ASCII letter: no
+/// rule reaches back across such a point (LB14 to LB17 need an opening,
+/// quotation, closing or B2 character before the spaces), and breaking
+/// there is allowed (LB18). Under `break-all` or `anywhere` only the line
+/// feeds count.
+pub(crate) fn break_window(
+    text: &str,
+    from: usize,
+    to: usize,
+    tailoring: LineBreakTailoring,
+) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let by_words = tailoring.word_break != WordBreak::BreakAll
+        && tailoring.strictness != LineBreakStrictness::Anywhere;
+    // The start of the spaces before `at`, when breaks start over at `at`.
+    let restart = |at: usize| -> Option<usize> {
+        if !by_words || !bytes[at].is_ascii_alphabetic() || bytes[at - 1] != b' ' {
+            return None;
+        }
+        let spaces = bytes[..at].iter().rposition(|&b| b != b' ')? + 1;
+        let before = bytes[spaces - 1];
+        (before.is_ascii_alphanumeric() || b",.;:!?".contains(&before)).then_some(spaces)
+    };
+    let mut start = from;
+    while start > 0 && bytes[start - 1] != b'\n' {
+        if start < from && restart(start).is_some() {
+            break;
+        }
+        start -= 1;
+    }
+    // The point after the edit must be one in the text before it too, so
+    // what decides it lies wholly after `to`.
+    let mut end = (to + 1).min(bytes.len());
+    while end < bytes.len() {
+        if bytes[end - 1] == b'\n' && end > to {
+            break;
+        }
+        if restart(end).is_some_and(|spaces| spaces > to) {
+            break;
+        }
+        end += 1;
+    }
+    (start, end)
+}
+
+/// Whether `text` holds only ASCII letters, digits, spaces and line feeds,
+/// whose breaks UAX #14 fixes outright: after each run of spaces (LB18) not
+/// ending at a line feed (LB6), after each line feed (LB5), at the end (LB3),
 /// and nowhere else (LB7 keeps a space with what precedes it; LB23 and LB28
 /// keep letters and digits together).
 fn breaks_by_rule(text: &str) -> bool {
-    text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' ')
+    text.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b' ' || b == b'\n')
 }
 
 /// The break after `cursor` in text [`breaks_by_rule`] accepts, moving
@@ -205,12 +259,18 @@ fn next_rule_break(text: &str, cursor: &mut usize) -> Option<(TextOffset, BreakO
     if *cursor >= bytes.len() {
         return None;
     }
-    let after_spaces =
-        (*cursor + 1..bytes.len()).find(|&at| bytes[at - 1] == b' ' && bytes[at] != b' ');
-    match after_spaces {
+    let next = (*cursor + 1..bytes.len()).find(|&at| {
+        bytes[at - 1] == b'\n' || (bytes[at - 1] == b' ' && !matches!(bytes[at], b' ' | b'\n'))
+    });
+    match next {
         Some(at) => {
             *cursor = at;
-            Some((TextOffset(at), BreakOpportunity::Allowed))
+            let class = if bytes[at - 1] == b'\n' {
+                BreakOpportunity::Mandatory
+            } else {
+                BreakOpportunity::Allowed
+            };
+            Some((TextOffset(at), class))
         }
         None => {
             *cursor = bytes.len();
@@ -692,13 +752,22 @@ mod tailoring_tests {
         out
     }
 
-    /// Text of letters, digits and spaces breaks by rule exactly where the
-    /// provider breaks it, under every policy that takes the rule.
+    /// Text of letters, digits, spaces and line feeds breaks by rule exactly
+    /// where the provider breaks it, under every policy that takes the rule.
     #[test]
     fn letters_digits_and_spaces_break_where_the_provider_does() {
-        const ALPHABET: &[u8] = b"aZ09  ";
+        const ALPHABET: &[u8] = b"aZ09  \n";
         let mut seed = 0x2545_f491_u32;
-        let mut texts: Vec<String> = vec![String::new(), " ".into(), "   ".into(), "123".into()];
+        let mut texts: Vec<String> = vec![
+            String::new(),
+            " ".into(),
+            "   ".into(),
+            "123".into(),
+            "\n".into(),
+            "\n\n".into(),
+            "a \n b".into(),
+            " \n".into(),
+        ];
         for _ in 0..4000 {
             seed ^= seed << 13;
             seed ^= seed >> 17;

@@ -45,7 +45,7 @@
 use std::cell::RefCell;
 
 use crate::bidi::{BaseDirection, BidiInfo, BidiLevel, DirectionRun};
-use crate::line_break::{BreakOpportunity, LineBreaker};
+use crate::line_break::{BreakOpportunity, LineBreaker, break_window};
 use crate::line_break_tailoring::LineBreakTailoring;
 use crate::segment::Segmenter;
 use crate::shaping::{Direction, ShapedGlyph, ShapedRun};
@@ -713,46 +713,30 @@ fn build_visual_run(
     }
 }
 
-/// Translate a retained line from the pre-edit coordinate space into the
-/// post-edit space by shifting every offset at or after the edit point `from` by
-/// `delta` bytes.
-///
-/// Lines wholly before the edit (`end <= from`) are unchanged: their offsets are
-/// identical in both spaces, so they return a clone. A line at or after the edit
-/// (`start >= from`) shifts wholesale — its logical range and every caret stop's
-/// offset move by `delta`, while inline geometry (widths, inline x) is unaffected
-/// because the shifted text is byte-for-byte the same glyphs. A line straddling
-/// `from` is never a stable-stop match candidate (its own signature changed), so
-/// it is returned unshifted; the reflow recomputes it regardless.
-fn shift_line(line: &LineLayout, from: TextOffset, delta: isize) -> LineLayout {
-    let shift = |o: TextOffset| TextOffset((o.0 as isize + delta) as usize);
-    // Only lines fully at or after the edit translate cleanly.
+/// Move `line`, which lies at or after an edit at `from`, by the edit's
+/// `delta` bytes, in place: its range and its runs' ranges and listed caret
+/// stops. Glyph clusters are run-relative and stay. A line before `from` is
+/// left as it is.
+fn shift_line(line: &mut LineLayout, from: TextOffset, delta: isize) {
     if delta == 0 || line.logical_range.0 < from {
-        return line.clone();
+        return;
     }
-    let runs = line
-        .runs
-        .iter()
-        .map(|run| VisualRun {
-            logical_range: (shift(run.logical_range.0), shift(run.logical_range.1)),
-            // Stops a run's glyphs give move with its range.
-            stops: run
-                .stops
-                .iter()
-                .map(|s| CaretStop {
-                    offset: shift(s.offset),
-                    inline_x: s.inline_x,
-                })
-                .collect(),
-            ..run.clone()
-        })
-        .collect();
-    LineLayout {
-        runs,
-        logical_range: (shift(line.logical_range.0), shift(line.logical_range.1)),
-        width: line.width,
-        rtl: line.rtl,
+    let shift = |o: &mut TextOffset| *o = TextOffset((o.0 as isize + delta) as usize);
+    shift(&mut line.logical_range.0);
+    shift(&mut line.logical_range.1);
+    for run in &mut line.runs {
+        shift(&mut run.logical_range.0);
+        shift(&mut run.logical_range.1);
+        for stop in &mut run.stops {
+            shift(&mut stop.offset);
+        }
     }
+}
+
+/// Whether `line` sits wholly at `level`, the one level its paragraph
+/// resolves to, under that paragraph's direction.
+fn holds_level(line: &LineLayout, level: BidiLevel) -> bool {
+    line.rtl == level.is_rtl() && line.runs.iter().all(|run| run.level == level)
 }
 
 /// The version key a paragraph's cached layout was computed against.
@@ -832,6 +816,88 @@ impl LineSignature {
     }
 }
 
+/// What a layout reads of the text besides its shapes: its BiDi resolution
+/// and its break opportunities. A paragraph being edited keeps it, so an
+/// edit analyses again only the hard lines it touched.
+#[derive(Debug)]
+struct Analysis {
+    bidi: BidiInfo,
+    breaks: Vec<(TextOffset, BreakOpportunity)>,
+}
+
+impl Analysis {
+    fn of(text: &str, base: BaseDirection, tailoring: LineBreakTailoring) -> Self {
+        Self {
+            bidi: BidiInfo::resolve(text, base),
+            breaks: LineBreaker::with_tailoring(tailoring)
+                .break_opportunities(text)
+                .collect(),
+        }
+    }
+
+    /// Bring the analysis of the text before an edit up to `text`, the text
+    /// after it: the edit touched `[from, to)` of `text` and moved what
+    /// follows by `delta` bytes. BiDi is resolved again over the hard lines
+    /// the edit touched, from the line feed before `from` to the one at or
+    /// after `to`, since paragraphs start over after a line feed; line breaks
+    /// over the window [`break_window`] bounds. The result equals analysing
+    /// `text` whole.
+    fn splice(
+        &mut self,
+        text: &str,
+        (from, to): (usize, usize),
+        delta: isize,
+        base: BaseDirection,
+        tailoring: LineBreakTailoring,
+    ) {
+        let bytes = text.as_bytes();
+        let from = from.min(bytes.len());
+        let to = to.clamp(from, bytes.len());
+        let old = |at: usize| (at as isize - delta) as usize;
+        if !self.bidi.splice_ascii(text, from, old(to), to, base) {
+            let start = bytes[..from]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |at| at + 1);
+            let end = bytes[to..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |at| to + at + 1);
+            self.bidi.splice(
+                text,
+                TextOffset(start),
+                TextOffset(old(end)),
+                TextOffset(end),
+                base,
+            );
+        }
+        let (start, end) = break_window(text, from, to, tailoring);
+        // The window's own end breaks as the text there does: by a line feed
+        // or the text's end, or else allowed after spaces.
+        let end_class = if end == bytes.len() || bytes[end - 1] == b'\n' {
+            BreakOpportunity::Mandatory
+        } else {
+            BreakOpportunity::Allowed
+        };
+        let found: Vec<(TextOffset, BreakOpportunity)> = LineBreaker::with_tailoring(tailoring)
+            .break_opportunities(&text[start..end])
+            .map(|(at, class)| {
+                let at = at.0 + start;
+                (TextOffset(at), if at == end { end_class } else { class })
+            })
+            .collect();
+        let first = self.breaks.partition_point(|&(at, _)| at.0 <= start);
+        let after = self.breaks.partition_point(|&(at, _)| at.0 <= old(end));
+        let kept = first + found.len();
+        self.breaks.splice(first..after, found);
+        if delta != 0 {
+            for (at, _) in &mut self.breaks[kept..] {
+                *at = TextOffset((at.0 as isize + delta) as usize);
+            }
+        }
+    }
+}
+
 /// A laid-out paragraph: the retained, world-ready multi-line layout, with a
 /// version-keyed reuse gate and edit-scoped incremental reflow.
 ///
@@ -886,6 +952,13 @@ pub struct Paragraph {
     one_word: bool,
     /// The vectors its layouts work in, lent by whoever lays it out.
     scratch: RefCell<LineScratch>,
+    /// The text's analysis, kept once the paragraph is edited.
+    analysis: Option<Box<Analysis>>,
+    /// Whether an edit came since the last layout.
+    edited: bool,
+    /// Whether the laid-out lines are known to sit at level 0 in
+    /// left-to-right paragraphs throughout.
+    plain: bool,
 }
 
 /// A shaping callback: shape a source substring in a resolved direction and
@@ -974,6 +1047,9 @@ impl Paragraph {
             shape_calls: 0,
             one_word: false,
             scratch: RefCell::default(),
+            analysis: None,
+            edited: false,
+            plain: false,
         }
     }
 
@@ -1009,6 +1085,7 @@ impl Paragraph {
         if self.base != base {
             self.base = base;
             self.dirty_from = Some(TextOffset(0));
+            self.analysis = None;
         }
     }
 
@@ -1066,7 +1143,12 @@ impl Paragraph {
         // Each stretch ends at a break opportunity, the last at the text's end,
         // and holds the glyphs before its trailing spaces.
         let mut start = 0;
-        stretches.extend(breaker.break_opportunities(text).map(|(end, _)| {
+        let kept = self.analysis.as_ref().map(|a| a.breaks.iter().copied());
+        let breaks: Box<dyn Iterator<Item = (TextOffset, BreakOpportunity)>> = match kept {
+            Some(kept) => Box::new(kept),
+            None => Box::new(breaker.break_opportunities(text)),
+        };
+        stretches.extend(breaks.map(|(end, _)| {
             let kept = start + text[start..end.0].trim_end().len();
             start = end.0;
             Stretch {
@@ -1117,6 +1199,7 @@ impl Paragraph {
     /// is unchanged; use [`Self::set_style_epoch`] when font/features change.
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();
+        self.analysis = None;
         self.dirty_from = Some(TextOffset(0));
         // A whole-text replacement reflows from the top; no tail is retained, so
         // the delta is irrelevant and reset, and the whole text is dirty.
@@ -1127,6 +1210,7 @@ impl Paragraph {
     /// [`Self::set_text`] into the text's own buffer, as a paragraph laid out
     /// for one text after another does without allocating.
     pub fn set_text_in_place(&mut self, text: &str) {
+        self.analysis = None;
         self.text.clear();
         self.text.push_str(text);
         self.dirty_from = Some(TextOffset(0));
@@ -1172,6 +1256,7 @@ impl Paragraph {
         // Track the net byte shift of the untouched tail so a later reflow can
         // translate the retained lines into the new coordinate space.
         self.dirty_delta += delta;
+        self.edited = true;
     }
 
     /// The locale line-breaking policy in effect.
@@ -1185,6 +1270,7 @@ impl Paragraph {
         if tailoring != self.tailoring {
             self.tailoring = tailoring;
             self.key = None;
+            self.analysis = None;
         }
     }
 
@@ -1216,6 +1302,9 @@ impl Paragraph {
         // One word lays out straight, at any width, without BiDi, breaking
         // or a shape memo.
         if let Some(line) = self.one_word_line(shape) {
+            self.analysis = None;
+            self.edited = false;
+            self.plain = true;
             self.lines.clear();
             self.lines.push(line);
             self.shape_calls += 1;
@@ -1227,6 +1316,7 @@ impl Paragraph {
             return true;
         }
         self.one_word = false;
+        self.prepare_analysis();
 
         // A width or style change (key differs) forces reflow from the top; a
         // pure edit reflows from the dirtied line. When both, the earliest wins.
@@ -1241,7 +1331,7 @@ impl Paragraph {
 
         match reflow_from {
             Some(TextOffset(0)) | None => {
-                let (lines, misses) =
+                let (lines, misses, _) =
                     self.compute_lines(width, TextOffset(0), TextOffset(0), &[], shape);
                 self.lines = lines;
                 self.shape_calls += misses;
@@ -1260,16 +1350,47 @@ impl Paragraph {
                     .lines
                     .iter()
                     .position(|l| l.logical_range.1 > from)
-                    .unwrap_or(self.lines.len());
-                let reflow_idx = dirty_idx.saturating_sub(1);
-                let prefix: Vec<LineLayout> = self.lines[..reflow_idx].to_vec();
+                    .unwrap_or(self.lines.len().saturating_sub(1));
+                let mut reflow_idx = dirty_idx.saturating_sub(1);
+                let mut floor = self.dirty_to.unwrap_or(from);
+                // An edit can change the BiDi levels anywhere in its
+                // paragraph (its direction, how neutrals resolve), so a kept
+                // line of the edited paragraphs stands only when the
+                // paragraph now resolves to one level and the line already
+                // sits at it.
+                let analysis = self.analysis.get_or_insert_with(|| {
+                    Box::new(Analysis::of(&self.text, self.base, self.tailoring))
+                });
+                let bidi = &analysis.bidi;
+                let paragraphs = bidi.paragraphs();
+                // Lines at level 0 throughout, before and after, hold.
+                let plain = self.plain && bidi.plain();
+                if !plain
+                    && let Some(first) =
+                        paragraphs.get(paragraphs.partition_point(|p| p.end <= from))
+                {
+                    let level = bidi.uniform_level(first);
+                    let mut at = reflow_idx;
+                    while at > 0 && self.lines[at - 1].logical_range.1 > first.start {
+                        at -= 1;
+                        if !level.is_some_and(|level| holds_level(&self.lines[at], level)) {
+                            reflow_idx = at;
+                        }
+                    }
+                }
+                let last = (!plain)
+                    .then(|| paragraphs.get(paragraphs.partition_point(|p| p.end <= floor)))
+                    .flatten()
+                    .map(|p| (p.end, bidi.uniform_level(p)));
+                let mut prefix = std::mem::take(&mut self.lines);
                 // The retained tail (reflow line onward) is in old coordinates;
                 // translate lines at or after the edit into the new coordinate
-                // space so the stable-stop and splice compare like for like.
-                let old_tail: Vec<LineLayout> = self.lines[reflow_idx..]
-                    .iter()
-                    .map(|l| shift_line(l, from, self.dirty_delta))
-                    .collect();
+                // space in place so the stable-stop and splice compare like for
+                // like. Nothing is copied.
+                let mut old_tail = prefix.split_off(reflow_idx);
+                for line in &mut old_tail {
+                    shift_line(line, from, self.dirty_delta);
+                }
                 let start = prefix
                     .last()
                     .map(|l| l.logical_range.1)
@@ -1278,12 +1399,25 @@ impl Paragraph {
                 // region: a line before the last edit can match its old signature
                 // yet sit ahead of a later edit, and splicing there would restore a
                 // stale edited line. `dirty_to` is that floor, in new coordinates.
-                let floor = self.dirty_to.unwrap_or(from);
-                let (mut relaid, misses) =
+                if let Some((end, level)) = last {
+                    let first = old_tail.partition_point(|l| l.logical_range.0 < floor);
+                    for line in old_tail[first..]
+                        .iter()
+                        .take_while(|l| l.logical_range.0 < end)
+                    {
+                        if !level.is_some_and(|level| holds_level(line, level)) {
+                            floor = line.logical_range.0;
+                        }
+                    }
+                }
+                let (mut relaid, misses, stop) =
                     self.compute_lines(width, start, floor, &old_tail, shape);
                 self.shape_calls += misses;
                 let mut spliced = prefix;
                 spliced.append(&mut relaid);
+                if let Some(at) = stop {
+                    spliced.extend(old_tail.drain(at + 1..));
+                }
                 self.lines = spliced;
             }
         }
@@ -1292,14 +1426,49 @@ impl Paragraph {
         self.dirty_from = None;
         self.dirty_to = None;
         self.dirty_delta = 0;
+        self.edited = false;
+        self.plain = self.analysis.as_ref().is_some_and(|a| a.bidi.plain());
         true
+    }
+
+    /// Bring the kept analysis up to the text before a layout reads it:
+    /// spliced over what the edits since the last layout touched, made for
+    /// the first edit of a paragraph laid out before, and none for one never
+    /// edited, whose layouts analyse it afresh and keep nothing.
+    fn prepare_analysis(&mut self) {
+        let Some(from) = self.dirty_from else {
+            return;
+        };
+        let touched = (from.0, self.dirty_to.map_or(from.0, |to| to.0));
+        match self.analysis.as_mut() {
+            Some(analysis) => {
+                analysis.splice(
+                    &self.text,
+                    touched,
+                    self.dirty_delta,
+                    self.base,
+                    self.tailoring,
+                );
+            }
+            None if self.edited && self.key.is_some() => {
+                self.analysis = Some(Box::new(Analysis::of(
+                    &self.text,
+                    self.base,
+                    self.tailoring,
+                )));
+            }
+            None => {}
+        }
     }
 
     /// Lay out the whole paragraph from scratch, ignoring any cache. This is the
     /// reference the incremental path is defined to equal; the equivalence is the
     /// section's acceptance test.
     pub fn layout_full(&mut self, width: f32, shape: &mut ShapeFn<'_>) -> Vec<LineLayout> {
-        let (lines, misses) = self.compute_lines(width, TextOffset(0), TextOffset(0), &[], shape);
+        let kept = self.analysis.take();
+        let (lines, misses, _) =
+            self.compute_lines(width, TextOffset(0), TextOffset(0), &[], shape);
+        self.analysis = kept;
         self.shape_calls += misses;
         lines
     }
@@ -1309,9 +1478,9 @@ impl Paragraph {
     ///
     /// `old_tail` lets an incremental reflow stop early: once a
     /// freshly-computed line's signature matches an old line at the same start,
-    /// the remaining old lines are unaffected and are spliced back verbatim
-    /// (the stable stop). For a full layout `old_tail` is empty and every line
-    /// is computed.
+    /// the remaining old lines are unaffected, and the index of the matched one
+    /// comes back for the caller to splice the rest back verbatim (the stable
+    /// stop). For a full layout `old_tail` is empty and every line is computed.
     fn compute_lines(
         &self,
         width: f32,
@@ -1319,11 +1488,30 @@ impl Paragraph {
         stop_floor: TextOffset,
         old_tail: &[LineLayout],
         shape: &mut ShapeFn<'_>,
-    ) -> (Vec<LineLayout>, u64) {
+    ) -> (Vec<LineLayout>, u64, Option<usize>) {
         let text = &self.text;
+        if let Some(analysis) = &self.analysis {
+            if from.0 >= text.len() {
+                let line = trailing_empty_line(text, &analysis.bidi);
+                return (line.into_iter().collect(), 0, None);
+            }
+            return self.fit_lines(
+                &analysis.bidi,
+                width,
+                from,
+                stop_floor,
+                old_tail,
+                &analysis.breaks,
+                shape,
+            );
+        }
         let bidi = BidiInfo::resolve(text, self.base);
         if from.0 >= text.len() {
-            return (trailing_empty_line(text, &bidi).into_iter().collect(), 0);
+            return (
+                trailing_empty_line(text, &bidi).into_iter().collect(),
+                0,
+                None,
+            );
         }
 
         let breaker = LineBreaker::with_tailoring(self.tailoring);
@@ -1393,7 +1581,7 @@ impl Paragraph {
         old_tail: &[LineLayout],
         breaks: &[(TextOffset, BreakOpportunity)],
         shape: &mut ShapeFn<'_>,
-    ) -> (Vec<LineLayout>, u64) {
+    ) -> (Vec<LineLayout>, u64, Option<usize>) {
         let text = &self.text;
         // One memo for the whole pass: `fit_line` measures each break candidate and
         // `build_line` builds the winner from the same substrings, so a run is
@@ -1414,14 +1602,11 @@ impl Paragraph {
             // one, so the spliced result equals a full recompute.
             if !old_tail.is_empty()
                 && line_start >= stop_floor
-                && let Some(idx) = old_tail
-                    .iter()
-                    .position(|l| l.logical_range.0 == line_start)
+                && let Ok(idx) = old_tail.binary_search_by_key(&line_start, |l| l.logical_range.0)
                 && LineSignature::of(&old_tail[idx]) == LineSignature::of(&line)
             {
                 out.push(line);
-                out.extend(old_tail[idx + 1..].iter().cloned());
-                return (out, cache.misses);
+                return (out, cache.misses, Some(idx));
             }
 
             line_start = line_end;
@@ -1429,7 +1614,7 @@ impl Paragraph {
         }
 
         out.extend(trailing_empty_line(text, bidi));
-        (out, cache.misses)
+        (out, cache.misses, None)
     }
 
     /// Find the end offset of the line starting at `line_start` when fitting to
@@ -1872,7 +2057,7 @@ mod tests {
                 assert!(p.layout(width, &mut shape));
                 assert!(p.one_word, "{text:?} is one word");
                 let min = p.min_content_width();
-                let (general, _) =
+                let (general, _, _) =
                     p.compute_lines(width, TextOffset(0), TextOffset(0), &[], &mut shape);
                 assert!(lines_eq(p.lines(), &general), "{text:?} at {width}");
                 for (a, b) in p.lines()[0].runs.iter().zip(&general[0].runs) {
@@ -2122,6 +2307,89 @@ mod tests {
         let mut empty = Paragraph::new("", BaseDirection::Auto, 0);
         empty.layout(0.0, &mut shaper);
         assert_eq!(empty.min_content_width(), 0.0);
+    }
+
+    #[test]
+    fn edits_over_hard_lines_lay_out_and_analyse_as_the_whole_text_does() {
+        const PIECES: &[&str] = &[
+            "a", "bc ", " ", "\n", "\r\n", "\r", "א", "בג ", "ب", "12", "(", ")", "\u{201C}",
+            "\u{201D}", "é", "中文", "\u{2029}", "\t", "- ", ", ", ".", "(", "\"", "'", "word ",
+            "Ab  ",
+        ];
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        let mut shape = fixture_shaper();
+        let mut fresh_shape = fixture_shaper();
+        let narrow = measured_width("bc bc ") + 0.01;
+        for round in 0..48 {
+            let base = [
+                BaseDirection::Auto,
+                BaseDirection::LeftToRight,
+                BaseDirection::RightToLeft,
+                BaseDirection::AutoRightToLeft,
+            ][round % 4];
+            let width = if round % 3 == 0 {
+                narrow
+            } else {
+                f32::INFINITY
+            };
+            // Some rounds keep to ASCII, which resolves without BiDi classes.
+            let pieces: Vec<&str> = if round % 5 == 4 {
+                PIECES.iter().filter(|p| p.is_ascii()).copied().collect()
+            } else {
+                PIECES.to_vec()
+            };
+            let mut text: String = (0..40).map(|_| pieces[next(pieces.len())]).collect();
+            let mut p = Paragraph::new(text.clone(), base, 0);
+            p.layout(width, &mut shape);
+            for _ in 0..24 {
+                for _ in 0..1 + next(2) {
+                    let bounds: Vec<usize> = (0..=text.len())
+                        .filter(|&i| text.is_char_boundary(i))
+                        .collect();
+                    let a = bounds[next(bounds.len())];
+                    let b = bounds[next(bounds.len())];
+                    let (a, b) = (a.min(b), a.max(b).min(a + 12));
+                    let b = (b..=text.len())
+                        .find(|&i| text.is_char_boundary(i))
+                        .unwrap();
+                    let with: String = (0..next(3)).map(|_| pieces[next(pieces.len())]).collect();
+                    text.replace_range(a..b, &with);
+                    p.edit((TextOffset(a), TextOffset(b)), &with);
+                }
+                p.layout(width, &mut shape);
+                assert_eq!(p.text(), text);
+                let mut whole = Paragraph::new(text.clone(), base, 0);
+                let full = whole.layout_full(width, &mut fresh_shape);
+                assert!(
+                    lines_eq(p.lines(), &full),
+                    "{text:?} under {base:?} at {width}"
+                );
+                if let Some(kept) = &p.analysis {
+                    let fresh = Analysis::of(&text, base, p.tailoring);
+                    assert_eq!(kept.breaks, fresh.breaks, "{text:?}");
+                    assert_eq!(kept.bidi.text(), fresh.bidi.text());
+                    assert_eq!(kept.bidi.paragraphs(), fresh.bidi.paragraphs(), "{text:?}");
+                    assert_eq!(kept.bidi.has_rtl(), fresh.bidi.has_rtl(), "{text:?}");
+                    for para in fresh.bidi.paragraphs() {
+                        assert_eq!(
+                            kept.bidi.direction_runs_in(para.start, para.end),
+                            fresh.bidi.direction_runs_in(para.start, para.end),
+                            "{text:?} under {base:?}"
+                        );
+                    }
+                }
+            }
+            assert!(
+                p.one_word || p.analysis.is_some(),
+                "an edited paragraph keeps its analysis"
+            );
+        }
     }
 
     #[test]
