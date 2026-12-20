@@ -261,6 +261,10 @@ pub struct SpanStyle {
     /// covers lays out as one unbreakable piece the box's width, its line
     /// reaching the box's ascent above the baseline and descent below.
     pub inline_box: Option<InlineBox>,
+    /// The advance each grapheme of it takes, in dp, its glyphs centered
+    /// in it: a cell of a grid the text is held to, whatever widths the
+    /// face that draws it comes in.
+    pub cell: Option<f32>,
 }
 
 /// A box a span draws in place of its text, sitting on the line's baseline
@@ -373,6 +377,13 @@ impl SpanStyle {
         self
     }
 
+    /// Each grapheme `width` dp wide, its glyphs centered: see
+    /// [`SpanStyle::cell`].
+    pub fn cell(mut self, width: f32) -> Self {
+        self.cell = Some(width);
+        self
+    }
+
     /// Whether it changes the glyphs of the text it covers, so that text
     /// shapes apart from its neighbours.
     pub fn reshapes(&self) -> bool {
@@ -382,6 +393,7 @@ impl SpanStyle {
             || self.slant.is_some()
             || self.raise.is_some()
             || self.inline_box.is_some()
+            || self.cell.is_some()
     }
 
     /// Whether it changes how the text it covers is painted.

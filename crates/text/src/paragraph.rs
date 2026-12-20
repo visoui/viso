@@ -476,6 +476,14 @@ impl ShapedSpan {
             segment.run.scale(factor);
         }
     }
+
+    /// Give each cluster `width` em of advance, its glyphs centered in it
+    /// ([`ShapedRun::hold_clusters`]).
+    pub fn hold_clusters(&mut self, width: f32) {
+        for segment in std::sync::Arc::make_mut(&mut self.segments) {
+            segment.run.hold_clusters(width);
+        }
+    }
 }
 
 impl From<ShapedRun> for ShapedSpan {

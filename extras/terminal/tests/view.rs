@@ -230,7 +230,7 @@ fn output_shows_as_a_text_node_a_row() {
 }
 
 #[test]
-fn spans_color_the_runs_and_wide_characters_stand_alone() {
+fn spans_color_the_runs_and_wide_characters_keep_to_their_cells() {
     let mut store = NodeStore::new();
     let mut states = StateStore::new();
     let mut bindings = BindingTable::new();
@@ -250,7 +250,7 @@ fn spans_color_the_runs_and_wide_characters_stand_alone() {
     drop(cx);
     handle.feed(
         &mut states,
-        "ab\x1b[1;38;2;255;0;0mCD\x1b[0mef \u{4e2d}!".as_bytes(),
+        "ab\x1b[1;38;2;255;0;0mCD\x1b[0mef \u{4e2d}\u{6587}!".as_bytes(),
     );
     let mut changed = Vec::new();
     states.take_pending(&mut changed);
@@ -270,18 +270,22 @@ fn spans_color_the_runs_and_wide_characters_stand_alone() {
         .find(|&r| store.translate(r).y == 0.0 && !store.hidden(r))
         .unwrap();
     let segs: Vec<_> = store.arena().children(row).collect();
-    assert_eq!(segs.len(), 3, "a run, the wide character, a run");
+    assert_eq!(segs.len(), 3, "a run, the wide characters, a run");
     let run = store.text_request(segs[0]).unwrap();
     assert_eq!(run.text, "abCDef");
     assert_eq!(run.spans.len(), 1);
     assert_eq!(run.spans[0].range, 2..4);
     assert_eq!(run.spans[0].style.color, Some(srgb(255, 0, 0)));
     assert_eq!(run.spans[0].style.weight, Some(viso::ui::FontWeight::BOLD));
+    // Side by side, the wide characters draw as one text, each held to
+    // its two cells.
     let wide = store.text_request(segs[1]).unwrap();
-    assert_eq!(wide.text, "\u{4e2d}");
-    assert_eq!(wide.style.align, viso::ui::TextAlign::Center);
+    assert_eq!(wide.text, "\u{4e2d}\u{6587}");
+    assert_eq!(wide.spans.len(), 1);
+    assert_eq!(wide.spans[0].range, 0..6);
+    assert_eq!(wide.spans[0].style.cell, Some(2.0 * CELL));
     assert_eq!(store.translate(segs[1]).x, 7.0 * CELL);
-    assert_eq!(store.translate(segs[2]).x, 9.0 * CELL);
+    assert_eq!(store.translate(segs[2]).x, 11.0 * CELL);
 }
 
 #[test]

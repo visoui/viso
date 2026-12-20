@@ -1084,7 +1084,7 @@ fn draw_screen(
             slot.key = Some(key);
             let (cells, _) = cells_of(screen, source(k).unwrap_or(Source::Screen(0)));
             let mut want = std::mem::take(&mut draw.want);
-            segments(cells, key.cursor, &shared.palette, m.grid_wide, &mut want);
+            segments(cells, key.cursor, &shared.palette, m, &mut want);
             let slot = &mut draw.slots[i];
             sync_segs(shared, s, slot, &mut want, m);
             draw.want = want;
@@ -1259,14 +1259,16 @@ fn on_grid(c: char, grid_wide: bool) -> bool {
                 || (0x2500..0x25a0).contains(&c))
 }
 
-/// The text nodes `cells` draw as, into `out`.
+/// The text nodes `cells` draw as, into `out`: runs on the grid, and the
+/// characters off it side by side as one text, each held to its cells.
 fn segments(
     cells: &[Cell],
     cursor: Option<usize>,
     palette: &Palette,
-    grid_wide: bool,
+    m: Metrics,
     out: &mut Vec<Seg>,
 ) {
+    let grid_wide = m.grid_wide;
     out.clear();
     let end = cells
         .iter()
@@ -1295,6 +1297,13 @@ fn segments(
             }
         }
     };
+    // The characters off the grid gathered, and the column after them.
+    let mut held: Option<(Seg, usize)> = None;
+    let hold = |held: &mut Option<(Seg, usize)>, out: &mut Vec<Seg>| {
+        if let Some((seg, _)) = held.take() {
+            out.push(seg);
+        }
+    };
     for (col, cell) in cells[..end].iter().enumerate() {
         if cell.flags().contains(Flags::SPACER) {
             continue;
@@ -1316,18 +1325,42 @@ fn segments(
         let wide = cell.flags().contains(Flags::WIDE);
         if wide || !on_grid(ch, grid_wide) {
             close(&mut run, out);
-            let mut seg = Seg {
-                col,
-                alone: Some(if wide { 2 } else { 1 }),
-                text: ch.to_string(),
-                spans: Vec::new(),
-            };
-            if ink != default {
-                seg.spans.push(ink.span(0..seg.text.len()));
+            let cells = if wide { 2 } else { 1 };
+            if held.as_ref().is_some_and(|h| h.1 != col) {
+                hold(&mut held, out);
             }
-            out.push(seg);
+            let (seg, next) = held.get_or_insert_with(|| {
+                (
+                    Seg {
+                        col,
+                        alone: None,
+                        text: String::new(),
+                        spans: Vec::new(),
+                    },
+                    col,
+                )
+            });
+            let at = seg.text.len();
+            seg.text.push(ch);
+            let mut style = if ink == default {
+                SpanStyle::default()
+            } else {
+                ink.span(0..0).style
+            };
+            style.cell = Some(cells as f32 * m.cell);
+            match seg.spans.last_mut() {
+                Some(last) if last.range.end == at && last.style == style => {
+                    last.range.end = seg.text.len();
+                }
+                _ => seg.spans.push(TextSpan {
+                    range: at..seg.text.len(),
+                    style,
+                }),
+            }
+            *next = col + cells;
             continue;
         }
+        hold(&mut held, out);
         match &mut run {
             None if ch == ' ' && cursor != Some(col) => {}
             None => {
@@ -1360,6 +1393,7 @@ fn segments(
         }
     }
     close(&mut run, out);
+    hold(&mut held, out);
 }
 
 /// Makes the text nodes of `slot` draw `want`, reusing the ones there.

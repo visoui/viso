@@ -82,6 +82,9 @@ pub(crate) struct FaceStyle {
     pub(crate) raise: f32,
     /// The box it draws in place of its text, when its span holds one.
     pub(crate) boxed: Option<BoxEm>,
+    /// The advance each of its graphemes takes, in the text's em, when its
+    /// span holds it to a grid's cells.
+    pub(crate) cell: Option<f32>,
 }
 
 /// An inline box's extent in the text's em: its advance, and how far it
@@ -146,7 +149,13 @@ impl RichShape {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         base.hash(&mut hasher);
         for style in &rich.styles {
-            (style.face, style.fallback, style.scale.to_bits()).hash(&mut hasher);
+            (
+                style.face,
+                style.fallback,
+                style.scale.to_bits(),
+                style.cell.map(f32::to_bits),
+            )
+                .hash(&mut hasher);
             if let Some(b) = style.boxed {
                 (b.width.to_bits(), b.ascent.to_bits(), b.descent.to_bits()).hash(&mut hasher);
             }
@@ -1192,6 +1201,7 @@ impl WorkerState {
             scale: 1.0,
             raise: 0.0,
             boxed: None,
+            cell: None,
         };
         let locale = &*job.locale;
         let mut shape = |text: &str, direction: Direction, style: u16| {
@@ -1203,6 +1213,9 @@ impl WorkerState {
             let mut span = self.shape_span(style.face, locale, text, direction);
             if style.scale != 1.0 {
                 span.scale(style.scale);
+            }
+            if let Some(width) = style.cell {
+                span.hold_clusters(width);
             }
             span
         };

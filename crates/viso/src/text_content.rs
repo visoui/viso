@@ -720,6 +720,7 @@ impl LayoutTarget {
             scale: 1.0,
             raise: 0.0,
             boxed: None,
+            cell: None,
         }
     }
 }
@@ -2215,6 +2216,7 @@ impl TextShaper {
                                 ascent: per_em(inline.ascent),
                                 descent: per_em(inline.descent),
                             }),
+                            cell: None,
                             ..own
                         }
                     }
@@ -2228,6 +2230,7 @@ impl TextShaper {
                         scale: if size > 0.0 { span_size / size } else { 1.0 },
                         raise: per_em(raise),
                         boxed: None,
+                        cell: look.cell.map(|w| per_em(w.max(0.0))),
                     },
                 };
                 let index = if style == own {
@@ -2364,6 +2367,7 @@ impl TextShaper {
                 scale: 1.0,
                 raise: 0.0,
                 boxed: None,
+                cell: None,
             },
         );
         let locale = match request.locale.as_deref() {

@@ -377,6 +377,14 @@ fn draw_text(
             }
         };
         let mut kinds = crate::highlight::KindCursor::new(&key.tokens);
+        // Graphemes off the grid side by side draw as one text, each held
+        // to its cells.
+        let mut held: Option<Seg> = None;
+        let hold = |held: &mut Option<Seg>, segs: &mut Vec<Seg>| {
+            if let Some(seg) = held.take() {
+                segs.push(seg);
+            }
+        };
         // Where the row stops being drawn: its end, or the window's.
         let mut end = span.end;
         for mut item in layout::items(&key.text, *span, &inl.spans, tab) {
@@ -399,11 +407,15 @@ fn draw_text(
             }
             match item.kind {
                 ItemKind::Grid => {
+                    hold(&mut held, &mut segs);
                     if run.is_none() {
                         run = Some((item.start, item.col));
                     }
                 }
-                ItemKind::Tab => flush(&mut run, item.start, &mut segs),
+                ItemKind::Tab => {
+                    flush(&mut run, item.start, &mut segs);
+                    hold(&mut held, &mut segs);
+                }
                 ItemKind::Glyph | ItemKind::Control => {
                     flush(&mut run, item.start, &mut segs);
                     let g = &key.text[item.start..item.end];
@@ -413,17 +425,34 @@ fn draw_text(
                         let kind = kinds.at(item.start);
                         (g.to_owned(), theme.token(kind).color)
                     };
-                    segs.push(Seg {
+                    let seg = held.get_or_insert_with(|| Seg {
                         x: m.x(item.col),
                         y,
-                        text: shown,
-                        color,
+                        text: String::new(),
+                        color: theme.text,
                         spans: Vec::new(),
-                        cells_w: Some(item.cells as f32 * m.cell),
+                        cells_w: None,
                     });
+                    let at = seg.text.len();
+                    seg.text.push_str(&shown);
+                    let style = SpanStyle {
+                        color: Some(color),
+                        cell: Some(item.cells as f32 * m.cell),
+                        ..SpanStyle::default()
+                    };
+                    match seg.spans.last_mut() {
+                        Some(last) if last.range.end == at && last.style == style => {
+                            last.range.end = seg.text.len();
+                        }
+                        _ => seg.spans.push(TextSpan {
+                            range: at..seg.text.len(),
+                            style,
+                        }),
+                    }
                 }
                 ItemKind::Inlay(k) => {
                     flush(&mut run, item.start, &mut segs);
+                    hold(&mut held, &mut segs);
                     let source = inl.sources[k];
                     // A hint's padding is space outside its box.
                     let hint = hints[k];
@@ -479,6 +508,7 @@ fn draw_text(
             }
         }
         flush(&mut run, end, &mut segs);
+        hold(&mut held, &mut segs);
     }
     sync_segs(shared, s, view.text, &mut view.segs, segs);
     view.inlay_boxes = boxes;

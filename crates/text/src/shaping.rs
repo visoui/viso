@@ -127,6 +127,31 @@ impl ShapedRun {
         self.width_ems *= factor;
     }
 
+    /// Give each cluster `width` em of advance, its glyphs moved over by
+    /// half what that adds so they sit centered in it: a run held to the
+    /// cells of a grid.
+    pub fn hold_clusters(&mut self, width: f32) {
+        let mut total = 0.0;
+        let mut at = 0;
+        while at < self.glyphs.len() {
+            let cluster = self.glyphs[at].cluster;
+            let end = at
+                + self.glyphs[at..]
+                    .iter()
+                    .take_while(|g| g.cluster == cluster)
+                    .count();
+            let own: f32 = self.glyphs[at..end].iter().map(|g| g.x_advance).sum();
+            let more = width - own;
+            for glyph in &mut self.glyphs[at..end] {
+                glyph.x_offset += more * 0.5;
+            }
+            self.glyphs[end - 1].x_advance += more;
+            total += width;
+            at = end;
+        }
+        self.width_ems = total;
+    }
+
     /// The font's caret offsets inside ligature glyph `glyph_id`, if recorded.
     pub fn carets_for(&self, glyph_id: GlyphId) -> Option<&[f32]> {
         self.ligature_carets
@@ -477,6 +502,22 @@ impl Shaper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_clusters_take_their_width_and_sit_centered_in_it() {
+        let mut run = shape("iWi");
+        let own: Vec<f32> = run.glyphs.iter().map(|g| g.x_advance).collect();
+        run.hold_clusters(1.0);
+        assert_eq!(run.width_ems, 3.0);
+        let mut pen = 0.0;
+        for (g, own) in run.glyphs.iter().zip(own) {
+            // The glyph's own advance, centered in the cell from `pen`.
+            let middle = pen + g.x_offset + own * 0.5;
+            assert!((middle - (pen + 0.5)).abs() < 1e-5, "{g:?}");
+            pen += g.x_advance;
+        }
+        assert!((pen - 3.0).abs() < 1e-5);
+    }
 
     /// A subset of DejaVu Sans carrying the Latin letters the goldens use.
     const DEJAVU: &[u8] = include_bytes!("../tests/fixtures/DejaVuSans-subset.ttf");
