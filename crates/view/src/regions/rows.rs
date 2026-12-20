@@ -100,8 +100,34 @@ struct Splice {
 }
 
 /// Past this many items keyed again, the sorted hashes are sorted anew
-/// rather than edited a hash at a time.
+/// rather than edited.
 const RESORT: usize = 512;
+
+/// Up to this many items keyed again, the sorted hashes are edited a hash at
+/// a time; past it, merged with the change in one pass.
+const FEW: usize = 8;
+
+/// `sorted` without `gone` and with `fresh`, each sorted, in one pass.
+fn merged(sorted: &[u64], gone: &[u64], fresh: &[u64]) -> Vec<u64> {
+    let mut out = Vec::with_capacity(sorted.len() + fresh.len() - gone.len().min(sorted.len()));
+    let (mut g, mut f) = (0, 0);
+    for &h in sorted {
+        while g < gone.len() && gone[g] < h {
+            g += 1;
+        }
+        if g < gone.len() && gone[g] == h {
+            g += 1;
+            continue;
+        }
+        while f < fresh.len() && fresh[f] < h {
+            out.push(fresh[f]);
+            f += 1;
+        }
+        out.push(h);
+    }
+    out.extend_from_slice(&fresh[f..]);
+    out
+}
 
 impl Rows {
     pub(super) fn new(region: u32) -> Rows {
@@ -337,23 +363,28 @@ impl Patch<'_, '_> {
             }
             duplicate
         } else {
-            let gone = &hashes[at..at + removed];
+            let mut gone: Vec<u64> = hashes[at..at + removed].to_vec();
+            gone.sort_unstable();
             let mut seen: Vec<u64> = fresh.clone();
             seen.sort_unstable();
             let duplicate = seen.windows(2).any(|w| w[0] == w[1])
-                || fresh
+                || seen
                     .iter()
-                    .any(|h| set.sorted.binary_search(h).is_ok() && !gone.contains(h));
+                    .any(|h| set.sorted.binary_search(h).is_ok() && gone.binary_search(h).is_err());
             if !duplicate {
-                for h in gone {
-                    if let Ok(p) = set.sorted.binary_search(h) {
-                        set.sorted.remove(p);
+                if removed + inserted <= FEW {
+                    for h in &gone {
+                        if let Ok(p) = set.sorted.binary_search(h) {
+                            set.sorted.remove(p);
+                        }
                     }
-                }
-                for &h in &fresh {
-                    if let Err(p) = set.sorted.binary_search(&h) {
-                        set.sorted.insert(p, h);
+                    for &h in &seen {
+                        if let Err(p) = set.sorted.binary_search(&h) {
+                            set.sorted.insert(p, h);
+                        }
                     }
+                } else {
+                    set.sorted = merged(&set.sorted, &gone, &seen);
                 }
             }
             duplicate
@@ -571,4 +602,40 @@ fn same_scope(a: &Scope, b: &Scope) -> bool {
             .all(|(x, y)| Rc::ptr_eq(x, y))
         && a.named.len() == b.named.len()
         && a.named.iter().zip(&b.named).all(|(x, y)| Rc::ptr_eq(x, y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merged;
+
+    #[test]
+    fn a_merge_drops_the_gone_hashes_and_keeps_the_rest_sorted() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for round in 0..50 {
+            let mut sorted: Vec<u64> = (0..200 + round).map(|_| next() % 10_000).collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            let gone: Vec<u64> = sorted.iter().copied().filter(|_| next() % 5 == 0).collect();
+            let mut fresh: Vec<u64> = (0..30)
+                .map(|_| 10_000 + next() % 10_000)
+                .chain(gone.iter().copied().take(3))
+                .collect();
+            fresh.sort_unstable();
+            fresh.dedup();
+            let mut want: Vec<u64> = sorted
+                .iter()
+                .copied()
+                .filter(|h| !gone.contains(h))
+                .chain(fresh.iter().copied())
+                .collect();
+            want.sort_unstable();
+            assert_eq!(merged(&sorted, &gone, &fresh), want, "round {round}");
+        }
+    }
 }
