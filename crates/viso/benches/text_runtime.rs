@@ -660,6 +660,36 @@ fn bench_edit_frame(c: &mut Criterion) {
     text.settle();
 }
 
+/// One keystroke in the middle of a 2000-line text, laid out and drawn: the
+/// per-key cost of a large multi-line input.
+fn bench_large_edit_frame(c: &mut Criterion) {
+    let mut text = TextHarness::with_font(DEJAVU);
+    let lines: Vec<String> = (0..2000)
+        .map(|line| format!("line{line:04} the quick brown fox"))
+        .collect();
+    let base = lines.join("\n");
+    let mid = base.len() / 2;
+    let mid = (mid..).find(|&i| base.as_bytes()[i] == b' ').unwrap_or(mid);
+    let mut edited = base.clone();
+    edited.insert(mid, 's');
+    for body in [&base, &edited] {
+        text.draw(0, body, SIZE, None);
+        text.settle();
+        text.end_frame();
+    }
+    let mut toggle = false;
+    c.bench_function("text_runtime_large_edit_frame", |b| {
+        b.iter(|| {
+            toggle = !toggle;
+            let body = if toggle { &edited } else { &base };
+            black_box(text.draw(0, body, SIZE, None));
+            text.settle();
+            black_box(text.draw(0, body, SIZE, None));
+            text.end_frame();
+        });
+    });
+}
+
 fn gates(c: &mut Criterion) {
     assert_steady_frames_do_no_text_work();
     assert_edit_cadence_holds_each_tier();
@@ -673,6 +703,7 @@ fn gates(c: &mut Criterion) {
     assert_mixed_direction_session_steady();
     bench_steady_frame(c);
     bench_edit_frame(c);
+    bench_large_edit_frame(c);
 }
 
 criterion_group!(benches, gates);

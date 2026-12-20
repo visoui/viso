@@ -739,6 +739,53 @@ fn holds_level(line: &LineLayout, level: BidiLevel) -> bool {
     line.rtl == level.is_rtl() && line.runs.iter().all(|run| run.level == level)
 }
 
+/// The width of the widest stretch of `line` no break opportunity of
+/// `breaks` parts, its trailing spaces hanging, in em.
+fn widest_stretch(
+    text: &str,
+    line: &LineLayout,
+    breaks: &[(TextOffset, BreakOpportunity)],
+    stretches: &mut Vec<Stretch>,
+) -> f32 {
+    let (from, to) = (line.logical_range.0.0, line.logical_range.1.0);
+    stretches.clear();
+    let mut start = from;
+    let first = breaks.partition_point(|&(at, _)| at.0 <= from);
+    let ends = breaks[first..]
+        .iter()
+        .map(|&(at, _)| at.0)
+        .take_while(|&at| at < to)
+        .chain(std::iter::once(to));
+    stretches.extend(ends.map(|end| {
+        // Lines of a text since replaced measure as nothing.
+        let kept = start + text.get(start..end).map_or(0, |t| t.trim_end().len());
+        start = end;
+        Stretch {
+            end,
+            kept,
+            width: 0.0,
+        }
+    }));
+    for run in &line.runs {
+        let (run_from, run_to) = run.logical_range;
+        if run_from >= run_to {
+            continue;
+        }
+        for glyph in &run.glyphs {
+            let at = glyph.cluster.from_run(run_from).0;
+            let stretch = stretches.partition_point(|s| s.end <= at);
+            if let Some(stretch) = stretches.get_mut(stretch)
+                && at < stretch.kept
+            {
+                stretch.width += glyph.x_advance;
+            }
+        }
+    }
+    stretches
+        .iter()
+        .fold(0.0f32, |widest, s| widest.max(s.width))
+}
+
 /// The version key a paragraph's cached layout was computed against.
 ///
 /// Layout is reused only when this key is unchanged and no edit is pending
@@ -959,6 +1006,11 @@ pub struct Paragraph {
     /// Whether the laid-out lines are known to sit at level 0 in
     /// left-to-right paragraphs throughout.
     plain: bool,
+    /// Each line's widest unbreakable stretch, in em; NaN for a line not
+    /// measured since it was laid out.
+    line_widest: RefCell<Vec<f32>>,
+    /// The lines the last layout built anew; the others it kept.
+    relaid: std::ops::Range<usize>,
 }
 
 /// A shaping callback: shape a source substring in a resolved direction and
@@ -1050,6 +1102,8 @@ impl Paragraph {
             analysis: None,
             edited: false,
             plain: false,
+            line_widest: RefCell::new(Vec::new()),
+            relaid: 0..0,
         }
     }
 
@@ -1095,6 +1149,7 @@ impl Paragraph {
     pub fn take_lines(&mut self) -> Vec<LineLayout> {
         self.key = None;
         self.one_word = false;
+        self.line_widest.get_mut().clear();
         std::mem::take(&mut self.lines)
     }
 
@@ -1103,12 +1158,19 @@ impl Paragraph {
     pub fn drain_lines(&mut self) -> std::vec::Drain<'_, LineLayout> {
         self.key = None;
         self.one_word = false;
+        self.line_widest.get_mut().clear();
         self.lines.drain(..)
     }
 
     /// The laid-out lines from the last [`Self::layout`], top to bottom.
     pub fn lines(&self) -> &[LineLayout] {
         &self.lines
+    }
+
+    /// The indices of the lines the last [`Self::layout`] that did any work
+    /// built anew; every other line it kept as the layout before drew it.
+    pub fn relaid_lines(&self) -> std::ops::Range<usize> {
+        self.relaid.clone()
     }
 
     /// The width the laid-out text takes on one line per hard break, in em:
@@ -1135,46 +1197,32 @@ impl Paragraph {
         if self.one_word {
             return self.lines.first().map_or(0.0, |line| line.width);
         }
-        let text = &self.text;
-        let breaker = LineBreaker::with_tailoring(self.tailoring);
-        let mut scratch = self.scratch.borrow_mut();
-        let stretches = &mut scratch.stretches;
-        stretches.clear();
-        // Each stretch ends at a break opportunity, the last at the text's end,
-        // and holds the glyphs before its trailing spaces.
-        let mut start = 0;
-        let kept = self.analysis.as_ref().map(|a| a.breaks.iter().copied());
-        let breaks: Box<dyn Iterator<Item = (TextOffset, BreakOpportunity)>> = match kept {
-            Some(kept) => Box::new(kept),
-            None => Box::new(breaker.break_opportunities(text)),
-        };
-        stretches.extend(breaks.map(|(end, _)| {
-            let kept = start + text[start..end.0].trim_end().len();
-            start = end.0;
-            Stretch {
-                end: end.0,
-                kept,
-                width: 0.0,
-            }
-        }));
-        for run in self.lines.iter().flat_map(|line| &line.runs) {
-            let (from, to) = run.logical_range;
-            if from >= to {
-                continue;
-            }
-            for glyph in &run.glyphs {
-                let at = glyph.cluster.from_run(from).0;
-                let stretch = stretches.partition_point(|s| s.end <= at);
-                if let Some(stretch) = stretches.get_mut(stretch)
-                    && at < stretch.kept
-                {
-                    stretch.width += glyph.x_advance;
+        let mut widest = self.line_widest.borrow_mut();
+        if widest.len() != self.lines.len() {
+            widest.clear();
+            widest.resize(self.lines.len(), f32::NAN);
+        }
+        // Lines end at break opportunities, so a stretch lies in one line:
+        // only the lines laid out since are measured.
+        if widest.iter().any(|w| w.is_nan()) {
+            let found: Vec<(TextOffset, BreakOpportunity)>;
+            let breaks = match &self.analysis {
+                Some(analysis) => &analysis.breaks[..],
+                None => {
+                    found = LineBreaker::with_tailoring(self.tailoring)
+                        .break_opportunities(&self.text)
+                        .collect();
+                    &found[..]
+                }
+            };
+            let mut scratch = self.scratch.borrow_mut();
+            for (line, width) in self.lines.iter().zip(widest.iter_mut()) {
+                if width.is_nan() {
+                    *width = widest_stretch(&self.text, line, breaks, &mut scratch.stretches);
                 }
             }
         }
-        stretches
-            .iter()
-            .fold(0.0f32, |widest, s| widest.max(s.width))
+        widest.iter().fold(0.0f32, |widest, &w| widest.max(w))
     }
 
     /// Trade the vectors this paragraph's layouts work in for `scratch`: lend
@@ -1305,8 +1353,10 @@ impl Paragraph {
             self.analysis = None;
             self.edited = false;
             self.plain = true;
+            self.line_widest.get_mut().clear();
             self.lines.clear();
             self.lines.push(line);
+            self.relaid = 0..1;
             self.shape_calls += 1;
             self.one_word = true;
             self.key = Some(key);
@@ -1334,6 +1384,8 @@ impl Paragraph {
                 let (lines, misses, _) =
                     self.compute_lines(width, TextOffset(0), TextOffset(0), &[], shape);
                 self.lines = lines;
+                self.relaid = 0..self.lines.len();
+                self.line_widest.get_mut().clear();
                 self.shape_calls += misses;
             }
             Some(from) => {
@@ -1413,6 +1465,15 @@ impl Paragraph {
                 let (mut relaid, misses, stop) =
                     self.compute_lines(width, start, floor, &old_tail, shape);
                 self.shape_calls += misses;
+                let widest = self.line_widest.get_mut();
+                if widest.len() == prefix.len() + old_tail.len() {
+                    let kept_from = stop.map_or(widest.len(), |at| reflow_idx + at + 1);
+                    widest.splice(
+                        reflow_idx..kept_from,
+                        std::iter::repeat_n(f32::NAN, relaid.len()),
+                    );
+                }
+                self.relaid = reflow_idx..reflow_idx + relaid.len();
                 let mut spliced = prefix;
                 spliced.append(&mut relaid);
                 if let Some(at) = stop {
@@ -2369,6 +2430,12 @@ mod tests {
                 assert!(
                     lines_eq(p.lines(), &full),
                     "{text:?} under {base:?} at {width}"
+                );
+                let mut fresh_paragraph = Paragraph::new(text.clone(), base, 0);
+                fresh_paragraph.layout(width, &mut fresh_shape);
+                assert!(
+                    (p.min_content_width() - fresh_paragraph.min_content_width()).abs() < 1e-4,
+                    "{text:?}"
                 );
                 if let Some(kept) = &p.analysis {
                     let fresh = Analysis::of(&text, base, p.tailoring);

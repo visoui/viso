@@ -2623,6 +2623,9 @@ impl TextShaper {
                         }
                         Some(cached)
                     }
+                    // A glyph with no ink draws nothing for good: no other
+                    // ink stands in for it.
+                    None if matches!(self.fate.get(&key), Some(Fate::Blank)) => continue,
                     None => {
                         let packed = self.coverage_miss(backend, at, key);
                         // Until its own ink lands, another's draws in its

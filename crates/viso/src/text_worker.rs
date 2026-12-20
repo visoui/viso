@@ -292,6 +292,17 @@ pub(crate) fn pen_step(x: f32, phases: u8) -> (f32, u8) {
     (whole, phase)
 }
 
+/// What a paragraph's glyphs were sent under: the keys its lines' glyphs
+/// take, while `sent` keeps every key it took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GlyphScan {
+    epoch: u64,
+    px: u32,
+    ink: u8,
+    hint: bool,
+    halo: u8,
+}
+
 /// The inks a paragraph's coverage is smoothed for: its text's and each
 /// stretch painted another color's, as `1 +` their
 /// [`viso_text::smoothing_ink`] step; `0` throughout when its text is not
@@ -878,6 +889,12 @@ pub(crate) struct WorkerState {
     /// sends only new ones. A glyph the main thread later loses is asked for
     /// again explicitly.
     sent: crate::slot_map::SlotSet<GlyphKey>,
+    /// Counts the times `sent` lost keys it held.
+    sent_epoch: u64,
+    /// What each paragraph's last layout sent its glyphs under, while its
+    /// text is inked one way: a later layout under the same sends only the
+    /// glyphs of the lines it built anew.
+    scanned: crate::slot_map::SlotMap<u64, GlyphScan>,
     work: TextWork,
     layouts: crate::slot_map::SlotMap<u64, LayoutJob>,
     rasters: crate::slot_map::SlotMap<u64, Vec<GlyphKey>>,
@@ -926,6 +943,8 @@ impl WorkerState {
             routes: Default::default(),
             assigned: Default::default(),
             sent: Default::default(),
+            sent_epoch: 0,
+            scanned: Default::default(),
             work: TextWork::default(),
             layouts: Default::default(),
             rasters: Default::default(),
@@ -983,6 +1002,7 @@ impl WorkerState {
                 }
                 ToWorker::DropSlot(slot) => {
                     self.paragraphs.remove(&slot);
+                    self.scanned.remove(&slot);
                     if self.layouts.remove(&slot).is_some() {
                         out.push(FromWorker::Cancelled(1));
                     }
@@ -990,6 +1010,7 @@ impl WorkerState {
                 ToWorker::ShedCold => {
                     self.spans.shed_cold();
                     self.sent.clear();
+                    self.sent_epoch += 1;
                 }
                 ToWorker::Layout(mut job) => {
                     self.work.submit(TextJob {
@@ -1165,6 +1186,29 @@ impl WorkerState {
         };
         let limited = paragraph.limited(job.limit, &mut shape);
         paragraph.swap_scratch(&mut self.scratch);
+        // Under what the glyphs were sent before, only the lines built anew
+        // hold glyphs not sent yet.
+        let scan = job.inks.spans.is_none().then_some(GlyphScan {
+            epoch: self.sent_epoch,
+            px: job.px.to_bits(),
+            ink: job.inks.base,
+            hint: job.hint,
+            halo: job.halo,
+        });
+        // The short paragraph is lent to every short slot, its kept lines
+        // another's, so it sends every glyph.
+        let scan = scan.filter(|_| !short && limited.is_none());
+        let fresh_rows = match scan {
+            Some(scan) if self.scanned.remove(&job.slot) == Some(scan) => Some(if relaid {
+                paragraph.relaid_lines()
+            } else {
+                0..0
+            }),
+            _ => {
+                self.scanned.remove(&job.slot);
+                None
+            }
+        };
         // A short paragraph lays out anew as cheaply as it reflows, so its
         // lines go to the owner rather than a copy of them.
         let lines: Arc<[LineLayout]> = match limited {
@@ -1176,7 +1220,8 @@ impl WorkerState {
         // A layout that still needs a face is laid out again once it has one;
         // its placeholder glyphs never draw.
         let runs = if self.needs.is_empty() {
-            &lines[..]
+            let rows = fresh_rows.unwrap_or(0..lines.len());
+            &lines[rows.start.min(lines.len())..rows.end.min(lines.len())]
         } else {
             &[]
         };
@@ -1246,6 +1291,11 @@ impl WorkerState {
                     glyphs.push(self.raster(halo));
                 }
             }
+        }
+        if let Some(scan) = scan
+            && self.needs.is_empty()
+        {
+            self.scanned.insert(job.slot, scan);
         }
         let done = LayoutDone {
             slot: job.slot,
@@ -1414,6 +1464,7 @@ impl WorkerState {
         self.coverage_changed = true;
         self.spans.forget_face(face);
         self.sent.retain(|key| key.face != face);
+        self.sent_epoch += 1;
         self.assigned.retain(|_, &mut f| f != face);
         self.routes.retain(|key, faces| {
             faces.retain(|&f| f != face);
@@ -1656,6 +1707,14 @@ pub(crate) fn is_emoji(ch: char) -> bool {
 /// as emoji, by the variation selector after it (`©️`, `↔️`, `▶️`) or as a
 /// keycap (`1⃣`).
 pub(crate) fn starts_emoji(text: &str, cluster: usize) -> bool {
+    // An ASCII character is emoji only asked to be, by U+FE0F or U+20E3
+    // after it, whose UTF-8 starts 0xEF and 0xE2.
+    let bytes = text.as_bytes();
+    if bytes.get(cluster).is_some_and(u8::is_ascii)
+        && !matches!(bytes.get(cluster + 1), Some(0xE2 | 0xEF))
+    {
+        return false;
+    }
     let mut chars = text.get(cluster..).unwrap_or_default().chars();
     chars.next().is_some_and(|first| {
         is_emoji(first) || matches!(chars.next(), Some('\u{FE0F}' | '\u{20E3}'))
