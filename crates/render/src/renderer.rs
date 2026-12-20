@@ -5002,16 +5002,7 @@ impl Renderer {
             .assign(backend, self.sampler, self.graph.surface_slot());
         // A layer program's bind groups name the pooled textures they read:
         // those the pool let go take them along.
-        for texture in self.transient.take_retired() {
-            self.programs.release_texture(backend, texture);
-            self.blend_bindings.retain(|bb| {
-                if bb.source != texture && bb.destination != texture {
-                    return true;
-                }
-                backend.destroy_bind_group(bb.bind_group);
-                false
-            });
-        }
+        self.release_retired_targets(backend);
         // A capture given a texture other than last frame's draws again.
         self.captures_drawn
             .resize(self.backdrop_captures.len(), None);

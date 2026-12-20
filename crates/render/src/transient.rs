@@ -251,6 +251,9 @@ pub struct TransientTargets {
     /// Textures destroyed since the last [`take_retired`](Self::take_retired),
     /// for whatever bound them to let go.
     retired: Vec<TextureId>,
+    /// Whether an [`assign`](Self::assign) aged the pool since the last
+    /// [`age`](Self::age).
+    aged: bool,
 }
 
 impl Default for TransientTargets {
@@ -268,6 +271,7 @@ impl TransientTargets {
             deltas: Vec::with_capacity(16),
             stats: TransientStats::default(),
             retired: Vec::new(),
+            aged: false,
         }
     }
 
@@ -460,6 +464,7 @@ impl TransientTargets {
         self.stats.peak_bytes = self.peak_bytes(surface);
         self.stats.allocations = allocations;
         self.retire(backend);
+        self.aged = true;
         self.stats.pool_bytes = self.physicals.iter().map(|p| p.key.bytes()).sum();
         self.stats.targets = self.physicals.len();
     }
@@ -561,6 +566,20 @@ impl TransientTargets {
         self.stats.pool_bytes = self.physicals.iter().map(|p| p.key.bytes()).sum();
         self.stats.targets = self.physicals.len();
         freed
+    }
+
+    /// Count one more frame against every unclaimed physical, once per
+    /// presented frame: a frame that assigned did already, and one that only
+    /// patched or moved what was assigned keeps the claims it had. So a pool
+    /// a closed blur no longer claims retires its textures after the idle
+    /// window however the frames after it are drawn.
+    pub fn age<B: GpuBackend>(&mut self, backend: &mut B) {
+        if std::mem::take(&mut self.aged) || self.physicals.iter().all(|p| p.claimed) {
+            return;
+        }
+        self.retire(backend);
+        self.stats.pool_bytes = self.physicals.iter().map(|p| p.key.bytes()).sum();
+        self.stats.targets = self.physicals.len();
     }
 
     /// Retire physicals that have gone unclaimed for too many consecutive frames.
@@ -875,5 +894,30 @@ mod tests {
         pool.assign(&mut gpu, sampler, 1);
         assert_eq!(pool.stats().targets, 1, "then the spare is released");
         assert_eq!(pool.stats().pool_bytes, 48 * 48 * 4);
+    }
+
+    /// Frames that patch what was assigned age the spare as assigning ones
+    /// do, each counted once.
+    #[test]
+    fn frames_that_assign_nothing_age_the_unclaimed() {
+        let (mut gpu, sampler, mut pool) = pool();
+        pool.begin_frame();
+        let a = pool.declare(desc(40, 40), 0);
+        let b = pool.declare(desc(40, 40), 1);
+        pool.read_at(a, 1);
+        pool.read_at(b, SURFACE_SLOT);
+        pool.assign(&mut gpu, sampler, 2);
+        pool.begin_frame();
+        let only = pool.declare(desc(40, 40), 0);
+        pool.read_at(only, SURFACE_SLOT);
+        pool.assign(&mut gpu, sampler, 1);
+        pool.age(&mut gpu);
+        for _ in 1..TRANSIENT_TARGET_IDLE_FRAMES {
+            pool.age(&mut gpu);
+            assert_eq!(pool.stats().targets, 2, "kept through the idle window");
+        }
+        pool.age(&mut gpu);
+        assert_eq!(pool.stats().targets, 1, "then released without an assign");
+        assert_eq!(pool.take_retired().len(), 1);
     }
 }

@@ -1284,6 +1284,21 @@ impl Renderer {
         self.present.stats
     }
 
+    /// Let what bound the pooled textures the pool let go of take them along:
+    /// a layer program's bind groups and the blend bindings that name them.
+    pub(super) fn release_retired_targets<B: GpuBackend>(&mut self, backend: &mut B) {
+        for texture in self.transient.take_retired() {
+            self.programs.release_texture(backend, texture);
+            self.blend_bindings.retain(|bb| {
+                if bb.source != texture && bb.destination != texture {
+                    return true;
+                }
+                backend.destroy_bind_group(bb.bind_group);
+                false
+            });
+        }
+    }
+
     /// Encode the staged draws against `surface` and present them — or, when
     /// nothing on the surface changed since the last presented frame, do
     /// nothing at all. `clear` is the background color (premultiplied RGBA);
@@ -1300,6 +1315,8 @@ impl Renderer {
         clear: [f32; 4],
         viewport: [f32; 2],
     ) {
+        self.transient.age(backend);
+        self.release_retired_targets(backend);
         let region = self.frame_region(clear, viewport);
         if region.is_empty() {
             let epoch = self.transforms.epoch();
