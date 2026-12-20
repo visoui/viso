@@ -7705,7 +7705,7 @@ impl NodeStore {
     fn mark_dirt_path(&mut self, roots: usize) {
         let marked = self.dirty_lists.of(DirtyClass::MEASURE).len()
             + self.dirty_lists.of(DirtyClass::LAYOUT).len();
-        self.holding = roots <= HOLDING_ROOTS && marked * 8 < self.arena.live_count() as usize;
+        self.holding = roots <= HOLDING_ROOTS && marked * 8 < self.arena.live_count();
         if !self.holding {
             return;
         }
