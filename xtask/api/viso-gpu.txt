@@ -447,11 +447,13 @@ pub trait GpuBackend: 'static :: fn caps(&self) -> &Caps
 pub trait GpuBackend: 'static :: fn create_bind_group(&mut self, desc: &BindGroupDesc) -> BindGroupId
 pub trait GpuBackend: 'static :: fn create_buffer(&mut self, desc: &BufferDesc) -> BufferId
 pub trait GpuBackend: 'static :: fn create_compute_pipeline(&mut self, desc: &ComputePipelineDesc) -> Option<PipelineId>
+pub trait GpuBackend: 'static :: fn create_compute_pipelines( &mut self, descs: &[ComputePipelineDesc], ) -> Vec<Option<PipelineId>>
 pub trait GpuBackend: 'static :: fn create_pipeline( &mut self, desc: &PipelineDesc, layout: &InstanceLayout, ) -> Result<PipelineId, crate::instance::LayoutError>
 pub trait GpuBackend: 'static :: fn create_sampler(&mut self, desc: &SamplerDesc) -> SamplerId
 pub trait GpuBackend: 'static :: fn create_surface(&mut self, raw: RawWindowHandle, width: u32, height: u32) -> SurfaceId
 pub trait GpuBackend: 'static :: fn create_texture(&mut self, desc: &TextureDesc) -> TextureId
 pub trait GpuBackend: 'static :: fn create_texture_array(&mut self, desc: &TextureDesc, layers: u32) -> TextureId
+pub trait GpuBackend: 'static :: fn create_texture_filled(&mut self, desc: &TextureDesc, texels: &[u8]) -> TextureId
 pub trait GpuBackend: 'static :: fn create_texture_mipped(&mut self, desc: &TextureDesc, levels: &[&[u8]]) -> TextureId
 pub trait GpuBackend: 'static :: fn create_texture_static(&mut self, desc: &TextureDesc, texels: &'static [u8]) -> TextureId
 pub trait GpuBackend: 'static :: fn create_texture_table(&mut self, sampler: SamplerId) -> Option<BindGroupId>

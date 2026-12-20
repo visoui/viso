@@ -737,6 +737,7 @@ impl Renderer :: pub fn texture_rewritten(&mut self, texture: TextureId)
 impl Renderer :: pub fn topmost_image(&self, texture: TextureId, viewport: [f32; 2]) -> Option<TopImage>
 impl Renderer :: pub fn trim_caches<B: GpuBackend>(&mut self, backend: &mut B) -> usize
 impl Renderer :: pub fn upload<B: GpuBackend>(&mut self, backend: &mut B, primitives: &[Primitive])
+impl Renderer :: pub fn upload_pins_layers(&self) -> bool
 impl Renderer :: pub fn upload_with_transforms<B: GpuBackend>( &mut self, backend: &mut B, primitives: &[Primitive], places: &[Affine2], )
 impl Renderer :: pub fn wants_extended_range(&self) -> bool
 impl ResourcePolicy :: pub const DEFAULT: ResourcePolicy = ResourcePolicy::AtlasCandidate
@@ -953,6 +954,7 @@ impl TransformStore :: pub fn get(&self, id: TransformId) -> Option<&TransformEn
 impl TransformStore :: pub fn ingest(&mut self, origin: [f32; 2]) -> (TransformId, bool)
 impl TransformStore :: pub fn is_empty(&self) -> bool
 impl TransformStore :: pub fn len(&self) -> usize
+impl TransientTargets :: pub fn age<B: GpuBackend>(&mut self, backend: &mut B)
 impl TransientTargets :: pub fn assign<B: GpuBackend>( &mut self, backend: &mut B, sampler: SamplerId, timeline_len: u32, )
 impl TransientTargets :: pub fn begin_frame(&mut self)
 impl TransientTargets :: pub fn bind_group(&self, id: TargetId) -> BindGroupId

@@ -53,8 +53,10 @@ impl Picture :: pub fn new(width: f32, view: impl FnOnce(&mut BuildCx<'_>) + 'st
 impl Picture :: pub fn scale(mut self, device_pixels_per_dp: f32) -> Picture
 impl TextHarness :: pub fn caret( &self, paragraph: u32, text: &str, font_size: f32, offset: usize, ) -> Option<[f32; 4]>
 impl TextHarness :: pub fn commit(&mut self, budget: Duration) -> usize
+impl TextHarness :: pub fn coverage_plane(&self) -> u32
 impl TextHarness :: pub fn draw( &mut self, paragraph: u32, text: &str, font_size: f32, wrap: Option<f32>, ) -> TextDraw
 impl TextHarness :: pub fn end_frame(&mut self)
+impl TextHarness :: pub fn grow_crowded_atlas(&mut self)
 impl TextHarness :: pub fn inspect(&self) -> TextInspection
 impl TextHarness :: pub fn line_structure(&self, paragraph: u32) -> Vec<LineShape>
 impl TextHarness :: pub fn pending(&self) -> bool

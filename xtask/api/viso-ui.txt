@@ -704,6 +704,7 @@ impl NodeStore :: pub fn hittable(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn hooks_watching(&self, state: StateId) -> u32
 impl NodeStore :: pub fn hovered(&self) -> Option<NodeId>
 impl NodeStore :: pub fn in_state(&self, node: NodeId, state: Interaction) -> bool
+impl NodeStore :: pub fn in_view(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn inert(&self, id: NodeId) -> bool
 impl NodeStore :: pub fn input_time(&self) -> Option<Instant>
 impl NodeStore :: pub fn inspect_tree(&self, root: NodeId) -> InspectTree
@@ -4601,6 +4602,8 @@ pub trait LayoutTree :: fn hidden(&self, index: u32) -> bool
 pub trait LayoutTree :: fn input(&self, index: u32) -> LayoutInput
 pub trait LayoutTree :: fn keep_within(&mut self, index: u32, within: Vec2) -> Option<&BoxRules>
 pub trait LayoutTree :: fn kept_within(&self, index: u32) -> Vec2
+pub trait LayoutTree :: fn layout_holds(&mut self, index: u32, bounds: Rect, basis: Basis, within: Vec2) -> bool
+pub trait LayoutTree :: fn left_layout(&mut self, index: u32)
 pub trait LayoutTree :: fn measure_settled(&self, _index: u32) -> bool
 pub trait LayoutTree :: fn measured(&self, index: u32) -> Measured
 pub trait LayoutTree :: fn out_of_flow(&self, _index: u32) -> bool
