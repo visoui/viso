@@ -23,8 +23,10 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/dom/src/lib.rs", "OFFERED"),
     ("crates/dom/src/lib.rs", "OPEN"),
     ("crates/dom/src/lib.rs", "WAITING"),
+    ("crates/dsl/src/frontend.rs", "PARSED"),
     ("crates/dsl/src/hir/lower/shader/library.rs", "LIBRARY"),
     ("crates/dsl/src/resolve/prelude.rs", "PARSED"),
+    ("crates/dsl/src/resolve/prelude.rs", "RESOLVED"),
     ("crates/gpu/src/webgpu.rs", "PREPARED"),
     ("crates/gpu/src/webgpu.rs", "PREPARING"),
     ("crates/platform/src/backend/android/clipboard.rs", "STATE"),
@@ -44,6 +46,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/platform/src/backend/web/mod.rs", "PAGE"),
     ("crates/platform/src/backend/windows/clipboard.rs", "OWNED"),
     ("crates/platform/src/backend/windows/links.rs", "QUEUE"),
+    ("crates/platform/src/backend/windows/mod.rs", "TIMER"),
     (
         "crates/platform/src/backend/windows/system.rs",
         "IMAGE_CURSORS",
@@ -62,6 +65,7 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("crates/ui/src/dialog.rs", "WITHDRAWN"),
     ("crates/ui/src/node.rs", "NEXT_OWNER"),
     ("crates/ui/src/persisted.rs", "BLOBS"),
+    ("crates/ui/src/plot.rs", "PAINTED"),
     ("crates/ui/src/state_origin.rs", "ALLOCATED"),
     ("crates/ui/src/state_origin.rs", "SITES"),
     ("crates/ui/src/tooltip.rs", "TIPS"),
@@ -103,8 +107,8 @@ pub(crate) const REGISTERED: &[(&str, &str)] = &[
     ("extras/game/view/src/session.rs", "MOUNTED"),
     ("extras/game/view/src/threaded.rs", "EXECUTOR"),
     ("extras/map/src/load.rs", "SCRATCH"),
-    ("extras/math/src/typeset.rs", "KEPT_BOXES"),
     ("extras/map/src/view/mod.rs", "AROUND"),
+    ("extras/math/src/typeset.rs", "KEPT_BOXES"),
     ("extras/webview/src/os/linux.rs", "VIEWS"),
 ];
 
