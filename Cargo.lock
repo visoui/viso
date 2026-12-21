@@ -3135,6 +3135,7 @@ dependencies = [
  "viso-behavior",
  "viso-box3d",
  "viso-dsl",
+ "viso-ende",
  "viso-game",
  "viso-math",
  "viso-rig",

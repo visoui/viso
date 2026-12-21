@@ -394,18 +394,27 @@ impl GameSnapshot {
     /// pages, the records of the engine's state `engine` cuts it into
     /// ([`Physics::cuts`](super::physics::Physics::cuts)) and the bytes
     /// about them make: what a delta against an earlier one lines up by.
-    pub fn encode_segments(&self, engine: &dyn super::physics::Physics) -> (Vec<u8>, Vec<Segment>) {
+    /// The engine's blobs are only named, so the bytes read back through
+    /// [`decode_with`](Self::decode_with) given them; they come back
+    /// beside the bytes, by ascending hash.
+    pub fn encode_segments(
+        &self,
+        engine: &dyn super::physics::Physics,
+    ) -> (Vec<u8>, Vec<Segment>, Rc<[EngineBlob]>) {
         let (world, mut pages) = match &self.blob {
             Some(blob) => (blob.to_vec(), Vec::new()),
             None => self.world.encode_pages(),
         };
-        let physics = self.physics.as_ref().map(EngineState::encoded);
+        let physics = self.physics.as_ref().map(|p| match p {
+            EngineState::Bytes(bytes, blobs) => (Cow::Borrowed(&bytes[..]), blobs.clone()),
+            EngineState::Held(_) => {
+                let (bytes, blobs) = p.encoded();
+                (bytes, Rc::from(blobs.into_owned()))
+            }
+        });
         // Room for it all at once: the world and the engine's state are
         // most of it.
-        let blobs: usize = physics
-            .as_ref()
-            .map_or(0, |p| p.1.iter().map(|b| b.bytes.len() + 16).sum());
-        let room = world.len() + physics.as_ref().map_or(0, |p| p.0.len()) + blobs + 4096;
+        let room = world.len() + physics.as_ref().map_or(0, |p| p.0.len() + p.1.len() * 8) + 4096;
         let mut enc = Encoder::with_capacity(room);
         ProtocolTag::current().encode(&mut enc);
         enc.write_raw(&MAGIC);
@@ -431,12 +440,13 @@ impl GameSnapshot {
                     len,
                 });
             });
-            write_blobs(&mut enc, blobs, true);
+            write_blobs(&mut enc, blobs, false);
         }
         self.write_systems(&mut enc);
         let bytes = enc.into_bytes();
         let cut = segments(&pages, bytes.len());
-        (bytes, cut)
+        let blobs = physics.map_or_else(|| Rc::from([]), |p| p.1);
+        (bytes, cut, blobs)
     }
 
     /// Reads a blob [`GameSnapshot::encode`] wrote.

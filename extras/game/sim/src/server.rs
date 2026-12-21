@@ -41,10 +41,17 @@
 //! Packets are transport-agnostic and survive loss and reordering: a
 //! client's packet repeats every input the server has not acknowledged,
 //! and a state names the state it is a delta against.
+//!
+//! The engine's large blobs (a voxel chunk's mesh) are named in a state by
+//! content hash, kept once on the server however many states and clients
+//! name them, and a packet carries those its base does not name. A client
+//! keeps the blobs the states it keeps name; a state naming one it lacks it
+//! refuses, and acknowledges none until a whole state comes.
 
-use alloc::collections::{BTreeSet, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -55,8 +62,8 @@ use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 use super::net::{PacketError, SessionError};
 use super::storage::Segment;
 use super::{
-    EntityId, GameSnapshot, GlobalTransform, MAX_PLAYERS, Parent, Scheduler, TickInput, Transform,
-    delta,
+    EngineBlob, EntityId, GameSnapshot, GlobalTransform, MAX_PLAYERS, Parent, Scheduler, TickInput,
+    Transform, delta,
 };
 
 /// A server's packet's tag.
@@ -69,6 +76,12 @@ const PACKET_INPUTS: usize = 128;
 const HORIZON: u64 = 512;
 /// The states a client keeps to patch deltas against.
 const STATES_KEPT: usize = 32;
+/// The bytes of blobs past which a client keeps fewer states: the oldest
+/// go, and the blobs only they named, the latest's kept whatever their
+/// size.
+const LIBRARY_BYTES: usize = 64 << 20;
+/// The most blobs one server packet carries.
+const PACKET_BLOBS: usize = 1 << 16;
 /// The most extra ticks a client runs in one advance to catch up.
 const CATCH_UP: i64 = 16;
 
@@ -202,6 +215,9 @@ pub struct ServerStats {
     /// Regions sent with the values of their last turn, their rate's turn
     /// not come, one a client a send.
     pub held: u64,
+    /// The bytes of the engine's blobs in those deltas, what each client's
+    /// base lacked; a state as it encodes whole holds them all.
+    pub blob_bytes: u64,
 }
 
 /// A client as the server tracks it.
@@ -246,6 +262,22 @@ struct Sent {
     bytes: Rc<Vec<u8>>,
     /// Its pages and the bytes about them, which deltas line up by.
     segments: Rc<[Segment]>,
+    /// The engine's blobs the bytes name, by ascending hash: each shared
+    /// with every state and client naming it. Their bytes all told.
+    blobs: Rc<[EngineBlob]>,
+    blob_bytes: usize,
+}
+
+impl Sent {
+    fn new(tick: u64, (bytes, segments, blobs): (Vec<u8>, Vec<Segment>, Rc<[EngineBlob]>)) -> Sent {
+        Sent {
+            tick,
+            bytes: Rc::new(bytes),
+            segments: segments.into(),
+            blob_bytes: blobs.iter().map(|b| b.bytes.len()).sum(),
+            blobs,
+        }
+    }
 }
 
 impl core::fmt::Debug for Sent {
@@ -266,9 +298,9 @@ pub struct ServerSession {
     /// The states sent, by tick, oldest first: what deltas are against.
     sent: VecDeque<Sent>,
     /// The latest state's deltas made this send, by the tick of their base
-    /// (`u64::MAX` for none): clients that acknowledged the same state
-    /// share one.
-    deltas: Vec<(u64, Rc<[u8]>)>,
+    /// (`u64::MAX` for none), with the bytes of the blobs in them: clients
+    /// that acknowledged the same state share one.
+    deltas: Vec<(u64, Rc<[u8]>, usize)>,
     /// The inputs the latest state was reached on.
     sent_inputs: Vec<TickInput>,
     /// The components sent to fewer than every client.
@@ -346,6 +378,36 @@ impl ServerSession {
         self.stats
     }
 
+    /// The bytes of the states kept to make `player`'s deltas against: its
+    /// own while it has an interest, else the shared ones. The blobs they
+    /// name are not counted: [`blobs_held`](Self::blobs_held) counts them
+    /// once for every state and client.
+    ///
+    /// # Panics
+    ///
+    /// If `player` is no player of the game.
+    pub fn held_bytes(&self, player: u32) -> usize {
+        let seat = &self.seats[player as usize];
+        let states = match seat.interest.is_some() && !seat.own.is_empty() {
+            true => &seat.own,
+            false => &self.sent,
+        };
+        states.iter().map(|s| s.bytes.len()).sum()
+    }
+
+    /// The bytes of the blobs the states kept to delta against name, each
+    /// counted once.
+    pub fn blobs_held(&self) -> usize {
+        let mut seen = BTreeMap::new();
+        let own = self.seats.iter().flat_map(|seat| &seat.own);
+        for sent in self.sent.iter().chain(own) {
+            for blob in sent.blobs.iter() {
+                seen.insert(blob.hash, blob.bytes.len());
+            }
+        }
+        seen.values().sum()
+    }
+
     /// The tick it runs next.
     pub fn tick(&self) -> u64 {
         self.game.clock().tick()
@@ -414,14 +476,10 @@ impl ServerSession {
                 snapshot.clear_field(*c, field, &|_| true);
             }
         }
-        let (bytes, segments) = snapshot.encode_segments(&**self.game.world().engine());
+        let encoded = snapshot.encode_segments(&**self.game.world().engine());
         let tick = self.tick();
         let keep = (self.config.history / self.config.send_every).max(2) as usize;
-        self.sent.push_back(Sent {
-            tick,
-            bytes: Rc::new(bytes),
-            segments: segments.into(),
-        });
+        self.sent.push_back(Sent::new(tick, encoded));
         self.deltas.clear();
         while self.sent.len() > keep {
             self.sent.pop_front();
@@ -499,12 +557,8 @@ impl ServerSession {
             if interest.rates.iter().any(|&(_, e)| e > 1) {
                 seat.sent_last = Some(near.clone());
             }
-            let (bytes, segments) = near.encode_segments(&**engine);
-            seat.own.push_back(Sent {
-                tick,
-                bytes: Rc::new(bytes),
-                segments: segments.into(),
-            });
+            seat.own
+                .push_back(Sent::new(tick, near.encode_segments(&**engine)));
             while seat.own.len() > keep {
                 seat.own.pop_front();
             }
@@ -578,6 +632,7 @@ impl ServerSession {
         let states = if own { &seat.own } else { &self.sent };
         let latest = states.back().expect("a state is always kept");
         let (tick, state, segments) = (latest.tick, latest.bytes.clone(), latest.segments.clone());
+        let (blobs, whole) = (latest.blobs.clone(), latest.blob_bytes + latest.bytes.len());
         // A state it had as its own is no base for a shared one.
         let base = seat
             .acked
@@ -585,10 +640,10 @@ impl ServerSession {
             .and_then(|a| states.iter().position(|s| s.tick == a));
         let base_tick = base.map_or(u64::MAX, |b| states[b].tick);
         let shared = (!own)
-            .then(|| self.deltas.iter().find(|(t, _)| *t == base_tick))
+            .then(|| self.deltas.iter().find(|(t, ..)| *t == base_tick))
             .flatten();
-        let delta = match shared {
-            Some((_, delta)) => delta.clone(),
+        let (delta, carried) = match shared {
+            Some((_, delta, carried)) => (delta.clone(), *carried),
             None => {
                 let mut enc = Encoder::new();
                 match base {
@@ -604,11 +659,25 @@ impl ServerSession {
                     }
                     None => delta::diff(&[], &state, &mut enc),
                 }
+                // The blobs it names that its base does not: what the
+                // client's library lacks.
+                let had: &[EngineBlob] = base.map_or(&[], |b| &states[b].blobs);
+                let new = blobs
+                    .iter()
+                    .filter(|b| had.binary_search_by_key(&b.hash, |h| h.hash).is_err());
+                let (count, size) = new
+                    .clone()
+                    .fold((0, 0), |(n, s), b| (n + 1, s + b.bytes.len()));
+                enc.write_varint(count);
+                for blob in new {
+                    enc.write_u64(blob.hash);
+                    enc.write_bytes(&blob.bytes);
+                }
                 let delta: Rc<[u8]> = enc.into_bytes().into();
                 if !own {
-                    self.deltas.push((base_tick, delta.clone()));
+                    self.deltas.push((base_tick, delta.clone(), size));
                 }
-                delta
+                (delta, size)
             }
         };
         let seat = &self.seats[player as usize];
@@ -629,7 +698,8 @@ impl ServerSession {
         enc.write_raw(&delta);
         self.stats.states += 1;
         self.stats.delta_bytes += delta.len() as u64;
-        self.stats.state_bytes += state.len() as u64;
+        self.stats.state_bytes += whole as u64;
+        self.stats.blob_bytes += carried as u64;
         enc.into_bytes()
     }
 
@@ -774,8 +844,16 @@ pub struct ClientSession {
     adjusted: VecDeque<(u64, i64)>,
     /// The other players' last inputs the server ran on.
     others: Vec<TickInput>,
-    /// States received, by tick, oldest first.
-    states: VecDeque<(u64, Vec<u8>)>,
+    /// States received, by tick, oldest first, each with the hashes of the
+    /// blobs it names.
+    states: VecDeque<(u64, Vec<u8>, Vec<u64>)>,
+    /// The blobs the states kept name, by hash, each with how many of them
+    /// name it, and their bytes all told: a blob no state kept names goes.
+    library: BTreeMap<u64, (Arc<[u8]>, u32)>,
+    library_bytes: usize,
+    /// Whether a state named a blob it lacked: it then acknowledges no
+    /// state, so the next comes whole with every blob, until one does.
+    want_full: bool,
     /// The latest state restored.
     latest: Option<u64>,
     /// How far ahead the server last saw its inputs.
@@ -822,6 +900,9 @@ impl ClientSession {
             adjusted: VecDeque::new(),
             others: vec![TickInput::default(); config.players as usize],
             states: VecDeque::new(),
+            library: BTreeMap::new(),
+            library_bytes: 0,
+            want_full: false,
             latest: None,
             lead: i64::from(config.lead),
             owned: None,
@@ -853,6 +934,12 @@ impl ClientSession {
     /// The latest server state it restored.
     pub fn server_tick(&self) -> Option<u64> {
         self.latest
+    }
+
+    /// The bytes of the engine's blobs it keeps: those the states it keeps
+    /// to patch deltas against name, each once.
+    pub fn library_bytes(&self) -> usize {
+        self.library_bytes
     }
 
     /// Predicts only `owned` (its player's entities) from the next state
@@ -968,14 +1055,15 @@ impl ClientSession {
     }
 
     /// The packet for the server: every input it has not acknowledged and
-    /// the latest state restored.
+    /// the latest state restored, or none while it waits for a whole one.
     pub fn packet(&self) -> Vec<u8> {
         let mut enc = Encoder::new();
         ProtocolTag::current().encode(&mut enc);
         enc.write_raw(&CLIENT_MAGIC);
         enc.write_u64(self.build);
         enc.write_u64(self.content);
-        enc.write_varint(self.latest.map_or(0, |t| t + 1));
+        let latest = self.latest.filter(|_| !self.want_full);
+        enc.write_varint(latest.map_or(0, |t| t + 1));
         let from = self.acked.max(self.start);
         enc.write_varint(from);
         let inputs = self
@@ -997,7 +1085,8 @@ impl ClientSession {
     ///
     /// A [`PacketError`] for bytes that are no server packet of this game,
     /// or a state against one it no longer keeps; the session is left as
-    /// it was.
+    /// it was. A state naming a blob it lacks is one too, and it then asks
+    /// for a whole state.
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), PacketError> {
         let mut dec = Decoder::new(bytes);
         let offset = dec.position();
@@ -1016,23 +1105,50 @@ impl ClientSession {
             others.push(read_input(&mut dec)?);
         }
         let base = dec.read_varint()?.checked_sub(1);
+        let whole = base.is_none();
         let base: &[u8] = match base {
             None => &[],
-            Some(b) => match self.states.iter().find(|(t, _)| *t == b) {
-                Some((_, bytes)) => bytes,
+            Some(b) => match self.states.iter().find(|(t, ..)| *t == b) {
+                Some((_, bytes, _)) => bytes,
                 None => return Err(malformed(&dec).into()),
             },
         };
         let state = delta::patch(base, &mut dec)?;
+        // The blobs it names that its base does not.
+        let count_blobs = dec.read_count(PACKET_BLOBS)?;
+        let mut sent: Vec<(u64, Arc<[u8]>)> = Vec::with_capacity(count_blobs);
+        for _ in 0..count_blobs {
+            let hash = dec.read_u64()?;
+            sent.push((hash, Arc::from(dec.read_bytes()?)));
+        }
         dec.finish()?;
         if count != self.others.len() {
             return Err(PacketError::Peer(count as u32));
         }
         // A newer state is read before anything changes, so bytes that are
         // no state leave the session as it was.
+        let mut named = Vec::new();
         let snapshot = match self.latest.is_some_and(|l| l >= tick) {
             true => None,
-            false => Some(GameSnapshot::decode(&state)?),
+            false => {
+                let (library, mut lacked) = (&self.library, false);
+                let read = GameSnapshot::decode_with(&state, &mut |hash| {
+                    let found = sent
+                        .iter()
+                        .find(|(h, _)| *h == hash)
+                        .map(|(_, b)| b.clone())
+                        .or_else(|| library.get(&hash).map(|(b, _)| b.clone()));
+                    match &found {
+                        Some(_) => named.push(hash),
+                        None => lacked = true,
+                    }
+                    found
+                });
+                if lacked {
+                    self.want_full = true;
+                }
+                Some(read?)
+            }
         };
         // The lead the server saw of the inputs before `acked`, and the
         // adjustments since, which moved the later ones.
@@ -1046,9 +1162,37 @@ impl ClientSession {
         let Some(snapshot) = snapshot else {
             return Ok(());
         };
-        self.states.push_back((tick, state));
-        while self.states.len() > STATES_KEPT {
-            self.states.pop_front();
+        for &hash in &named {
+            match self.library.get_mut(&hash) {
+                Some((_, refs)) => *refs += 1,
+                None => {
+                    let bytes = sent
+                        .iter()
+                        .find(|(h, _)| *h == hash)
+                        .expect("found")
+                        .1
+                        .clone();
+                    self.library_bytes += bytes.len();
+                    self.library.insert(hash, (bytes, 1));
+                }
+            }
+        }
+        self.states.push_back((tick, state, named));
+        while self.states.len() > STATES_KEPT
+            || (self.library_bytes > LIBRARY_BYTES && self.states.len() > 1)
+        {
+            let (_, _, named) = self.states.pop_front().expect("a state");
+            for hash in named {
+                let (bytes, refs) = self.library.get_mut(&hash).expect("a named blob");
+                *refs -= 1;
+                if *refs == 0 {
+                    self.library_bytes -= bytes.len();
+                    self.library.remove(&hash);
+                }
+            }
+        }
+        if whole {
+            self.want_full = false;
         }
         self.latest = Some(tick);
         self.others = others;

@@ -2,7 +2,9 @@
 //! last the client acknowledged, the engine's records lined up by key, over
 //! lossy, delayed links; one client sent only the regions near it. Every
 //! client comes to rest on the server's world, and the server sends the
-//! same bytes on every run.
+//! same bytes on every run. The voxel meshes travel by content hash: a
+//! packet carries the blobs its base lacks, and a state naming one the
+//! client lacks is refused and a whole one sent after.
 
 use std::rc::Rc;
 
@@ -10,6 +12,7 @@ use viso_behavior::native::NativeValue;
 use viso_behavior::{Budget, Module, NetModel, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
 use viso_dsl::hir::{Determinism, TargetProfile};
+use viso_ende::{Decode, Decoder, ProtocolTag};
 use viso_game::{
     ClientConfig, ClientSession, EntityId, Interest, Scheduler, ServerConfig, ServerSession,
 };
@@ -201,7 +204,29 @@ fn clients_come_to_rest_on_the_servers_rigid_world_over_lossy_links() {
         assert_eq!(seen, if p == 1 { ids.len() - 4 } else { ids.len() });
         assert!(c.stats().states > 40, "{:?}", c.stats());
     }
+    // Each client keeps the blobs its states name once; the still world's
+    // are the server's.
+    let blobs: usize = world
+        .snapshot()
+        .physics_blobs()
+        .iter()
+        .map(|b| b.bytes.len())
+        .sum();
+    assert!(blobs > 0, "the voxel meshes are named");
+    for (p, c) in clients.iter().enumerate() {
+        match p {
+            1 => assert!(c.library_bytes() <= blobs),
+            _ => assert_eq!(c.library_bytes(), blobs, "client {p}"),
+        }
+    }
     let stats = server.stats();
+    // Sent while a client's base lacked them, not with each of the
+    // hundreds of states.
+    assert!(
+        stats.blob_bytes < 16 * blobs as u64,
+        "{} blob bytes sent of {blobs}, {stats:?}",
+        stats.blob_bytes
+    );
     assert!(
         stats.delta_bytes * 8 < stats.state_bytes,
         "deltas: {} of {} bytes",
@@ -210,4 +235,79 @@ fn clients_come_to_rest_on_the_servers_rigid_world_over_lossy_links() {
     );
     // The same packets on another run.
     assert_eq!(serve(330).2, sent);
+}
+
+/// A server packet's state, patched onto `base`, and where the blobs it
+/// carries start.
+fn split(packet: &[u8], base: &[u8]) -> (Vec<u8>, usize) {
+    let mut dec = Decoder::new(packet);
+    ProtocolTag::decode(&mut dec).expect("a tag");
+    dec.read_raw(4).expect("a magic");
+    let _build_and_content = (dec.read_u64(), dec.read_u64());
+    let _tick_end_lead = (
+        dec.read_varint(),
+        dec.read_varint(),
+        dec.read_varint_signed(),
+    );
+    // Each player's input, eight words.
+    let inputs = dec.read_varint().expect("inputs");
+    for _ in 0..inputs * 8 {
+        dec.read_u64().expect("an input word");
+    }
+    dec.read_varint().expect("a base");
+    let state = viso_game::delta::patch(base, &mut dec).expect("a delta");
+    (state, dec.position())
+}
+
+#[test]
+fn a_state_naming_a_blob_the_client_lacks_is_refused_and_a_whole_one_sent_after() {
+    let module = module();
+    let mut server = ServerSession::new(game(&module), ServerConfig::new(3)).expect("a server");
+    let mut client = ClientSession::new(game(&module), ClientConfig::new(3, 0)).expect("a client");
+    // The first state, before the voxels: whole, naming no blob.
+    let first = server.packet_for(0);
+    let (base, at) = split(&first, &[]);
+    assert_eq!(&first[at..], &[0]);
+    client.receive(&first).expect("a state");
+    server.receive(0, &client.packet()).expect("an ack");
+    server.advance(2);
+    // The voxels' meshes travel with the next, a delta against the first;
+    // without them the client cannot read it, and keeps what it had.
+    let before = server.stats().blob_bytes;
+    let next = server.packet_for(0);
+    assert!(server.stats().blob_bytes > before);
+    let (_, at) = split(&next, &base);
+    let mut lacking = next[..at].to_vec();
+    lacking.push(0);
+    assert!(client.receive(&lacking).is_err());
+    assert_eq!(client.server_tick(), Some(0));
+    assert_eq!(client.library_bytes(), 0);
+    // It acknowledges no state now, so the next comes whole, every blob in it.
+    server.receive(0, &client.packet()).expect("an ack");
+    server.advance(2);
+    let whole = server.packet_for(0);
+    split(&whole, &[]);
+    client.receive(&whole).expect("a whole state");
+    assert_eq!(client.server_tick(), Some(4));
+    let blobs: usize = server
+        .game()
+        .snapshot()
+        .physics_blobs()
+        .iter()
+        .map(|b| b.bytes.len())
+        .sum();
+    assert_eq!(client.library_bytes(), blobs);
+    // Acknowledged again: a delta, which carries none.
+    server.receive(0, &client.packet()).expect("an ack");
+    server.advance(2);
+    let before = server.stats().blob_bytes;
+    client
+        .receive(&server.packet_for(0))
+        .expect("a delta naming the blobs kept");
+    assert_eq!(server.stats().blob_bytes, before);
+    assert_eq!(client.server_tick(), Some(6));
+    let (world, ours) = (server.game().world(), client.game().world());
+    for id in ids(server.game()) {
+        assert_eq!(ours.position(id), world.position(id));
+    }
 }
