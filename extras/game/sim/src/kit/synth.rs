@@ -2244,15 +2244,27 @@ mod tests {
             assert!(load.nanos > 0 && load.load > 0.0, "{load:?}");
         }
         assert_eq!(meter.load(), load);
-        // Asked to shed, a mixer over its budget yields its quietest voice.
+        // Asked to shed, a mixer over its budget yields its quietest voice:
+        // all the voices it may have sounding, so even an optimized build's
+        // render takes longer than the least share of its frames' time.
         synth.mix(&MixCue::Budget {
             share: 1.0e-9,
             shed: true,
         });
-        synth.play(&Cue::new(Sound::Sfx(Sfx::Coin), Bus::SFX));
+        synth.mix(&MixCue::Voices {
+            count: MAX_VOICES as u16,
+        });
+        for _ in 0..MAX_VOICES {
+            synth.play(&Cue::new(Sound::Sfx(Sfx::Coin), Bus::SFX));
+        }
         let before = synth.voices();
         frames(&mut synth, 48);
-        assert!(synth.load().overruns > 0 && synth.voices() < before);
+        assert!(
+            synth.load().overruns > 0 && synth.voices() < before,
+            "{:?}, {} voices of {before}",
+            synth.load(),
+            synth.voices()
+        );
     }
 
     #[test]
