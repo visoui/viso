@@ -17,22 +17,24 @@ use viso_box3d::physics_world::World;
 use viso_box3d::physics_world::joint_is_valid;
 
 use viso_box3d::recording::{GeometryCache, GeometryEntry, RecBuffer, Recording};
-use viso_box3d::recording_replay::{RecReader, load_registry};
+use viso_box3d::recording::{geometry_kind_from_u8, hash64_blob};
+use viso_box3d::recording_replay::{RecReader, RegistrySlot, decode_geometry};
 use viso_box3d::shape::shape_set_user_data;
 use viso_box3d::world_fork::{WorldState, world_copy, world_load_state};
 use viso_box3d::world_snapshot::{
     ImageRecord, SNAP_FLAG_VALIDATION, apply_records, deserialize_into_shell, serialize_world_with,
 };
-use viso_game::{BodyKind, EntityId, HeldPhysics};
+use viso_game::{BodyKind, EngineBlob, EntityId, HeldPhysics};
 
 use crate::convert::{STATIC, data};
 use crate::server::joints::JOINT_BITS;
 use crate::server::{Cell, Entry, JointEntry, new_world};
 
-const MAGIC: &[u8; 4] = b"RGD5";
+const MAGIC: &[u8; 4] = b"RGD6";
 
 /// The kinds of the records past the image's, whose kinds are below them:
-/// a geometry of the registry, keyed by its content hash; the registry's
+/// a geometry of the registry, keyed by its content hash (its kind, whether
+/// it is held, its hash, then its bytes when held); the registry's
 /// query tags; an entity's entry and a joint's, keyed by entity index; a
 /// static cell, by its place; the characters touching; the anchor.
 const REG_SLOT: u8 = 40;
@@ -124,78 +126,107 @@ impl<'a, T> Live<'a, T> {
     }
 }
 
-/// The geometry registry of the last state read, decoded: a state that
-/// carries the same registry, as the states a server sends do while no
-/// shape is added, reads its geometry from it instead of decoding it again.
+/// Geometry this long or longer is named by its content hash in a state,
+/// its blob kept apart ([`EngineBlob`]); shorter, it is held in the state.
+const NAMED: usize = 4096;
+
+/// A geometry of a state's registry: its kind and content hash, and its
+/// bytes when the state holds them.
+struct Slot<'a> {
+    kind: u8,
+    hash: u64,
+    bytes: Option<&'a [u8]>,
+}
+
+impl<'a> Slot<'a> {
+    /// The geometry a registry record holds or names.
+    fn of(record: &'a [u8]) -> Option<Slot<'a>> {
+        let (&kind, rest) = record.split_first()?;
+        let (&held, rest) = rest.split_first()?;
+        let hash = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?);
+        let bytes = match held {
+            0 => (rest.len() == 8).then_some(None)?,
+            1 => Some(&rest[8..]),
+            _ => return None,
+        };
+        Some(Slot { kind, hash, bytes })
+    }
+}
+
+/// The geometry registry of the last state read: a state that names the
+/// same geometry, as the states a server sends do while no shape is added,
+/// reads its geometry from it, and geometry read once, kept by `cache`
+/// while a world holds it, is not decoded again.
 #[derive(Debug, Default)]
 pub(crate) struct Registry {
-    bytes: Vec<u8>,
+    /// The last registry's geometry, by kind and content hash.
+    last: Vec<(u8, u64)>,
     reader: Option<RecReader>,
 }
 
 impl Registry {
-    /// The reader of the registry the records `slots` and `tags` of `state`
-    /// hold, decoded only where it is not the last; and whether it was.
-    fn of(&mut self, state: &[u8], slots: &[Record], tags: Record) -> Option<(&RecReader, bool)> {
-        // The bytes the registry reader reads: the count, each geometry's
-        // kind, length and bytes, then the tags.
-        let pieces = || {
-            let count = (slots.len() as u32).to_le_bytes();
-            let each = slots.iter().flat_map(|r| {
-                let p = r.bytes(state);
-                let len = (p.len().saturating_sub(1) as u32).to_le_bytes();
-                [
-                    Piece::Slice(&p[..p.len().min(1)]),
-                    Piece::Word(len),
-                    Piece::Slice(&p[p.len().min(1)..]),
-                ]
-            });
-            core::iter::once(Piece::Word(count))
-                .chain(each)
-                .chain(core::iter::once(Piece::Slice(tags.bytes(state))))
-        };
-        if slots.iter().any(|r| r.bytes(state).is_empty()) {
-            return None;
-        }
-        let same = self.reader.is_some() && {
-            let mut rest = &self.bytes[..];
-            pieces().all(|p| match rest.strip_prefix(p.bytes()) {
-                Some(r) => {
-                    rest = r;
-                    true
-                }
-                None => false,
-            }) && rest.is_empty()
-        };
+    /// The reader of the registry the records `slots` of `state` hold or
+    /// name, a blob named found in `blobs` or `cache`; and whether it is
+    /// not the last state's. `None` when a geometry does not read, or a
+    /// blob named is missing or not of its hash.
+    fn of(
+        &mut self,
+        state: &[u8],
+        slots: &[Record],
+        blobs: &dyn Fn(u64) -> Option<Arc<[u8]>>,
+        cache: &mut GeometryCache,
+    ) -> Option<(&RecReader, bool)> {
+        let slots: Vec<Slot<'_>> = slots
+            .iter()
+            .map(|r| Slot::of(r.bytes(state)))
+            .collect::<Option<_>>()?;
+        let same = self.reader.is_some()
+            && self.last.len() == slots.len()
+            && self
+                .last
+                .iter()
+                .zip(&slots)
+                .all(|(&(k, h), s)| k == s.kind && h == s.hash);
         if !same {
             self.reader = None;
-            self.bytes.clear();
-            for p in pieces() {
-                self.bytes.extend_from_slice(p.bytes());
+            self.last.clear();
+            let mut read = Vec::with_capacity(slots.len());
+            for s in &slots {
+                let kind = geometry_kind_from_u8(s.kind)?;
+                let geometry = match cache.geometry(s.hash, kind) {
+                    Some(g) => g,
+                    None => {
+                        let bytes: Arc<[u8]> = match s.bytes {
+                            Some(b) => Arc::from(b),
+                            None => blobs(s.hash).or_else(|| cache.blob(s.hash).cloned())?,
+                        };
+                        if hash64_blob(&bytes) != s.hash {
+                            return None;
+                        }
+                        let geometry = decode_geometry(kind, &bytes)?;
+                        cache.adopt(&geometry, s.hash, bytes);
+                        geometry
+                    }
+                };
+                read.push(RegistrySlot { kind, geometry });
+                self.last.push((s.kind, s.hash));
             }
-            self.reader = Some(load_registry(&self.bytes)?);
+            self.reader = Some(RecReader {
+                slots: read,
+                tags: Vec::new(),
+                tag_map: Default::default(),
+                slot_bytes: Vec::new(),
+            });
+            // The geometry of the registry before, when no world holds it.
+            cache.prune();
         }
         Some((self.reader.as_ref()?, !same))
     }
 }
 
-/// A stretch of the registry's bytes: a record's, or a length.
-enum Piece<'a> {
-    Slice(&'a [u8]),
-    Word([u8; 4]),
-}
-
-impl Piece<'_> {
-    fn bytes(&self) -> &[u8] {
-        match self {
-            Piece::Slice(s) => s,
-            Piece::Word(w) => w,
-        }
-    }
-}
-
 /// What a server and the states it holds share: the blobs of the geometry
-/// written before, and the world held states are loaded into to be written.
+/// written or read before, each kept once, and the world held states are
+/// loaded into to be written.
 #[derive(Default)]
 pub(crate) struct Shared {
     geometry: GeometryCache,
@@ -238,6 +269,10 @@ pub(crate) struct Held {
 
 impl HeldPhysics for Held {
     fn encode(&self, out: &mut Vec<u8>) {
+        self.encode_with(out, &mut Vec::new());
+    }
+
+    fn encode_with(&self, out: &mut Vec<u8>, blobs: &mut Vec<EngineBlob>) {
         match &self.shared {
             Some(shared) => {
                 let mut shared = lock(shared);
@@ -246,12 +281,18 @@ impl HeldPhysics for Held {
                 } = &mut *shared;
                 let world = scratch.get_or_insert_with(new_world);
                 world_load_state(world, &self.world);
-                write(world, self.known.parts(), out, Some(geometry));
+                write(world, self.known.parts(), out, geometry, blobs);
             }
             None => {
                 let mut world = new_world();
                 world_load_state(&mut world, &self.world);
-                write(&world, self.known.parts(), out, None);
+                write(
+                    &world,
+                    self.known.parts(),
+                    out,
+                    &mut GeometryCache::new(),
+                    blobs,
+                );
             }
         }
     }
@@ -381,12 +422,14 @@ impl Frames<'_> {
 }
 
 /// Appends the bytes of a server's `world` and `parts` to `out`, its
-/// geometry's blobs from `cache` where it holds them.
+/// geometry's blobs from `cache` where it holds them, and the blobs the
+/// bytes name to `blobs` by ascending hash.
 pub(crate) fn write(
     world: &World,
     parts: Parts<'_>,
     out: &mut Vec<u8>,
-    mut cache: Option<&mut GeometryCache>,
+    cache: &mut GeometryCache,
+    blobs: &mut Vec<EngineBlob>,
 ) {
     // Every zero written +0: the same state saves to the same bytes on
     // every target and in every build, so peers hash alike.
@@ -394,7 +437,7 @@ pub(crate) fn write(
     image.canonical_zeros = true;
     image.marks = Some(Vec::new());
     let mut rec = Recording::new();
-    serialize_world_with(world, &mut image, &mut rec, cache.as_deref_mut());
+    serialize_world_with(world, &mut image, &mut rec, Some(&mut *cache));
     // The flags word of the image's header marks a debug build's: cleared,
     // the bytes and the snapshot hash are the same in every build.
     if let Some(flags) = image.data.get_mut(12) {
@@ -403,14 +446,25 @@ pub(crate) fn write(
     let marks = image.marks.take().unwrap_or_default();
     // About its length, so the bytes are not moved as they grow: each
     // record's header a few bytes, an entry's bytes under 200.
-    // The registry's entries hold their bytes, or the cache does.
-    let held = cache.as_deref();
-    let slot = |e| slot_bytes(held, e);
-    let registry: usize = rec
+    // The registry's entries' bytes, which the cache holds.
+    let slot = |e: &GeometryEntry| {
+        cache
+            .slot_blob(e.id)
+            .map(|(hash, b)| (hash, Arc::clone(b)))
+            .unwrap_or_else(|| (e.content_hash, Arc::from(&e.bytes[..])))
+    };
+    let slots: Vec<(u8, u64, Arc<[u8]>)> = rec
         .registry
         .entries
         .iter()
-        .map(|e| slot(e).len() + 12)
+        .map(|e| {
+            let (hash, bytes) = slot(e);
+            (e.kind as u8, hash, bytes)
+        })
+        .collect();
+    let registry: usize = slots
+        .iter()
+        .map(|(_, _, b)| if b.len() < NAMED { b.len() } else { 0 } + 20)
         .sum();
     out.reserve(
         MAGIC.len()
@@ -427,9 +481,23 @@ pub(crate) fn write(
         let end = marks.get(k + 1).map_or(image.data.len(), |m| m.1 as usize);
         f.record(key, &[&image.data[at as usize..end]]);
     }
-    for e in &rec.registry.entries {
-        f.record(key(REG_SLOT, e.content_hash), &[&[e.kind as u8], slot(e)]);
+    let first = blobs.len();
+    for (kind, hash, bytes) in &slots {
+        let hash_bytes = hash.to_le_bytes();
+        if bytes.len() < NAMED {
+            f.record(key(REG_SLOT, *hash), &[&[*kind, 1], &hash_bytes, bytes]);
+        } else {
+            f.record(key(REG_SLOT, *hash), &[&[*kind, 0], &hash_bytes]);
+            blobs.push(EngineBlob {
+                hash: *hash,
+                bytes: Arc::clone(bytes),
+            });
+        }
     }
+    blobs[first..].sort_unstable_by_key(|b| b.hash);
+    let mut named = blobs.split_off(first);
+    named.dedup_by_key(|b| b.hash);
+    merge_blobs(blobs, named);
     // The query tags: none in a snapshot.
     f.record(key(REG_TAGS, 0), &[&0u32.to_le_bytes()]);
     let Parts {
@@ -531,18 +599,47 @@ pub(crate) fn write(
         None => w.u8(0),
     }
     f.record(key(ANCHOR, 0), &[&scratch]);
-    if let Some(cache) = cache {
-        cache.prune();
-    }
+    cache.prune();
 }
 
-/// The bytes of the registry entry `e`, which `cache` holds when it was
-/// interned through one.
-fn slot_bytes<'a>(cache: Option<&'a GeometryCache>, e: &'a GeometryEntry) -> &'a [u8] {
-    match cache {
-        Some(cache) => cache.slot_bytes(e.id).unwrap_or_default(),
-        None => &e.bytes,
+/// `blobs` and `more`, both by ascending hash, as one.
+fn merge_blobs(blobs: &mut Vec<EngineBlob>, more: Vec<EngineBlob>) {
+    if blobs.is_empty() {
+        *blobs = more;
+        return;
     }
+    blobs.extend(more);
+    blobs.sort_unstable_by_key(|b| b.hash);
+    blobs.dedup_by_key(|b| b.hash);
+}
+
+/// The blobs `state` names, by ascending hash, that `cache` holds.
+pub(crate) fn blobs_of(state: &[u8], cache: &GeometryCache, out: &mut Vec<EngineBlob>) {
+    let mut all = Vec::new();
+    if !records(state, &mut all) {
+        return;
+    }
+    let mut named: Vec<EngineBlob> = all
+        .iter()
+        .filter(|r| kind(r.key) == REG_SLOT)
+        .filter_map(|r| Slot::of(r.bytes(state)))
+        .filter(|s| s.bytes.is_none())
+        .filter_map(|s| {
+            Some(EngineBlob {
+                hash: s.hash,
+                bytes: Arc::clone(cache.blob(s.hash)?),
+            })
+        })
+        .collect();
+    named.sort_unstable_by_key(|b| b.hash);
+    named.dedup_by_key(|b| b.hash);
+    merge_blobs(out, named);
+}
+
+/// The blob of `hash` among `blobs`, by ascending hash.
+pub(crate) fn find_blob(blobs: &[EngineBlob], hash: u64) -> Option<Arc<[u8]>> {
+    let i = blobs.binary_search_by_key(&hash, |b| b.hash).ok()?;
+    Some(Arc::clone(&blobs[i].bytes))
 }
 
 /// `state` keeping only the bodies of the entities `keep` keeps, the
@@ -554,7 +651,10 @@ pub(crate) fn only(
     shared: &mut Shared,
 ) -> Option<Vec<u8>> {
     let mut world = new_world();
-    let known = read(state, &mut world, &mut shared.registry)?;
+    let Shared {
+        geometry, registry, ..
+    } = shared;
+    let known = read(state, &mut world, registry, &|_| None, geometry)?;
     let parts = Parts {
         entries: Live::Sparse(&known.entries),
         live: &known.live,
@@ -564,7 +664,7 @@ pub(crate) fn only(
         joint_live: &known.joint_live,
         anchor: known.anchor,
     };
-    Some(write_part(&mut world, parts, keep, &mut shared.geometry))
+    Some(write_part(&mut world, parts, keep, geometry))
 }
 
 /// [`only`] of the state `held` holds, loaded into a world kept for it
@@ -637,7 +737,7 @@ fn write_part(
         joint_live: &joint_live,
         anchor: parts.anchor,
     };
-    write(world, parts, &mut out, Some(geometry));
+    write(world, parts, &mut out, geometry, &mut Vec::new());
     out
 }
 
@@ -671,9 +771,11 @@ pub(crate) fn load(
     state: &[u8],
     live: &mut World,
     registry: &mut Registry,
+    blobs: &[EngineBlob],
+    cache: &mut GeometryCache,
     mirror: &mut Mirror,
 ) -> Option<Known> {
-    let known = load_mirror(state, registry, mirror);
+    let known = load_mirror(state, registry, blobs, cache, mirror);
     if known.is_none() {
         mirror.marks.clear();
     }
@@ -684,7 +786,13 @@ pub(crate) fn load(
     Some(known)
 }
 
-fn load_mirror(state: &[u8], registry: &mut Registry, mirror: &mut Mirror) -> Option<Known> {
+fn load_mirror(
+    state: &[u8],
+    registry: &mut Registry,
+    blobs: &[EngineBlob],
+    cache: &mut GeometryCache,
+    mirror: &mut Mirror,
+) -> Option<Known> {
     let Mirror {
         world,
         image,
@@ -699,7 +807,10 @@ fn load_mirror(state: &[u8], registry: &mut Registry, mirror: &mut Mirror) -> Op
     let rest = &records[image_end..];
     let slots = rest.iter().take_while(|r| kind(r.key) == REG_SLOT).count();
     let tags = *rest.get(slots).filter(|r| kind(r.key) == REG_TAGS)?;
-    let (rdr, fresh) = registry.of(state, &rest[..slots], tags)?;
+    if tags.bytes(state) != 0u32.to_le_bytes() {
+        return None;
+    }
+    let (rdr, fresh) = registry.of(state, &rest[..slots], &|h| find_blob(blobs, h), cache)?;
     // A registry decoded anew numbers its geometry anew: the shapes are
     // read again with it.
     let mut applied = false;
@@ -781,7 +892,13 @@ fn clear_events(world: &mut World) {
 /// Reads the server `state` holds into `world`, whatever it held before,
 /// its geometry through `registry`: what the server knows. `None` when it
 /// is not one this build saved, `world` then holding anything.
-pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> Option<Known> {
+pub(crate) fn read(
+    state: &[u8],
+    world: &mut World,
+    registry: &mut Registry,
+    blobs: &dyn Fn(u64) -> Option<Arc<[u8]>>,
+    cache: &mut GeometryCache,
+) -> Option<Known> {
     let mut all = Vec::new();
     if !records(state, &mut all) {
         return None;
@@ -794,7 +911,10 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
     let rest = &all[image_end..];
     let slots = rest.iter().take_while(|r| kind(r.key) == REG_SLOT).count();
     let tags = *rest.get(slots).filter(|r| kind(r.key) == REG_TAGS)?;
-    let (rdr, _) = registry.of(state, &rest[..slots], tags)?;
+    if tags.bytes(state) != 0u32.to_le_bytes() {
+        return None;
+    }
+    let (rdr, _) = registry.of(state, &rest[..slots], blobs, cache)?;
     if !deserialize_into_shell(&image, world, rdr) {
         return None;
     }

@@ -167,8 +167,8 @@ pub use level::{
 };
 pub use net::{Desync, PacketError, RollbackSession, SessionConfig, SessionError, SessionStats};
 pub use physics::{
-    Arcade, HeldPhysics, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync,
-    PhysicsTier, PhysicsWrite, QueryShape,
+    Arcade, EngineBlob, HeldPhysics, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep,
+    PhysicsSync, PhysicsTier, PhysicsWrite, QueryShape,
 };
 pub use plugin::{BUILT_IN, Plugin, PluginBuild, PluginInfo, Saves};
 pub use profile::{SpanKind, TICK_THREAD, TickProfile, TickSample, TickSpan};

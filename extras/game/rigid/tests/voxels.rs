@@ -1,13 +1,14 @@
 //! A rigid world's bodies collide with the voxel terrain: a hero stands on
 //! its ground, at the bottom of a bowl carved out of it and on a block raised
 //! on it, a box falls onto it, and a world saved with the terrain's chunks
-//! steps on bit for bit once restored.
+//! steps on bit for bit once restored, its chunk meshes carried once by
+//! content hash beside the state.
 
 use std::rc::Rc;
 
 use viso_behavior::{Budget, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
-use viso_game::Scheduler;
+use viso_game::{GameSnapshot, Scheduler};
 use viso_game_rigid::Rigid;
 
 const SOURCE: &str = r#"
@@ -109,4 +110,30 @@ fn a_world_saved_with_its_voxel_chunks_steps_on_bit_for_bit() {
         heights(&other).map(f32::to_bits),
         heights(&game).map(f32::to_bits)
     );
+}
+
+#[test]
+fn a_saved_world_names_its_chunk_meshes_and_its_encoding_carries_them_whole() {
+    let mut game = started();
+    game.step(20);
+    let saved = game.snapshot();
+    let blobs = saved.physics_blobs();
+    assert!(!blobs.is_empty(), "the chunk meshes are named, not inline");
+    assert!(blobs.windows(2).all(|w| w[0].hash < w[1].hash));
+    // Each blob is kept once: a second save shares the same bytes.
+    let again = game.snapshot();
+    for (a, b) in blobs.iter().zip(again.physics_blobs()) {
+        assert_eq!(a.hash, b.hash);
+        assert!(std::sync::Arc::ptr_eq(&a.bytes, &b.bytes));
+    }
+    // An encoded save holds its blobs, so it loads into a fresh engine.
+    let bytes = saved.encode();
+    let decoded = GameSnapshot::decode(&bytes).expect("decodes");
+    assert_eq!(decoded.hash(), saved.hash());
+    assert_eq!(decoded.encode(), bytes);
+    let mut other = started();
+    assert!(!other.restore(&decoded).degraded);
+    game.step(60);
+    other.step(60);
+    assert_eq!(other.snapshot().hash(), game.snapshot().hash());
 }

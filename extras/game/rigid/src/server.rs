@@ -34,9 +34,9 @@ use viso_game::kit::VoxelSync;
 use viso_game::storage::{ComponentId, Stamp, Store, TableId, TableView};
 use viso_game::voxel::{ChunkKey, VoxelMesh};
 use viso_game::{
-    Body, BodyKind, Character, Collider, EntityId, GRAVITY, GlobalTransform, HeldPhysics, NOBODY,
-    Parent, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep, PhysicsSync,
-    PhysicsWrite, QueryShape, ResidentStatic, ShapeKind, Transform, Velocity,
+    Body, BodyKind, Character, Collider, EngineBlob, EntityId, GRAVITY, GlobalTransform,
+    HeldPhysics, NOBODY, Parent, Physics, PhysicsError, PhysicsHit, PhysicsQuery, PhysicsStep,
+    PhysicsSync, PhysicsWrite, QueryShape, ResidentStatic, ShapeKind, Transform, Velocity,
 };
 use viso_math::{Quat, Vec3};
 
@@ -2039,8 +2039,18 @@ impl Physics for Rigid {
 
     fn save_into(&self, out: &mut Vec<u8>) -> bool {
         let mut shared = crate::save::lock(&self.shared);
-        crate::save::write(&self.world, self.parts(), out, Some(shared.geometry()));
+        crate::save::write(
+            &self.world,
+            self.parts(),
+            out,
+            shared.geometry(),
+            &mut Vec::new(),
+        );
         true
+    }
+
+    fn blobs_of(&self, state: &[u8], out: &mut Vec<EngineBlob>) {
+        crate::save::blobs_of(state, crate::save::lock(&self.shared).geometry(), out);
     }
 
     fn hold(&self) -> Option<Box<dyn HeldPhysics>> {
@@ -2156,10 +2166,18 @@ impl Physics for Rigid {
     }
 
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
+        self.load_with(state, &[])
+    }
+
+    fn load_with(&mut self, state: &[u8], blobs: &[EngineBlob]) -> Result<(), PhysicsError> {
         // Read into the world it has, its arrays and threads kept, the
         // geometry decoded again only where the state's is new.
-        let (world, registry, mirror) = (&mut self.world, &mut self.registry, &mut self.mirror);
-        match crate::save::load(state, world, registry, mirror) {
+        let loaded = {
+            let mut shared = crate::save::lock(&self.shared);
+            let (world, registry, mirror) = (&mut self.world, &mut self.registry, &mut self.mirror);
+            crate::save::load(state, world, registry, blobs, shared.geometry(), mirror)
+        };
+        match loaded {
             Some(k) => {
                 self.entries = k.entries;
                 self.live = k.live;

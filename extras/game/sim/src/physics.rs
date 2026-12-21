@@ -37,6 +37,18 @@ mod query;
 
 pub use query::{PhysicsHit, PhysicsQuery, QueryShape};
 
+/// A blob an engine's state names by its content hash rather than holding:
+/// large geometry, kept once and shared by every state naming it. A
+/// snapshot keeps the blobs its engine state names; encoded for a save it
+/// holds them, and for a client, which keeps the blobs of the states it
+/// has, it names them, the server sending each blob a client lacks once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineBlob {
+    /// The content hash the engine names it by, its own to fix.
+    pub hash: u64,
+    pub bytes: Arc<[u8]>,
+}
+
 /// A physics server: it keeps the bodies in its own layout and steps them.
 ///
 /// The body components (`Transform`, `Body`, `Collider`, `Velocity`,
@@ -110,6 +122,23 @@ pub trait Physics: fmt::Debug {
             }
             None => false,
         }
+    }
+
+    /// The blobs the state [`save`](Self::save) wrote names, appended to
+    /// `out` by ascending hash, as it holds them. By default none.
+    fn blobs_of(&self, state: &[u8], out: &mut Vec<EngineBlob>) {
+        let _ = (state, out);
+    }
+
+    /// [`load`](Self::load), the blobs it names among `blobs`, by ascending
+    /// hash, or held by the engine.
+    ///
+    /// # Errors
+    ///
+    /// As [`load`](Self::load)'s; a blob named that is not given or held.
+    fn load_with(&mut self, state: &[u8], blobs: &[EngineBlob]) -> Result<(), PhysicsError> {
+        let _ = blobs;
+        self.load(state)
     }
 
     /// Puts back what [`save`](Self::save) wrote.
@@ -190,6 +219,13 @@ pub trait HeldPhysics: core::any::Any + fmt::Debug {
     /// The bytes [`Physics::save`] writes for this state, for a snapshot
     /// encoded or hashed.
     fn encode(&self, out: &mut Vec<u8>);
+
+    /// [`encode`](Self::encode), and the blobs the bytes name appended to
+    /// `blobs` by ascending hash.
+    fn encode_with(&self, out: &mut Vec<u8>, blobs: &mut Vec<EngineBlob>) {
+        let _ = blobs;
+        self.encode(out);
+    }
 
     /// The bytes of memory it holds, for a history's budget.
     fn size(&self) -> usize;

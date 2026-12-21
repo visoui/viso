@@ -555,6 +555,17 @@ impl RecReader {
 /// C: b3RecLoadSlots — parse a registry block (as written by write_registry)
 /// and decode every slot, then the trailing query-tag table. Returns None on
 /// corrupt input.
+/// PORT EXTENSION: the geometry of kind `kind` a registry blob holds.
+pub fn decode_geometry(kind: GeometryKind, blob: &[u8]) -> Option<RegistryGeometry> {
+    let mut gr = RecCursor::new(blob);
+    Some(match kind {
+        GeometryKind::Hull => RegistryGeometry::Hull(Arc::new(des_hull_data(&mut gr)?)),
+        GeometryKind::Mesh => RegistryGeometry::Mesh(Arc::new(des_mesh_data(&mut gr)?)),
+        GeometryKind::HeightField => RegistryGeometry::HeightField(Arc::new(des_height_field_data(&mut gr)?)),
+        GeometryKind::Compound => RegistryGeometry::Compound(Arc::new(des_compound_data(&mut gr)?)),
+    })
+}
+
 pub fn load_registry(bytes: &[u8]) -> Option<RecReader> {
     let mut r = RecCursor::new(bytes);
 
@@ -581,15 +592,7 @@ pub fn load_registry(bytes: &[u8]) -> Option<RecReader> {
         let blob = &r.data[r.cursor..r.cursor + byte_count];
         r.cursor += byte_count;
 
-        let mut gr = RecCursor::new(blob);
-        let geometry = match kind {
-            GeometryKind::Hull => RegistryGeometry::Hull(Arc::new(des_hull_data(&mut gr)?)),
-            GeometryKind::Mesh => RegistryGeometry::Mesh(Arc::new(des_mesh_data(&mut gr)?)),
-            GeometryKind::HeightField => {
-                RegistryGeometry::HeightField(Arc::new(des_height_field_data(&mut gr)?))
-            }
-            GeometryKind::Compound => RegistryGeometry::Compound(Arc::new(des_compound_data(&mut gr)?)),
-        };
+        let geometry = decode_geometry(kind, blob)?;
 
         slots.push(RegistrySlot { kind, geometry });
         slot_bytes.push(blob.to_vec());

@@ -1481,10 +1481,20 @@ impl GameWorld {
             *into = None;
             return;
         }
+        let mut blobs = Vec::new();
+        physics.blobs_of(&scratch, &mut blobs);
         let bytes = match into {
-            Some(EngineState::Bytes(bytes)) => bytes,
+            Some(EngineState::Bytes(bytes, held)) => {
+                // The blobs named seldom change: kept, a save allocates none.
+                let same = held.len() == blobs.len()
+                    && held.iter().zip(&blobs).all(|(a, b)| a.hash == b.hash);
+                if !same {
+                    *held = blobs.into();
+                }
+                bytes
+            }
             _ => {
-                *into = Some(EngineState::Bytes(Rc::new(scratch.clone())));
+                *into = Some(EngineState::Bytes(Rc::new(scratch.clone()), blobs.into()));
                 return;
             }
         };
@@ -1509,9 +1519,11 @@ impl GameWorld {
         let physics = self.physics.borrow();
         match physics.hold() {
             Some(held) => Some(EngineState::Held(Rc::from(held))),
-            None => physics
-                .save()
-                .map(|bytes| EngineState::Bytes(Rc::new(bytes))),
+            None => physics.save().map(|bytes| {
+                let mut blobs = Vec::new();
+                physics.blobs_of(&bytes, &mut blobs);
+                EngineState::Bytes(Rc::new(bytes), blobs.into())
+            }),
         }
     }
 
@@ -2140,7 +2152,7 @@ impl GameWorld {
         let loaded = {
             let mut engine = self.physics.borrow_mut();
             let loaded = physics.map_or(Ok(()), |state| match state {
-                EngineState::Bytes(bytes) => engine.load(bytes),
+                EngineState::Bytes(bytes, blobs) => engine.load_with(bytes, blobs),
                 EngineState::Held(held) => engine.load_held(&**held),
             });
             if physics.is_none() || loaded.is_err() {

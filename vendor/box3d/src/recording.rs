@@ -623,7 +623,7 @@ impl CachedGeometry {
 struct CachedBlob {
     _geometry: CachedGeometry,
     content_hash: u64,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
 }
 
 /// PORT EXTENSION: the registry blobs of the geometry serialized before, by
@@ -631,10 +631,13 @@ struct CachedBlob {
 /// changes under: a world serialized again interns its hulls and meshes
 /// without serializing and hashing them anew. The registry entries of a
 /// recording interned through it hold no bytes: [`GeometryCache::slot_bytes`]
-/// has them.
+/// has them. A blob is kept once by its content hash, however many
+/// allocations hold its geometry, and found by that hash too.
 #[derive(Debug, Default)]
 pub struct GeometryCache {
     blobs: std::collections::HashMap<usize, CachedBlob>,
+    /// Each blob by content hash, and an allocation holding its geometry.
+    by_hash: std::collections::HashMap<u64, (Arc<[u8]>, usize)>,
     /// The blob of each registry entry of the recording serialized last,
     /// by entry id: the entries themselves hold no bytes.
     slots: Vec<usize>,
@@ -648,7 +651,53 @@ impl GeometryCache {
     /// Forgets the geometry no world holds any more.
     pub fn prune(&mut self) {
         self.slots.clear();
+        let before = self.blobs.len();
         self.blobs.retain(|_, b| !b._geometry.orphaned());
+        if self.blobs.len() != before {
+            self.by_hash.clear();
+            for (&ptr, b) in &self.blobs {
+                self.by_hash.entry(b.content_hash).or_insert_with(|| (Arc::clone(&b.bytes), ptr));
+            }
+        }
+    }
+
+    /// The blob of content hash `hash`, when it holds one.
+    pub fn blob(&self, hash: u64) -> Option<&Arc<[u8]>> {
+        self.by_hash.get(&hash).map(|(b, _)| b)
+    }
+
+    /// The geometry of content hash `hash` of kind `kind`, when it holds it.
+    pub fn geometry(&self, hash: u64, kind: GeometryKind) -> Option<crate::recording_replay::RegistryGeometry> {
+        use crate::recording_replay::RegistryGeometry as G;
+        let (_, ptr) = self.by_hash.get(&hash)?;
+        Some(match (&self.blobs.get(ptr)?._geometry, kind) {
+            (CachedGeometry::Hull(a), GeometryKind::Hull) => G::Hull(Arc::clone(a)),
+            (CachedGeometry::Mesh(a), GeometryKind::Mesh) => G::Mesh(Arc::clone(a)),
+            (CachedGeometry::HeightField(a), GeometryKind::HeightField) => G::HeightField(Arc::clone(a)),
+            (CachedGeometry::Compound(a), GeometryKind::Compound) => G::Compound(Arc::clone(a)),
+            _ => return None,
+        })
+    }
+
+    /// The content hash and blob of the registry entry `id` of the
+    /// recording serialized last through it.
+    pub fn slot_blob(&self, id: u32) -> Option<(u64, &Arc<[u8]>)> {
+        let ptr = self.slots.get(id as usize)?;
+        self.blobs.get(ptr).map(|b| (b.content_hash, &b.bytes))
+    }
+
+    /// Takes `geometry`, read from `bytes` of content hash `hash`, as
+    /// serialized already: a world holding it serializes it from them.
+    pub fn adopt(&mut self, geometry: &crate::recording_replay::RegistryGeometry, hash: u64, bytes: Arc<[u8]>) {
+        use crate::recording_replay::RegistryGeometry as G;
+        let (ptr, held) = match geometry {
+            G::Hull(a) => (Arc::as_ptr(a) as usize, CachedGeometry::Hull(Arc::clone(a))),
+            G::Mesh(a) => (Arc::as_ptr(a) as usize, CachedGeometry::Mesh(Arc::clone(a))),
+            G::HeightField(a) => (Arc::as_ptr(a) as usize, CachedGeometry::HeightField(Arc::clone(a))),
+            G::Compound(a) => (Arc::as_ptr(a) as usize, CachedGeometry::Compound(Arc::clone(a))),
+        };
+        let bytes = Arc::clone(&self.by_hash.entry(hash).or_insert((bytes, ptr)).0);
+        self.blobs.entry(ptr).or_insert(CachedBlob { _geometry: held, content_hash: hash, bytes });
     }
 
     /// The bytes of the registry entry `id` of the recording serialized
@@ -682,11 +731,22 @@ impl GeometryCache {
         hold: impl FnOnce() -> CachedGeometry,
         ser: impl FnOnce(&mut RecBuffer),
     ) -> u32 {
+        let by_hash = &mut self.by_hash;
         let blob = self.blobs.entry(ptr).or_insert_with(|| {
             let mut buf = RecBuffer::new();
             ser(&mut buf);
             let bytes = buf.data;
-            CachedBlob { _geometry: hold(), content_hash: hash64_blob(&bytes), bytes }
+            let hash = hash64_blob(&bytes);
+            // The same bytes from another allocation kept once.
+            let bytes = match by_hash.get(&hash) {
+                Some((b, _)) if b[..] == bytes[..] => Arc::clone(b),
+                _ => {
+                    let b: Arc<[u8]> = bytes.into();
+                    by_hash.entry(hash).or_insert_with(|| (Arc::clone(&b), ptr));
+                    b
+                }
+            };
+            CachedBlob { _geometry: hold(), content_hash: hash, bytes }
         });
         let hash = blob.content_hash;
         if let Some(&head) = rec.registry.dedup_map.get(&hash) {
@@ -695,7 +755,7 @@ impl GeometryCache {
             while idx != NULL_INDEX {
                 let e = &rec.registry.entries[idx as usize];
                 let same = self.slots.get(idx as usize).is_some_and(|&p| {
-                    p == ptr || self.blobs.get(&p).is_some_and(|b| b.bytes == *bytes)
+                    p == ptr || self.blobs.get(&p).is_some_and(|b| b.bytes[..] == bytes[..])
                 });
                 if same {
                     return e.id;

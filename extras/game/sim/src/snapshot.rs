@@ -19,8 +19,9 @@ use alloc::vec::Vec;
 
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
-use super::physics::HeldPhysics;
+use super::physics::{EngineBlob, HeldPhysics};
 use super::storage::{ComponentId, RegionGrid, Segment, Store, engine_key, segments};
+use alloc::sync::Arc;
 
 use viso_behavior::StableId;
 use viso_behavior::Value;
@@ -84,7 +85,8 @@ impl PartialEq for GameSnapshot {
 /// state held in memory, encoded only when the snapshot is.
 #[derive(Clone)]
 pub(super) enum EngineState {
-    Bytes(Rc<Vec<u8>>),
+    /// The bytes, and the blobs they name by ascending hash.
+    Bytes(Rc<Vec<u8>>, Rc<[EngineBlob]>),
     Held(Rc<dyn HeldPhysics>),
 }
 
@@ -92,7 +94,7 @@ impl EngineState {
     /// Its bytes: a held state encoded.
     pub(super) fn bytes(&self) -> Cow<'_, [u8]> {
         match self {
-            EngineState::Bytes(bytes) => Cow::Borrowed(bytes),
+            EngineState::Bytes(bytes, _) => Cow::Borrowed(bytes),
             EngineState::Held(held) => {
                 let mut out = Vec::new();
                 held.encode(&mut out);
@@ -100,13 +102,61 @@ impl EngineState {
             }
         }
     }
+
+    /// Its bytes and the blobs they name: a held state encoded.
+    pub(super) fn encoded(&self) -> (Cow<'_, [u8]>, Cow<'_, [EngineBlob]>) {
+        match self {
+            EngineState::Bytes(bytes, blobs) => (Cow::Borrowed(bytes), Cow::Borrowed(blobs)),
+            EngineState::Held(held) => {
+                let (mut out, mut blobs) = (Vec::new(), Vec::new());
+                held.encode_with(&mut out, &mut blobs);
+                (Cow::Owned(out), Cow::Owned(blobs))
+            }
+        }
+    }
+}
+
+/// Writes the blobs an engine state names: `held`, their bytes too, for an
+/// encoding that reads alone; else their hashes, for a peer that keeps the
+/// blobs.
+fn write_blobs(enc: &mut Encoder, blobs: &[EngineBlob], held: bool) {
+    enc.write_varint(blobs.len() as u64);
+    enc.write_bool(held);
+    for b in blobs {
+        enc.write_u64(b.hash);
+        if held {
+            enc.write_bytes(&b.bytes);
+        }
+    }
+}
+
+/// Reads what [`write_blobs`] wrote, a blob only named found by `resolve`.
+fn read_blobs(
+    dec: &mut Decoder<'_>,
+    resolve: &mut dyn FnMut(u64) -> Option<Arc<[u8]>>,
+) -> Result<Vec<EngineBlob>, DecodeError> {
+    let count = usize::try_from(dec.read_varint()?).map_err(|_| malformed(dec))?;
+    let held = dec.read_bool()?;
+    let mut blobs = Vec::with_capacity(count.min(dec.remaining() / 8));
+    for _ in 0..count {
+        let hash = dec.read_u64()?;
+        let bytes = match held {
+            true => Arc::from(dec.read_bytes()?),
+            false => resolve(hash).ok_or_else(|| malformed(dec))?,
+        };
+        if blobs.last().is_some_and(|b: &EngineBlob| b.hash >= hash) {
+            return Err(malformed(dec));
+        }
+        blobs.push(EngineBlob { hash, bytes });
+    }
+    Ok(blobs)
 }
 
 impl EngineState {
     /// Whether it is `other`'s, shared.
     pub(super) fn shares(&self, other: &EngineState) -> bool {
         match (self, other) {
-            (EngineState::Bytes(a), EngineState::Bytes(b)) => Rc::ptr_eq(a, b),
+            (EngineState::Bytes(a, _), EngineState::Bytes(b, _)) => Rc::ptr_eq(a, b),
             (EngineState::Held(a), EngineState::Held(b)) => Rc::ptr_eq(a, b),
             _ => false,
         }
@@ -115,7 +165,7 @@ impl EngineState {
     /// The bytes of memory it holds.
     pub(super) fn size(&self) -> usize {
         match self {
-            EngineState::Bytes(bytes) => bytes.len(),
+            EngineState::Bytes(bytes, _) => bytes.len(),
             EngineState::Held(held) => held.size(),
         }
     }
@@ -193,6 +243,15 @@ impl GameSnapshot {
         self.physics.as_ref().map(EngineState::bytes)
     }
 
+    /// The blobs the engine's saved state names, by ascending hash
+    /// ([`Physics::load_with`](super::physics::Physics::load_with)).
+    pub fn physics_blobs(&self) -> Vec<EngineBlob> {
+        self.physics
+            .as_ref()
+            .map(|p| p.encoded().1.into_owned())
+            .unwrap_or_default()
+    }
+
     /// Its world's revision.
     pub fn store(&self) -> &Store {
         &self.world
@@ -220,7 +279,7 @@ impl GameSnapshot {
         enc.write_varint(self.tick);
         enc.write_u64(self.rng);
         enc.write_bytes(&self.world_bytes());
-        self.write_rest(&mut enc);
+        self.write_rest(&mut enc, true);
         enc.into_bytes()
     }
 
@@ -233,9 +292,9 @@ impl GameSnapshot {
             return None;
         };
         let held = held.clone();
-        let mut out = Vec::new();
-        held.encode(&mut out);
-        self.physics = Some(EngineState::Bytes(Rc::new(out)));
+        let (mut out, mut blobs) = (Vec::new(), Vec::new());
+        held.encode_with(&mut out, &mut blobs);
+        self.physics = Some(EngineState::Bytes(Rc::new(out), blobs.into()));
         Some(held)
     }
 
@@ -322,7 +381,11 @@ impl GameSnapshot {
                 Some(held) => engine.only_held(held, &keep),
                 None => engine.only(&state.bytes(), &keep),
             };
-            self.physics = only.map(|bytes| EngineState::Bytes(Rc::new(bytes)));
+            self.physics = only.map(|bytes| {
+                let mut blobs = Vec::new();
+                engine.blobs_of(&bytes, &mut blobs);
+                EngineState::Bytes(Rc::new(bytes), blobs.into())
+            });
         }
         kept
     }
@@ -336,10 +399,13 @@ impl GameSnapshot {
             Some(blob) => (blob.to_vec(), Vec::new()),
             None => self.world.encode_pages(),
         };
-        let physics = self.physics.as_ref().map(EngineState::bytes);
+        let physics = self.physics.as_ref().map(EngineState::encoded);
         // Room for it all at once: the world and the engine's state are
         // most of it.
-        let room = world.len() + physics.as_ref().map_or(0, |p| p.len()) + 4096;
+        let blobs: usize = physics
+            .as_ref()
+            .map_or(0, |p| p.1.iter().map(|b| b.bytes.len() + 16).sum());
+        let room = world.len() + physics.as_ref().map_or(0, |p| p.0.len()) + blobs + 4096;
         let mut enc = Encoder::with_capacity(room);
         ProtocolTag::current().encode(&mut enc);
         enc.write_raw(&MAGIC);
@@ -353,7 +419,7 @@ impl GameSnapshot {
             p.at += at;
         }
         enc.write_bool(physics.is_some());
-        if let Some(bytes) = &physics {
+        if let Some((bytes, blobs)) = &physics {
             enc.write_varint(bytes.len() as u64);
             let at = enc.len() as u32;
             enc.write_raw(bytes);
@@ -365,6 +431,7 @@ impl GameSnapshot {
                     len,
                 });
             });
+            write_blobs(&mut enc, blobs, true);
         }
         self.write_systems(&mut enc);
         let bytes = enc.into_bytes();
@@ -379,6 +446,19 @@ impl GameSnapshot {
     /// A [`DecodeError`] when the bytes are malformed, from another wire
     /// version, or not a snapshot.
     pub fn decode(bytes: &[u8]) -> Result<GameSnapshot, DecodeError> {
+        GameSnapshot::decode_with(bytes, &mut |_| None)
+    }
+
+    /// [`decode`](Self::decode), the engine's blobs that the bytes only name
+    /// found by `resolve`, from their hashes.
+    ///
+    /// # Errors
+    ///
+    /// As [`decode`](Self::decode)'s; a blob named that `resolve` lacks.
+    pub fn decode_with(
+        bytes: &[u8],
+        resolve: &mut dyn FnMut(u64) -> Option<Arc<[u8]>>,
+    ) -> Result<GameSnapshot, DecodeError> {
         let mut dec = Decoder::new(bytes);
         let offset = dec.position();
         if !ProtocolTag::decode(&mut dec)?.is_compatible() || dec.read_raw(MAGIC.len())? != MAGIC {
@@ -391,7 +471,9 @@ impl GameSnapshot {
         let (like, _) = super::world::fresh_store();
         let world = Store::adopt(&like, &blob)?;
         let physics = if dec.read_bool()? {
-            Some(EngineState::Bytes(Rc::new(dec.read_bytes()?.to_vec())))
+            let bytes = dec.read_bytes()?.to_vec();
+            let blobs = read_blobs(&mut dec, resolve)?;
+            Some(EngineState::Bytes(Rc::new(bytes), blobs.into()))
         } else {
             None
         };
@@ -444,7 +526,7 @@ impl GameSnapshot {
         enc.write_varint(self.tick);
         enc.write_u64(self.rng);
         enc.write_u64(self.world.hash_with(scratch));
-        self.write_rest(enc);
+        self.write_rest(enc, false);
         viso_ende::content_hash(enc.as_bytes())
     }
 
@@ -459,11 +541,18 @@ impl GameSnapshot {
         viso_ende::content_hash(enc.as_bytes())
     }
 
-    /// The engine state and the Simulation states, as the blob ends.
-    fn write_rest(&self, enc: &mut Encoder) {
+    /// The engine state, its blobs `held`, and the Simulation states, as
+    /// the blob ends; not `held`, for the hash, the blobs' hashes alone, and
+    /// nothing of them for an engine state naming none, so a state with no
+    /// blobs hashes as one before blobs did.
+    fn write_rest(&self, enc: &mut Encoder, held: bool) {
         enc.write_bool(self.physics.is_some());
         if let Some(physics) = &self.physics {
-            enc.write_bytes(&physics.bytes());
+            let (bytes, blobs) = physics.encoded();
+            enc.write_bytes(&bytes);
+            if held || !blobs.is_empty() {
+                write_blobs(enc, &blobs, held);
+            }
         }
         self.write_systems(enc);
     }
