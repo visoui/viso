@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use viso_behavior::{Budget, Module, Vm};
 use viso_dsl::frontend::{Origin, compile_file_for};
-use viso_game::{QueryShape, Scheduler};
+use viso_game::kit::VoxelSync;
+use viso_game::{GameSnapshot, QueryShape, Scheduler};
 
 const SOURCE: &str = r#"
 import viso::game::{Startup, GameStart, FixedUpdate, FixedFrame, Bundle};
@@ -100,4 +101,132 @@ fn bodies_stand_on_the_voxel_ground_in_its_bowl_and_on_its_block() {
     let mut again = started();
     again.step(180);
     assert_eq!(feet_at(&again, 0.0).to_bits(), bowl.to_bits());
+}
+
+const REUSED: &str = r#"
+import viso::game::{FixedUpdate, FixedFrame, EntityId};
+import viso::game::kit::{VoxelOp, VoxelShape};
+import viso::math::Vec3F32;
+
+system Dig implements FixedUpdate {
+    state first: Option<EntityId> = Option::None;
+    action fixed_update(frame: FixedFrame) {
+        let t = frame.tick();
+        if t == 0 {
+            frame.kit.voxels(0.5, 0.0)
+            first = Option::Some(frame.kit.voxel(VoxelOp::carve, VoxelShape::sphere, Vec3F32::new(0.0f32, 0.0f32, 0.0f32), Vec3F32::new(3.0f32, 3.0f32, 3.0f32), 0));
+            frame.kit.voxel(VoxelOp::add, VoxelShape::box, Vec3F32::new(4.0f32, 0.5f32, 0.0f32), Vec3F32::new(2.0f32, 1.0f32, 2.0f32), 2)
+        }
+        if t == 2 {
+            match first {
+                Option::Some(h) => { frame.world.despawn(h); }
+                Option::None => {}
+            }
+        }
+        if t == 4 {
+            frame.kit.voxel(VoxelOp::carve, VoxelShape::box, Vec3F32::new(4.0f32, 1.0f32, 0.0f32), Vec3F32::new(1.0f32, 1.0f32, 1.0f32), 0)
+        }
+        if t == 6 {
+            frame.kit.voxel(VoxelOp::add, VoxelShape::sphere, Vec3F32::new(4.5f32, 1.0f32, 0.0f32), Vec3F32::new(1.0f32, 1.0f32, 1.0f32), 1)
+        }
+    }
+}
+"#;
+
+fn reused() -> Scheduler {
+    let origin = Origin {
+        package: "app".to_owned(),
+        module: vec!["main".to_owned()],
+        language: None,
+        ..Default::default()
+    };
+    let compiled = compile_file_for(REUSED, &origin, viso_game::natives(), Default::default());
+    let errors: Vec<_> = compiled.errors().collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let module: Module = compiled.behavior.bytecode().expect("bytecode");
+    let module = module.with_tick_rate(60).expect("a tick rate");
+    let mut vm = Vm::new(Rc::new(module), Budget::default());
+    vm.link(&viso_game::natives(), &[]).expect("link");
+    Scheduler::new(vm).expect("a game")
+}
+
+/// The field a fresh sync builds from the terrain `game` holds now.
+fn fresh(game: &Scheduler) -> viso_game::voxel::VoxelField {
+    let mut sync = VoxelSync::default();
+    sync.update(&game.world().store());
+    let mut field = sync.field().expect("a terrain").clone();
+    field.take_dirty();
+    field
+}
+
+#[test]
+fn an_edit_in_a_reused_slot_applies_after_those_before_it() {
+    let mut game = reused();
+    let mut sync = VoxelSync::default();
+    let step = |game: &mut Scheduler, sync: &mut VoxelSync| {
+        game.step(1);
+        let changed = sync.update(&game.world().store());
+        (changed, sync.rebuilt())
+    };
+    let before: Vec<_> = (0..4).map(|_| step(&mut game, &mut sync)).collect();
+    // Laid down, still, the despawned edit's field built again, still.
+    assert_eq!(
+        before,
+        [(true, true), (false, false), (true, true), (false, false)]
+    );
+    let had = game.world().entities();
+    assert_eq!(
+        step(&mut game, &mut sync),
+        (true, false),
+        "the new edit applied alone"
+    );
+    let made: Vec<_> = game
+        .world()
+        .entities()
+        .into_iter()
+        .filter(|e| !had.contains(e))
+        .collect();
+    let [made] = made[..] else {
+        panic!("one edit made: {made:?}");
+    };
+    // The new edit's entity took the despawned one's slot, below the
+    // remaining edit's.
+    assert!(had.iter().any(|&e| e > made), "{made:?} among {had:?}");
+    let mut field = sync.field().expect("a terrain").clone();
+    field.take_dirty();
+    assert_eq!(field, fresh(&game));
+}
+
+#[test]
+fn voxel_edits_apply_alike_across_a_restore_and_a_tick_run_again() {
+    let mut game = reused();
+    game.step(5);
+    let mid = game.snapshot();
+    game.step(3);
+    let end = game.snapshot().hash();
+    let field = fresh(&game);
+    // Run again from the snapshot, in the same game and in another.
+    game.restore(&mid);
+    game.step(3);
+    assert_eq!(game.snapshot().hash(), end);
+    assert_eq!(fresh(&game), field);
+    let mut other = reused();
+    other.restore(&GameSnapshot::decode(&mid.encode()).expect("a snapshot"));
+    other.step(3);
+    assert_eq!(other.snapshot().hash(), end);
+    assert_eq!(fresh(&other), field);
+    // A sync kept across the restore lands where a fresh one does.
+    let mut game = reused();
+    let mut sync = VoxelSync::default();
+    for _ in 0..8 {
+        game.step(1);
+        sync.update(&game.world().store());
+    }
+    game.restore(&mid);
+    sync.update(&game.world().store());
+    game.step(3);
+    sync.update(&game.world().store());
+    let mut kept = sync.field().expect("a terrain").clone();
+    kept.take_dirty();
+    assert_eq!(kept, field);
 }

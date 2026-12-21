@@ -993,6 +993,7 @@ pub(crate) struct Ids {
     pub(crate) static_cells: ResourceId,
     pub(crate) origin: ResourceId,
     pub(crate) playing: ResourceId,
+    pub(crate) voxel_order: ResourceId,
 }
 
 impl Ids {
@@ -1046,6 +1047,7 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
         static_cells: ResourceId(0),
         origin: ResourceId(0),
         playing: ResourceId(0),
+        voxel_order: ResourceId(0),
         asset_model: ComponentId(0),
         keyed: ComponentId(0),
         joint: ComponentId(0),
@@ -1104,6 +1106,11 @@ pub(crate) fn fresh_store() -> (Store, Ids) {
     c(s.register::<Carved>());
     c(s.register::<VoxelTerrain>());
     c(s.register::<VoxelEdit>());
+    // After the others; it saves nothing while no voxel edit was made.
+    let ids = Ids {
+        voxel_order: s.register_resource::<crate::kit::dig::VoxelOrder>(),
+        ..ids
+    };
     (s, ids)
 }
 
@@ -2553,6 +2560,28 @@ impl GameWorld {
             .ok()
             .flatten();
         pending.or_else(|| self.store.borrow().get::<T>(id).copied())
+    }
+
+    /// The place of the next voxel edit made in the order edits apply in,
+    /// counted on in the running hook's transaction: a hook that faults
+    /// counts none, and a rollback takes the count back with the edits, so
+    /// a tick run again numbers its edits as it did.
+    pub(crate) fn next_voxel_order(&self) -> u64 {
+        use crate::kit::dig::VoxelOrder;
+        {
+            let mut store = self.store.borrow_mut();
+            if store.resource::<VoxelOrder>().is_none() {
+                store.insert_resource(VoxelOrder::default());
+            }
+        }
+        let id = self.ids.voxel_order;
+        self.with_txn(|txn| {
+            txn.resource_mut::<VoxelOrder>(id).map(|o| {
+                o.0 += 1;
+                o.0 - 1
+            })
+        })
+        .unwrap_or_default()
     }
 
     /// Sets `id`'s `T` (component `c`) to `value`: in place if it holds

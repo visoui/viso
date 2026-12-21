@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use viso_game::GameWorld;
 #[cfg(test)]
 use viso_game::VoxelEdit;
-use viso_game::kit::VoxelSource;
+use viso_game::kit::{VoxelMarks, VoxelSource};
 use viso_game::voxel::{ChunkKey, ChunkSamples, LodChunk, VoxelField, VoxelMesh};
 use viso_ui::scene3d::{
     LinearStraight, MaterialId, Quat, SceneFrame, SceneGroup, SceneMesh, SceneVertex, Vec3,
@@ -79,10 +79,11 @@ pub(crate) const VOXEL_REACH: f32 = 64.0;
 type LodKey = (u8, ChunkKey);
 
 /// The World's voxel terrain as of a frame: its cells and ground (the last
-/// `kit.voxels` by entity) and its edits in the order of their entities.
+/// `kit.voxels` by entity) and its edits in the order they were made.
 pub(crate) type VoxelState = VoxelSource;
 
 /// The voxel terrain of `world`; `None` where it has none.
+#[cfg(test)]
 pub(crate) fn voxel_state(world: &GameWorld) -> Option<VoxelState> {
     VoxelSource::of(&world.store())
 }
@@ -170,6 +171,8 @@ struct Made {
 #[derive(Debug, Default)]
 pub(crate) struct VoxelDrawn {
     state: Option<VoxelState>,
+    /// The World's voxel tables as `state` was read from them.
+    marks: VoxelMarks,
     field: Option<VoxelField>,
     /// The chunks to draw, as of the eye's chunk `eye`.
     layout: Vec<LodChunk>,
@@ -190,14 +193,8 @@ pub(crate) struct VoxelDrawn {
 }
 
 impl VoxelDrawn {
-    /// Brings it to `state` seen from `eye`, `flat` or lit: the edits past
-    /// those it applied applied in turn (all of them again where the cells,
-    /// the ground or an applied edit changed), the chunks of every level
-    /// about the eye laid out again where the eye's chunk or the field
-    /// changed, and those the edits changed or the layout brought meshed:
-    /// the finest at once for a field it draws nothing of yet, the rest
-    /// off the frame, what it drew kept until the new ones are made.
-    /// Whether what it draws changed.
+    /// [`apply`](Self::apply) to `state`, read by the caller.
+    #[cfg(test)]
     pub(crate) fn update(
         &mut self,
         state: Option<VoxelState>,
@@ -205,21 +202,65 @@ impl VoxelDrawn {
         flat: bool,
         material: MaterialId,
     ) -> bool {
+        self.marks = VoxelMarks::default();
+        self.apply(state, false, eye, flat, material)
+    }
+
+    /// [`apply`](Self::apply) to the voxel terrain of `world`, read again
+    /// only where its tables were written since it was last read.
+    pub(crate) fn sync(
+        &mut self,
+        world: &GameWorld,
+        eye: [f32; 3],
+        flat: bool,
+        material: MaterialId,
+    ) -> bool {
+        let store = world.store();
+        if self.marks.stand(&store) {
+            drop(store);
+            let state = self.state.take();
+            return self.apply(state, true, eye, flat, material);
+        }
+        let state = VoxelSource::of(&store);
+        drop(store);
+        self.apply(state, false, eye, flat, material)
+    }
+
+    /// Brings it to `state` seen from `eye`, `flat` or lit: the edits past
+    /// those it applied applied in turn (all of them again where the cells,
+    /// the ground or an applied edit changed), the chunks of every level
+    /// about the eye laid out again where the eye's chunk or the field
+    /// changed, and those the edits changed or the layout brought meshed:
+    /// the finest at once for a field it draws nothing of yet, the rest
+    /// off the frame, what it drew kept until the new ones are made.
+    /// `same` where `state` is the one it drew. Whether what it draws
+    /// changed.
+    fn apply(
+        &mut self,
+        state: Option<VoxelState>,
+        same: bool,
+        eye: [f32; 3],
+        flat: bool,
+        material: MaterialId,
+    ) -> bool {
         let Some(state) = state else {
             let had = self.state.is_some();
             let mesher = self.mesher.take();
+            let marks = core::mem::take(&mut self.marks);
             *self = VoxelDrawn {
                 mesher,
+                marks,
                 ..VoxelDrawn::default()
             };
             return had;
         };
         let arrived = self.collect();
-        let kept = self.state.as_ref().is_some_and(|was| {
-            was.cell == state.cell
-                && was.ground == state.ground
-                && state.edits.starts_with(&was.edits)
-        });
+        let kept = same
+            || self.state.as_ref().is_some_and(|was| {
+                was.cell == state.cell
+                    && was.ground == state.ground
+                    && state.edits.starts_with(&was.edits)
+            });
         let reset = !kept || self.flat != flat;
         if reset {
             self.field = Some(VoxelField::new(state.cell, Some(state.ground)));
@@ -567,6 +608,7 @@ mod cost {
             material: 0,
             at: Vec3::new(3.0, 0.0, 3.0),
             size: Vec3::splat(2.0),
+            order: 0,
         };
         let (mut first, mut levels, mut still, mut dug, mut on_frame) =
             (f64::MAX, f64::MAX, f64::MAX, f64::MAX, f64::MAX);

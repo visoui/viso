@@ -374,9 +374,11 @@ crate::component! {
     /// An edit of the voxel terrain (`kit.voxel`): `op` (a
     /// [`VoxelOp`](crate::kit::VoxelOp) index) over a `shape` (a
     /// [`VoxelShape`](crate::kit::VoxelShape) index) of extents `size`
-    /// centred `at`, of `material`. Edits apply in the order of their
-    /// entities.
-    pub struct VoxelEdit { pub op: u16, pub shape: u16, pub material: u16, pub at: Vec3, pub size: Vec3 }
+    /// centred `at`, of `material`. Edits apply in the order they were made
+    /// in, `order` (the World's count of edits made before it), then by
+    /// entity: an edit made later applies later, whatever slot its entity
+    /// took.
+    pub struct VoxelEdit { pub op: u16, pub shape: u16, pub material: u16, pub at: Vec3, pub size: Vec3, pub order: u64 }
 }
 
 crate::component! {

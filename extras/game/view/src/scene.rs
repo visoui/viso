@@ -1779,8 +1779,8 @@ impl WorldScene {
         let carved = crate::carve::carved(scheduler.world(), alpha);
         // Chunks meshed off the frame keep the viewport drawing until they
         // come.
-        let mut voxels_moved = self.voxels.update(
-            crate::voxel::voxel_state(scheduler.world()),
+        let mut voxels_moved = self.voxels.sync(
+            scheduler.world(),
             view.eye.to_array(),
             view.flat,
             material(view.flat),

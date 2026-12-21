@@ -80,7 +80,7 @@ pub use clip::{
     BankSlot, Clip, ClipBank, SoundError, WavError, decode_sound, decode_wav, stream_sound,
 };
 pub use debris::{BurstSpec, DebrisChunk, MAX_BURST, MAX_DEBRIS};
-pub use dig::{VoxelOp, VoxelShape, VoxelSource, VoxelSync};
+pub use dig::{VoxelMarks, VoxelOp, VoxelShape, VoxelSource, VoxelSync};
 pub use dynamics::Dynamics;
 pub use instrument::{
     Chorus, Delay, Effects, Ensemble, Envelope, Filter, FilterMode, Instruments, Lfo, NoteCue,

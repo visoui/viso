@@ -4,7 +4,7 @@
 //! of solid to it, carves one out of it or paints the solid within one.
 //! Each is an entity of its own holding a [`VoxelTerrain`] or a
 //! [`VoxelEdit`], so a snapshot or a rollback holds them as any; the frame
-//! draws the field with every edit applied in the order of their entities,
+//! draws the field with every edit applied in the order they were made,
 //! meshing again only the chunks an edit changed. The physics servers build
 //! the same field from the same entities ([`VoxelSync`]) and collide the
 //! bodies with it.
@@ -15,12 +15,15 @@ use viso_math::Vec3;
 
 use alloc::vec::Vec;
 
-use crate::storage::Store;
+use viso_ende::{Decoder, Encoder};
+
+use crate::storage::{Resource, Store, TableId};
 use crate::voxel::{Brush, BrushOp, BrushShape, VoxelField};
 use crate::world::{Bundle, EntityId, GameWorld, VoxelEdit, VoxelTerrain};
 
 /// A world's voxel terrain as its entities hold it: the last terrain's
-/// cells and ground, and every edit in the order of their entities.
+/// cells and ground, and every edit in the order they were made
+/// ([`VoxelEdit::order`], then by entity).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoxelSource {
     pub cell: f32,
@@ -31,7 +34,22 @@ pub struct VoxelSource {
 impl VoxelSource {
     /// The voxel terrain `store` holds; `None` where it holds none.
     pub fn of(store: &Store) -> Option<VoxelSource> {
-        let terrain = store.component::<VoxelTerrain>()?;
+        let mut source = VoxelSource {
+            cell: 0.0,
+            ground: 0.0,
+            edits: Vec::new(),
+        };
+        source.read(store, &mut Vec::new()).then_some(source)
+    }
+
+    /// Reads the voxel terrain `store` holds into it, in its own storage
+    /// and `scratch`'s; `false`, leaving it as it was, where it holds none.
+    /// The edits are gathered by table and sorted only where that order is
+    /// not already theirs.
+    fn read(&mut self, store: &Store, scratch: &mut Vec<(u64, EntityId, VoxelEdit)>) -> bool {
+        let Some(terrain) = store.component::<VoxelTerrain>() else {
+            return false;
+        };
         let mut last: Option<(EntityId, VoxelTerrain)> = None;
         for t in store.matching(&[terrain], &[]) {
             let table = store.table(t);
@@ -45,66 +63,126 @@ impl VoxelSource {
                 }
             }
         }
-        let (_, last) = last?;
-        let mut edits: Vec<(EntityId, VoxelEdit)> = Vec::new();
+        let Some((_, last)) = last else {
+            return false;
+        };
+        scratch.clear();
         if let Some(id) = store.component::<VoxelEdit>() {
             for t in store.matching(&[id], &[]) {
                 let table = store.table(t);
                 for p in 0..table.pages() {
                     if let Some(rows) = table.column::<VoxelEdit>(p) {
-                        edits.extend(table.entities(p).iter().copied().zip(rows.iter().copied()));
+                        let ids = table.entities(p).iter().copied();
+                        scratch.extend(ids.zip(rows.iter().copied()).map(|(e, r)| (r.order, e, r)));
                     }
                 }
             }
         }
-        edits.sort_by_key(|(e, _)| *e);
-        Some(VoxelSource {
-            cell: last.cell,
-            ground: last.ground,
-            edits: edits.into_iter().map(|(_, e)| e).collect(),
-        })
+        let key = |&(order, e, _): &(u64, EntityId, VoxelEdit)| (order, e);
+        if !scratch.is_sorted_by_key(key) {
+            scratch.sort_unstable_by_key(key);
+        }
+        self.cell = last.cell;
+        self.ground = last.ground;
+        self.edits.clear();
+        self.edits.extend(scratch.iter().map(|&(_, _, e)| e));
+        true
+    }
+}
+
+/// What a reader of a store's voxel terrain read it at: each table holding
+/// a terrain or an edit, and the write mark of its region then. While they
+/// stand, so does what it read: a mark is new with every write, and one a
+/// rollback or a restore brings back is that of the very rows it read, so
+/// a tick run again after a rollback is read again however alike its stamps.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VoxelMarks {
+    marks: Vec<(TableId, u64)>,
+    /// The marks as they are now, kept for its storage.
+    now: Vec<(TableId, u64)>,
+}
+
+impl VoxelMarks {
+    /// Whether the voxel tables of `store` stand as they were marked; they
+    /// are marked as they are now where they do not.
+    pub fn stand(&mut self, store: &Store) -> bool {
+        self.now.clear();
+        for c in [
+            store.component::<VoxelTerrain>(),
+            store.component::<VoxelEdit>(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let all = [c];
+            self.now.extend(
+                store
+                    .matching(&all, &[])
+                    .map(|t| (t, store.table_written(t))),
+            );
+        }
+        if self.now == self.marks {
+            return true;
+        }
+        core::mem::swap(&mut self.now, &mut self.marks);
+        false
     }
 }
 
 /// A voxel field kept in step with a world's terrain entities: the edits
 /// past those it applied applied in turn, all again from the ground where
-/// the cells, the ground or an applied edit changed.
+/// the cells, the ground or an applied edit changed. While the terrain's
+/// tables stand ([`VoxelMarks`]) nothing is read.
 #[derive(Debug, Clone, Default)]
 pub struct VoxelSync {
     source: Option<VoxelSource>,
     field: Option<VoxelField>,
     rebuilt: bool,
+    marks: VoxelMarks,
+    /// What the last read read, kept for its storage.
+    next: Option<VoxelSource>,
+    scratch: Vec<(u64, EntityId, VoxelEdit)>,
 }
 
 impl VoxelSync {
     /// Brought to the terrain `store` holds; whether its field changed.
     pub fn update(&mut self, store: &Store) -> bool {
-        let Some(source) = VoxelSource::of(store) else {
+        if self.marks.stand(store) {
+            self.rebuilt = false;
+            return false;
+        }
+        let mut next = self.next.take().unwrap_or(VoxelSource {
+            cell: 0.0,
+            ground: 0.0,
+            edits: Vec::new(),
+        });
+        if !next.read(store, &mut self.scratch) {
             let had = self.field.is_some();
-            *self = VoxelSync::default();
+            self.source = None;
+            self.field = None;
+            self.rebuilt = false;
+            self.next = Some(next);
             return had;
-        };
+        }
         let kept = self.source.as_ref().is_some_and(|was| {
-            was.cell == source.cell
-                && was.ground == source.ground
-                && source.edits.starts_with(&was.edits)
+            was.cell == next.cell && was.ground == next.ground && next.edits.starts_with(&was.edits)
         });
         self.rebuilt = !kept;
         let from = match (&self.source, kept) {
             (Some(was), true) => was.edits.len(),
             _ => {
-                self.field = Some(VoxelField::new(source.cell, Some(source.ground)));
+                self.field = Some(VoxelField::new(next.cell, Some(next.ground)));
                 0
             }
         };
-        let changed = !kept || from < source.edits.len();
+        let changed = !kept || from < next.edits.len();
         let field = self.field.as_mut().expect("made above");
-        for edit in &source.edits[from..] {
+        for edit in &next.edits[from..] {
             if let Some(brush) = edit.brush() {
                 field.apply(&brush);
             }
         }
-        self.source = Some(source);
+        self.next = self.source.replace(next);
         changed
     }
 
@@ -122,6 +200,34 @@ impl VoxelSync {
     /// The field, to take the chunks its edits changed.
     pub fn field_mut(&mut self) -> Option<&mut VoxelField> {
         self.field.as_mut()
+    }
+}
+
+/// The next voxel edit's place in the order edits apply in
+/// ([`VoxelEdit::order`]): saved with the World, so a snapshot holds it with
+/// the edits made before it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct VoxelOrder(pub(crate) u64);
+
+impl Resource for VoxelOrder {
+    const NAME: &'static str = "viso::game::kit::VoxelOrder";
+
+    fn save(&self, out: &mut Vec<u8>) -> bool {
+        // No edit made yet: as none at all.
+        if self.0 == 0 {
+            return false;
+        }
+        let mut enc = Encoder::appending(core::mem::take(out));
+        enc.write_varint(self.0);
+        *out = enc.into_bytes();
+        true
+    }
+
+    fn load(bytes: &[u8]) -> Option<VoxelOrder> {
+        let mut dec = Decoder::new(bytes);
+        let next = dec.read_varint().ok()?;
+        dec.finish().ok()?;
+        Some(VoxelOrder(next))
     }
 }
 
@@ -232,6 +338,7 @@ impl GameWorld {
         };
         drop(store);
         let id = self.spawn(Bundle::empty())?;
+        let order = self.next_voxel_order();
         self.set_part(
             writer,
             id,
@@ -242,6 +349,7 @@ impl GameWorld {
                 material: u16::from(material),
                 at,
                 size,
+                order,
             },
         )?;
         Ok(id)
