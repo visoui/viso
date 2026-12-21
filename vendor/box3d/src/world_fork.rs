@@ -193,6 +193,46 @@ fn load_edited(world: &mut World, state: &WorldState) {
     world.contact_end_events.clone_from(&state.contact_end_events);
 }
 
+/// Makes `world`'s simulation state that of `from`, another world: as
+/// saving `from` and loading the state into `world`, copied once. The
+/// static tree and the solver sets `world` holds as `from` has them are
+/// not copied again.
+pub fn world_copy(world: &mut World, from: &World) {
+    assert!(!world.locked && !from.locked, "a world copies between steps");
+    let bp = &mut world.broad_phase;
+    let src = &from.broad_phase;
+    copy_trees(&mut bp.trees, &mut bp.static_stamp, &src.trees, src.static_stamp);
+    bp.moved_proxies.clone_from(&src.moved_proxies);
+    bp.move_array.clone_from(&src.move_array);
+    bp.pair_set.clone_from(&src.pair_set);
+    world.constraint_graph.colors.clone_from(&from.constraint_graph.colors);
+    let pools = [
+        (&mut world.body_id_pool, &from.body_id_pool),
+        (&mut world.solver_set_id_pool, &from.solver_set_id_pool),
+        (&mut world.joint_id_pool, &from.joint_id_pool),
+        (&mut world.contact_id_pool, &from.contact_id_pool),
+        (&mut world.island_id_pool, &from.island_id_pool),
+        (&mut world.shape_id_pool, &from.shape_id_pool),
+    ];
+    for (pool, src) in pools {
+        pool.clone_from(src);
+    }
+    world.bodies.clone_from(&from.bodies);
+    world.solver_sets.copy_from(&from.solver_sets);
+    world.joints.clone_from(&from.joints);
+    world.contacts.clone_from(&from.contacts);
+    world.islands.clone_from(&from.islands);
+    world.shapes.clone_from(&from.shapes);
+    world.hull_database.clone_from(&from.hull_database);
+    world.sensors.clone_from(&from.sensors);
+    world.sensor_end_events.clone_from(&from.sensor_end_events);
+    world.contact_end_events.clone_from(&from.contact_end_events);
+    let mut counters = WorldState::default();
+    save_counters(from, &mut counters);
+    load_counters(world, &counters);
+    crate::physics_world::edited(world);
+}
+
 /// What a step changes in any world: its counters and settings.
 fn load_counters(world: &mut World, state: &WorldState) {
     world.end_event_array_index = state.end_event_array_index;

@@ -244,3 +244,49 @@ fn a_state_cut_to_some_bodies_is_the_same_held_or_read_from_bytes() {
     }
     assert_eq!(rigid.only_held(&*held, &|_| true).expect("cut"), bytes);
 }
+
+#[test]
+fn states_loaded_one_over_another_read_only_what_changed_and_step_as_read_whole() {
+    let mut game = game();
+    game.world().load_static(Some((0, 0)), cell());
+    // A state every few ticks, through the fall, the slide, the walk
+    // through the sensor and the rest after.
+    let mut states = Vec::new();
+    for _ in 0..40 {
+        game.step(4);
+        states.push(GameSnapshot::decode(&game.snapshot().encode()).expect("decoded"));
+    }
+    let bytes = |s: &GameSnapshot| s.physics().expect("saved").to_vec();
+    // In order, then back and forth out of it: each loaded over the last,
+    // and saved again to its own bytes, as one read whole is.
+    let order: Vec<usize> = (0..40).chain([5, 39, 0, 20, 21, 20]).collect();
+    let mut over = Rigid::new();
+    for &k in &order {
+        let state = bytes(&states[k]);
+        over.load(&state).expect("a state");
+        assert_eq!(
+            over.save().expect("saved"),
+            state,
+            "state {k} loaded over the last"
+        );
+        let mut whole = Rigid::new();
+        whole.load(&state).expect("a state");
+        assert_eq!(whole.save().expect("saved"), state, "state {k}");
+    }
+    // A client restoring each state over a world that ran on from the last
+    // steps on as the server did from it.
+    let mut client = self::game();
+    client.world().load_static(Some((0, 0)), cell());
+    let mut reference = self::game();
+    reference.world().load_static(Some((0, 0)), cell());
+    for &k in &[3usize, 4, 5, 12, 30, 31] {
+        client.step(5);
+        assert!(!client.restore(&states[k]).degraded);
+        assert!(!reference.restore(&states[k]).degraded);
+        assert_eq!(
+            run(&mut client, 30),
+            run(&mut reference, 30),
+            "from state {k}"
+        );
+    }
+}

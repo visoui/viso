@@ -93,6 +93,13 @@ impl SolverSets {
         self.sets.is_empty()
     }
 
+    /// Keeps the first `n` sets.
+    pub(crate) fn truncate(&mut self, n: usize) {
+        self.sets.truncate(n);
+        self.stamps.truncate(n);
+        self.changed.truncate(n);
+    }
+
     pub fn push(&mut self, set: SolverSet) {
         self.sets.push(set);
         self.stamps.push(AtomicU64::new(0));
@@ -120,6 +127,30 @@ impl SolverSets {
             } else if into.stamps[i] != stamp {
                 into.sets[i].clone_from(set);
                 into.stamps[i] = stamp;
+            }
+        }
+    }
+
+    /// Makes the sets those of `from`, another world's, copying those that
+    /// differ.
+    pub fn copy_from(&mut self, from: &SolverSets) {
+        let n = from.sets.len();
+        self.sets.truncate(n);
+        self.stamps.truncate(n);
+        self.changed.truncate(n);
+        for (i, set) in from.sets.iter().enumerate() {
+            if from.changed[i].swap(false, Ordering::Relaxed) {
+                from.stamps[i].store(SET_STAMPS.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+            }
+            let stamp = from.stamps[i].load(Ordering::Relaxed);
+            if i == self.sets.len() {
+                self.sets.push(set.clone());
+                self.stamps.push(AtomicU64::new(stamp));
+                self.changed.push(AtomicBool::new(false));
+            } else if *self.changed[i].get_mut() || *self.stamps[i].get_mut() != stamp {
+                self.sets[i].clone_from(set);
+                *self.stamps[i].get_mut() = stamp;
+                *self.changed[i].get_mut() = false;
             }
         }
     }

@@ -1337,7 +1337,22 @@ fn des_contacts(r: &mut RecCursor, world: &mut World) {
         if !r.ok {
             break;
         }
+        let c = des_contact(r, i);
+        if !r.ok {
+            break;
+        }
+        contacts.push(c);
+    }
 
+    // Commit even on failure (C reads directly into the world arrays), so a
+    // partial restore leaves a consistent world for destroy_world.
+    world.contacts = contacts;
+}
+
+/// PORT EXTENSION: the contact at index `i` of the sparse array; `r.ok`
+/// cleared when it does not read.
+fn des_contact(r: &mut RecCursor, i: i32) -> Contact {
+    {
         let mut c = Contact::default();
         c.set_index = r.r_i32();
         c.color_index = r.r_i32();
@@ -1376,7 +1391,7 @@ fn des_contacts(r: &mut RecCursor, world: &mut World) {
 
         let manifold_count = r.r_i32();
         if !r.check_count(manifold_count, 32) {
-            break;
+            return c;
         }
 
         if is_live && manifold_count > 0 {
@@ -1390,7 +1405,7 @@ fn des_contacts(r: &mut RecCursor, world: &mut World) {
         if is_live && (c.flags & SIM_MESH_CONTACT) != 0 {
             let cache_count = r.r_i32();
             if !r.check_count(cache_count, 20) {
-                break;
+                return c;
             }
             c.mesh_contact.triangle_cache.reserve(cache_count as usize);
             for _ in 0..cache_count {
@@ -1400,12 +1415,8 @@ fn des_contacts(r: &mut RecCursor, world: &mut World) {
             }
         }
 
-        contacts.push(c);
+        c
     }
-
-    // Commit even on failure (C reads directly into the world arrays), so a
-    // partial restore leaves a consistent world for destroy_world.
-    world.contacts = contacts;
 }
 
 // ---------------------------------------------------------------------------
@@ -1527,7 +1538,25 @@ fn des_shapes(r: &mut RecCursor, world: &mut World, rdr: &RecReader) {
         if !r.ok {
             break;
         }
+        let shape = des_shape(r, i, world, rdr);
+        if !r.ok {
+            break;
+        }
+        shapes.push(shape);
+    }
 
+    // Commit even on failure (C reads directly into the world arrays): the
+    // hull database references taken above belong to the shapes committed
+    // here, so destroy_world stays balanced after a rejected image.
+    world.shapes = shapes;
+}
+
+/// PORT EXTENSION: the shape at index `i` of the sparse array, its hull
+/// taken into `world`'s database; `r.ok` cleared, and no hull taken, when
+/// it does not read.
+fn des_shape(r: &mut RecCursor, i: i32, world: &mut World, rdr: &RecReader) -> Shape {
+    #[allow(clippy::never_loop)]
+    loop {
         let mut shape = Shape::default();
         shape.id = r.r_i32();
         shape.body_id = r.r_i32();
@@ -1564,8 +1593,7 @@ fn des_shapes(r: &mut RecCursor, world: &mut World, rdr: &RecReader) {
             // Free slot: matCount=0, geoKind=-1 (consume the sentinel)
             let _ = mat_count;
             let _ = r.r_i32();
-            shapes.push(shape);
-            continue;
+            return shape;
         }
 
         if !r.check_count(mat_count, 36) {
@@ -1686,13 +1714,10 @@ fn des_shapes(r: &mut RecCursor, world: &mut World, rdr: &RecReader) {
             }
         }
 
-        shapes.push(shape);
+        return shape;
     }
-
-    // Commit even on failure (C reads directly into the world arrays): the
-    // hull database references taken above belong to the shapes committed
-    // here, so destroy_world stays balanced after a rejected image.
-    world.shapes = shapes;
+    r.ok = false;
+    Shape::default()
 }
 
 // ---------------------------------------------------------------------------
@@ -2082,6 +2107,78 @@ pub fn serialize_world_with(
     (buf.size() - start_size) as i32
 }
 
+/// PORT EXTENSION: the sensors; `None` when they do not read.
+fn des_sensors(r: &mut RecCursor) -> Option<Vec<Sensor>> {
+    let sensor_count = r.r_i32();
+    if !r.check_count(sensor_count, 16) {
+        return None;
+    }
+    let mut sensors = Vec::with_capacity(sensor_count as usize);
+    for _ in 0..sensor_count {
+        if !r.ok {
+            break;
+        }
+        let shape_id = r.r_i32();
+        let hits = des_visitor_array(r);
+        let overlaps1 = des_visitor_array(r);
+        let overlaps2 = des_visitor_array(r);
+        sensors.push(Sensor { hits, overlaps1, overlaps2, shape_id });
+    }
+    r.ok.then_some(sensors)
+}
+
+/// PORT EXTENSION: the broad phase's moved proxies, move array and pairs.
+fn des_pairs(r: &mut RecCursor, world: &mut World) {
+    for t in 0..BODY_TYPE_COUNT {
+        let mut set = std::mem::take(&mut world.broad_phase.moved_proxies[t]);
+        des_bit_set(r, &mut set);
+        world.broad_phase.moved_proxies[t] = set;
+    }
+    world.broad_phase.move_array = des_i32_array(r);
+    let mut pair_set = std::mem::take(&mut world.broad_phase.pair_set);
+    des_hash_set(r, &mut pair_set);
+    world.broad_phase.pair_set = pair_set;
+    // Transient move_results stay at the shell's empty state
+    world.broad_phase.move_results = Vec::new();
+}
+
+/// PORT EXTENSION: an island; `None` when its counts do not fit.
+fn des_island(r: &mut RecCursor) -> Option<Island> {
+    let mut island = Island::default();
+    island.set_index = r.r_i32();
+    island.local_index = r.r_i32();
+    island.island_id = r.r_i32();
+    island.constraint_remove_count = r.r_i32();
+    island.bodies = des_i32_array(r);
+
+    let contact_count = r.r_i32();
+    if !r.check_count(contact_count, 12) {
+        return None;
+    }
+    island.contacts.reserve(contact_count as usize);
+    for _ in 0..contact_count {
+        island.contacts.push(ContactLink {
+            contact_id: r.r_i32(),
+            body_id_a: r.r_i32(),
+            body_id_b: r.r_i32(),
+        });
+    }
+
+    let joint_count = r.r_i32();
+    if !r.check_count(joint_count, 12) {
+        return None;
+    }
+    island.joints.reserve(joint_count as usize);
+    for _ in 0..joint_count {
+        island.joints.push(JointLink {
+            joint_id: r.r_i32(),
+            body_id_a: r.r_i32(),
+            body_id_b: r.r_i32(),
+        });
+    }
+    Some(island)
+}
+
 fn ser_visitor_array(buf: &mut RecBuffer, arr: &[Visitor]) {
     buf.w_i32(arr.len() as i32);
     for v in arr {
@@ -2214,25 +2311,9 @@ pub fn deserialize_into_shell(data: &[u8], world: &mut World, rdr: &RecReader) -
     }
 
     // 8. Sensors
-    {
-        let sensor_count = r.r_i32();
-        if !r.check_count(sensor_count, 16) {
-            return false;
-        }
-        let mut sensors = Vec::with_capacity(sensor_count as usize);
-        for _ in 0..sensor_count {
-            if !r.ok {
-                break;
-            }
-            let shape_id = r.r_i32();
-            let hits = des_visitor_array(&mut r);
-            let overlaps1 = des_visitor_array(&mut r);
-            let overlaps2 = des_visitor_array(&mut r);
-            sensors.push(Sensor { hits, overlaps1, overlaps2, shape_id });
-        }
-        if r.ok {
-            world.sensors = sensors;
-        }
+    match des_sensors(&mut r) {
+        Some(sensors) => world.sensors = sensors,
+        None => return false,
     }
 
     // 9. Islands
@@ -2246,39 +2327,9 @@ pub fn deserialize_into_shell(data: &[u8], world: &mut World, rdr: &RecReader) -
             if !r.ok {
                 break;
             }
-            let mut island = Island::default();
-            island.set_index = r.r_i32();
-            island.local_index = r.r_i32();
-            island.island_id = r.r_i32();
-            island.constraint_remove_count = r.r_i32();
-            island.bodies = des_i32_array(&mut r);
-
-            let contact_count = r.r_i32();
-            if !r.check_count(contact_count, 12) {
+            let Some(island) = des_island(&mut r) else {
                 return false;
-            }
-            island.contacts.reserve(contact_count as usize);
-            for _ in 0..contact_count {
-                island.contacts.push(ContactLink {
-                    contact_id: r.r_i32(),
-                    body_id_a: r.r_i32(),
-                    body_id_b: r.r_i32(),
-                });
-            }
-
-            let joint_count = r.r_i32();
-            if !r.check_count(joint_count, 12) {
-                return false;
-            }
-            island.joints.reserve(joint_count as usize);
-            for _ in 0..joint_count {
-                island.joints.push(JointLink {
-                    joint_id: r.r_i32(),
-                    body_id_a: r.r_i32(),
-                    body_id_b: r.r_i32(),
-                });
-            }
-
+            };
             islands.push(island);
         }
         if r.ok {
@@ -2294,17 +2345,7 @@ pub fn deserialize_into_shell(data: &[u8], world: &mut World, rdr: &RecReader) -
             world.broad_phase.trees[t] = tree;
         }
         crate::broad_phase::restamp_static(&mut world.broad_phase);
-        for t in 0..BODY_TYPE_COUNT {
-            let mut set = std::mem::take(&mut world.broad_phase.moved_proxies[t]);
-            des_bit_set(&mut r, &mut set);
-            world.broad_phase.moved_proxies[t] = set;
-        }
-        world.broad_phase.move_array = des_i32_array(&mut r);
-        let mut pair_set = std::mem::take(&mut world.broad_phase.pair_set);
-        des_hash_set(&mut r, &mut pair_set);
-        world.broad_phase.pair_set = pair_set;
-        // Transient move_results stay at the shell's empty state
-        world.broad_phase.move_results = Vec::new();
+        des_pairs(&mut r, world);
     }
 
     // 11. Constraint graph
@@ -2320,4 +2361,301 @@ pub fn deserialize_into_shell(data: &[u8], world: &mut World, rdr: &RecReader) -
     // collide pass. C likewise returns without validating.
 
     r.ok
+}
+
+// ---------------------------------------------------------------------------
+// Applying records (PORT EXTENSION)
+// ---------------------------------------------------------------------------
+
+/// A record of a snapshot image ([`RecBuffer::marks`]): its key, its bytes,
+/// and whether they differ from those of the image the world was read from.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageRecord<'a> {
+    pub key: u64,
+    pub bytes: &'a [u8],
+    pub changed: bool,
+}
+
+/// PORT EXTENSION: makes `world`, read from an image (whole, or by this),
+/// hold the state of the image `records` cut, reading only the records
+/// marked changed: the others are the world's as they are. The geometry
+/// its shapes name is `rdr`'s, the registry of both images. The cost is the
+/// records changed, and the walk over the others. False when the records
+/// are no image's, or a record not marked changed is not the world's: the
+/// world then holds anything, and wants reading whole.
+pub fn apply_records(world: &mut World, records: &[ImageRecord<'_>], rdr: &RecReader) -> bool {
+    crate::physics_world::edited(world);
+    let mut walk = Walk { records, at: 0 };
+    apply(world, &mut walk, rdr).is_some() && walk.at == records.len()
+}
+
+/// The records of an image, taken in order.
+struct Walk<'r, 'a> {
+    records: &'r [ImageRecord<'a>],
+    at: usize,
+}
+
+impl<'a> Walk<'_, 'a> {
+    /// The next record, when it is the one keyed so.
+    fn take(&mut self, kind: u8, of: u32, index: u32) -> Option<ImageRecord<'a>> {
+        let r = *self.records.get(self.at)?;
+        if r.key != record_key(kind, of, index) {
+            return None;
+        }
+        self.at += 1;
+        Some(r)
+    }
+
+    /// The next record, keyed so, holding a count at `at` of its bytes: the
+    /// count, which is `len`, the array's now, when the record is not
+    /// changed, and no more than the records left.
+    fn count(&mut self, kind: u8, of: u32, at: usize, len: usize) -> Option<(usize, bool)> {
+        let r = self.take(kind, of, 0)?;
+        let n = r.bytes.get(at..at + 4)?;
+        let n = usize::try_from(i32::from_le_bytes(n.try_into().ok()?)).ok()?;
+        let fits = n <= self.records.len() - self.at;
+        (fits && (r.changed || n == len)).then_some((n, r.changed))
+    }
+}
+
+/// What `read` reads of all of `rec`'s bytes and no more.
+fn read_one<T>(rec: &ImageRecord<'_>, read: impl FnOnce(&mut RecCursor) -> T) -> Option<T> {
+    let mut r = RecCursor::new(rec.bytes);
+    let value = read(&mut r);
+    (r.ok && r.cursor == rec.bytes.len()).then_some(value)
+}
+
+/// Lets go of the hull the shape at `i` holds in `world`'s database.
+fn release_hull(world: &mut World, i: usize) {
+    let shape = &world.shapes[i];
+    if shape.id != i as i32 {
+        return;
+    }
+    if let ShapeGeometry::Hull(hull) = &shape.geom {
+        let hull = Arc::clone(hull);
+        crate::shape::remove_hull_from_database(world, &hull);
+    }
+}
+
+fn apply(world: &mut World, walk: &mut Walk<'_, '_>, rdr: &RecReader) -> Option<()> {
+    // Header, world scalars, id pools.
+    let head = walk.take(record::HEAD, 0, 0)?;
+    if head.changed {
+        read_one(&head, |r| {
+            let (magic, version, layout_hash, flags) = (r.r_u32(), r.r_u32(), r.r_u32(), r.r_u32());
+            let double = (flags & SNAP_FLAG_DOUBLE_PRECISION) != 0;
+            if magic != SNAP_MAGIC
+                || version != SNAP_VERSION
+                || layout_hash != compute_layout_hash()
+                || double != cfg!(feature = "double-precision")
+            {
+                r.ok = false;
+                return;
+            }
+            des_world_config(r, world);
+            des_id_pool(r, &mut world.body_id_pool);
+            des_id_pool(r, &mut world.shape_id_pool);
+            des_id_pool(r, &mut world.contact_id_pool);
+            des_id_pool(r, &mut world.joint_id_pool);
+            des_id_pool(r, &mut world.island_id_pool);
+            des_id_pool(r, &mut world.solver_set_id_pool);
+        })?;
+    }
+
+    // Solver sets; a set is borrowed mutably, and so marked changed, only
+    // where a record of it is.
+    let (n, changed) = walk.count(record::SETS, 0, 0, world.solver_sets.len())?;
+    if changed {
+        world.solver_sets.truncate(n);
+        while world.solver_sets.len() < n {
+            world.solver_sets.push(SolverSet::default());
+        }
+    }
+    for k in 0..n {
+        let s = k as u32;
+        let rec = walk.take(record::SET_SIMS, s, 0)?;
+        let count = rec.bytes.get(4..8)?;
+        let count = usize::try_from(i32::from_le_bytes(count.try_into().ok()?)).ok()?;
+        if rec.changed {
+            if count > walk.records.len() - walk.at || rec.bytes.len() != 8 {
+                return None;
+            }
+            let set = &mut world.solver_sets[k];
+            set.set_index = i32::from_le_bytes(rec.bytes[..4].try_into().ok()?);
+            set.body_sims.resize_with(count, Default::default);
+        } else if count != world.solver_sets[k].body_sims.len() {
+            return None;
+        }
+        for i in 0..count {
+            let rec = walk.take(record::BODY_SIM, s, i as u32)?;
+            if rec.changed {
+                world.solver_sets[k].body_sims[i] = read_one(&rec, des_body_sim)?;
+            }
+        }
+        let (count, changed) = walk.count(record::SET_STATES, s, 0, world.solver_sets[k].body_states.len())?;
+        if changed {
+            world.solver_sets[k].body_states.resize_with(count, Default::default);
+        }
+        for i in 0..count {
+            let rec = walk.take(record::BODY_STATE, s, i as u32)?;
+            if rec.changed {
+                world.solver_sets[k].body_states[i] = read_one(&rec, des_body_state)?;
+            }
+        }
+        let (count, changed) = walk.count(record::SET_JOINTS, s, 0, world.solver_sets[k].joint_sims.len())?;
+        if changed {
+            world.solver_sets[k].joint_sims.resize_with(count, Default::default);
+        }
+        for i in 0..count {
+            let rec = walk.take(record::JOINT_SIM, s, i as u32)?;
+            if rec.changed {
+                world.solver_sets[k].joint_sims[i] = read_one(&rec, des_joint_sim)?;
+            }
+        }
+        let rec = walk.take(record::SET_REST, s, 0)?;
+        if rec.changed {
+            let (contacts, islands) = read_one(&rec, |r| {
+                let contacts = des_i32_array(r);
+                let count = r.r_i32();
+                let mut islands = Vec::new();
+                if r.check_count(count, 4) {
+                    islands.reserve(count as usize);
+                    for _ in 0..count {
+                        islands.push(IslandSim { island_id: r.r_i32() });
+                    }
+                }
+                (contacts, islands)
+            })?;
+            let set = &mut world.solver_sets[k];
+            set.contact_indices = contacts;
+            set.island_sims = islands;
+        }
+    }
+
+    // Bodies.
+    let (n, changed) = walk.count(record::BODIES, 0, 0, world.bodies.len())?;
+    if changed {
+        world.bodies.resize_with(n, Body::default);
+    }
+    for i in 0..n {
+        let rec = walk.take(record::BODY, 0, i as u32)?;
+        if rec.changed {
+            world.bodies[i] = read_one(&rec, des_body)?;
+        }
+    }
+
+    // Shapes, each holding its hull in the world's database.
+    let (n, changed) = walk.count(record::SHAPES, 0, 0, world.shapes.len())?;
+    if changed {
+        for i in n..world.shapes.len() {
+            release_hull(world, i);
+        }
+        world.shapes.truncate(n);
+        world.shapes.resize_with(n, Shape::default);
+    }
+    for i in 0..n {
+        let rec = walk.take(record::SHAPE, 0, i as u32)?;
+        if !rec.changed {
+            continue;
+        }
+        let mut r = RecCursor::new(rec.bytes);
+        let shape = des_shape(&mut r, i as i32, world, rdr);
+        release_hull(world, i);
+        // Held as the world's even when it does not read, so the database
+        // stays balanced.
+        world.shapes[i] = shape;
+        if !r.ok || r.cursor != rec.bytes.len() {
+            return None;
+        }
+    }
+
+    // Contacts.
+    let (n, changed) = walk.count(record::CONTACTS, 0, 0, world.contacts.len())?;
+    if changed {
+        world.contacts.resize_with(n, Contact::default);
+    }
+    for i in 0..n {
+        let rec = walk.take(record::CONTACT, 0, i as u32)?;
+        if rec.changed {
+            world.contacts[i] = read_one(&rec, |r| des_contact(r, i as i32))?;
+        }
+    }
+
+    // Joints.
+    let (n, changed) = walk.count(record::JOINTS, 0, 0, world.joints.len())?;
+    if changed {
+        world.joints.resize_with(n, Default::default);
+    }
+    for i in 0..n {
+        let rec = walk.take(record::JOINT, 0, i as u32)?;
+        if rec.changed {
+            world.joints[i] = read_one(&rec, des_joint)?;
+        }
+    }
+
+    // Sensors, whole.
+    let rec = walk.take(record::SENSORS, 0, 0)?;
+    if rec.changed {
+        world.sensors = read_one(&rec, des_sensors)??;
+    }
+
+    // Islands.
+    let (n, changed) = walk.count(record::ISLANDS, 0, 0, world.islands.len())?;
+    if changed {
+        world.islands.resize_with(n, Island::default);
+    }
+    for i in 0..n {
+        let rec = walk.take(record::ISLAND, 0, i as u32)?;
+        if rec.changed {
+            world.islands[i] = read_one(&rec, des_island)??;
+        }
+    }
+
+    // Broad-phase trees, a tree's scalars and its nodes.
+    let mut statics = false;
+    for t in 0..BODY_TYPE_COUNT {
+        let tree = &mut world.broad_phase.trees[t];
+        let (n, changed) = walk.count(record::TREE, t as u32, 28, tree.nodes.len())?;
+        if changed {
+            let rec = walk.records[walk.at - 1];
+            let head = read_one(&rec, |r| {
+                let _version = r.r_u64();
+                let scalars = [r.r_i32(), r.r_i32(), r.r_i32(), r.r_i32(), r.r_i32()];
+                let _count = r.r_i32();
+                scalars
+            })?;
+            // As a whole read leaves it: the rebuild scratch empty.
+            let mut nodes = std::mem::take(&mut tree.nodes);
+            nodes.resize_with(n, TreeNode::default);
+            *tree = DynamicTree::default();
+            [tree.root, tree.node_count, tree.node_capacity, tree.free_list, tree.proxy_count] = head;
+            tree.nodes = nodes;
+            statics |= t == BodyType::Static as usize;
+        }
+        for i in 0..n {
+            let rec = walk.take(record::TREE_NODE, t as u32, i as u32)?;
+            if rec.changed {
+                world.broad_phase.trees[t].nodes[i] = read_one(&rec, des_tree_node)?;
+                statics |= t == BodyType::Static as usize;
+            }
+        }
+    }
+    if statics {
+        crate::broad_phase::restamp_static(&mut world.broad_phase);
+    }
+    let rec = walk.take(record::PAIRS, 0, 0)?;
+    if rec.changed {
+        read_one(&rec, |r| des_pairs(r, world))?;
+    }
+
+    // Constraint graph.
+    for c in 0..GRAPH_COLOR_COUNT {
+        let rec = walk.take(record::COLOR, c as u32, 0)?;
+        if rec.changed {
+            let is_overflow = c == OVERFLOW_INDEX as usize;
+            let color = &mut world.constraint_graph.colors[c];
+            read_one(&rec, |r| des_graph_color(r, color, is_overflow))?;
+        }
+    }
+    Some(())
 }

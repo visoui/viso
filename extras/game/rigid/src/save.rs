@@ -19,9 +19,9 @@ use viso_box3d::physics_world::joint_is_valid;
 use viso_box3d::recording::{GeometryCache, GeometryEntry, RecBuffer, Recording};
 use viso_box3d::recording_replay::{RecReader, load_registry};
 use viso_box3d::shape::shape_set_user_data;
-use viso_box3d::world_fork::{WorldState, world_load_state};
+use viso_box3d::world_fork::{WorldState, world_copy, world_load_state};
 use viso_box3d::world_snapshot::{
-    SNAP_FLAG_VALIDATION, deserialize_into_shell, serialize_world_with,
+    ImageRecord, SNAP_FLAG_VALIDATION, apply_records, deserialize_into_shell, serialize_world_with,
 };
 use viso_game::{BodyKind, EntityId, HeldPhysics};
 
@@ -135,8 +135,8 @@ pub(crate) struct Registry {
 
 impl Registry {
     /// The reader of the registry the records `slots` and `tags` of `state`
-    /// hold, decoded only where it is not the last.
-    fn of(&mut self, state: &[u8], slots: &[Record], tags: Record) -> Option<&RecReader> {
+    /// hold, decoded only where it is not the last; and whether it was.
+    fn of(&mut self, state: &[u8], slots: &[Record], tags: Record) -> Option<(&RecReader, bool)> {
         // The bytes the registry reader reads: the count, each geometry's
         // kind, length and bytes, then the tags.
         let pieces = || {
@@ -175,7 +175,7 @@ impl Registry {
             }
             self.reader = Some(load_registry(&self.bytes)?);
         }
-        self.reader.as_ref()
+        Some((self.reader.as_ref()?, !same))
     }
 }
 
@@ -641,6 +641,143 @@ fn write_part(
     out
 }
 
+/// The last state a client loaded, as read: a world holding it, and its
+/// image's records, which the next state's are compared with.
+#[derive(Default)]
+pub(crate) struct Mirror {
+    world: Option<World>,
+    /// The image's records' bytes, end to end, and each record's key and
+    /// end in them; none when the world holds no state read.
+    image: Vec<u8>,
+    marks: Vec<(u64, u32)>,
+    /// Scratch: the state's records.
+    records: Vec<Record>,
+}
+
+impl core::fmt::Debug for Mirror {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Mirror")
+            .field("records", &self.marks.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Loads the server `state` holds into `live`, whatever it held before,
+/// through `mirror`, which holds the last state loaded: only the records
+/// of the image that changed since are read into its world, which `live`
+/// then takes a copy of. What the server knows; `None` when it is not a
+/// state this build saved, `live` then holding anything.
+pub(crate) fn load(
+    state: &[u8],
+    live: &mut World,
+    registry: &mut Registry,
+    mirror: &mut Mirror,
+) -> Option<Known> {
+    let known = load_mirror(state, registry, mirror);
+    if known.is_none() {
+        mirror.marks.clear();
+    }
+    let known = known?;
+    let world = mirror.world.as_ref()?;
+    world_copy(live, world);
+    clear_events(live);
+    Some(known)
+}
+
+fn load_mirror(state: &[u8], registry: &mut Registry, mirror: &mut Mirror) -> Option<Known> {
+    let Mirror {
+        world,
+        image,
+        marks,
+        records,
+    } = mirror;
+    let world = world.get_or_insert_with(new_world);
+    if !self::records(state, records) {
+        return None;
+    }
+    let image_end = records.partition_point(|r| kind(r.key) < REG_SLOT);
+    let rest = &records[image_end..];
+    let slots = rest.iter().take_while(|r| kind(r.key) == REG_SLOT).count();
+    let tags = *rest.get(slots).filter(|r| kind(r.key) == REG_TAGS)?;
+    let (rdr, fresh) = registry.of(state, &rest[..slots], tags)?;
+    // A registry decoded anew numbers its geometry anew: the shapes are
+    // read again with it.
+    let mut applied = false;
+    if !marks.is_empty() && !fresh {
+        let mut next = 0;
+        let mut by_key: Option<Vec<(u64, u32)>> = None;
+        let image_records: Vec<ImageRecord<'_>> = records[..image_end]
+            .iter()
+            .map(|r| {
+                let bytes = r.bytes(state);
+                // The record of the same key in the last image, looked for
+                // where the last one found left off, else by key.
+                let found = match marks.get(next) {
+                    Some(&(k, _)) if k == r.key => Some(next),
+                    _ => {
+                        let sorted = by_key.get_or_insert_with(|| {
+                            let mut keys: Vec<(u64, u32)> = marks
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &(k, _))| (k, i as u32))
+                                .collect();
+                            keys.sort_unstable();
+                            keys
+                        });
+                        let i = sorted.partition_point(|&(k, _)| k < r.key);
+                        sorted
+                            .get(i)
+                            .filter(|&&(k, _)| k == r.key)
+                            .map(|&(_, i)| i as usize)
+                    }
+                };
+                let changed = match found {
+                    Some(i) => {
+                        let from = if i == 0 { 0 } else { marks[i - 1].1 };
+                        next = i + 1;
+                        image[from as usize..marks[i].1 as usize] != *bytes
+                    }
+                    None => true,
+                };
+                ImageRecord {
+                    key: r.key,
+                    bytes,
+                    changed,
+                }
+            })
+            .collect();
+        applied = apply_records(world, &image_records, rdr);
+    }
+    let image_bytes: usize = records[..image_end]
+        .iter()
+        .map(|r| (r.end - r.body) as usize)
+        .sum();
+    image.clear();
+    image.reserve(image_bytes);
+    marks.clear();
+    for r in &records[..image_end] {
+        image.extend_from_slice(r.bytes(state));
+        marks.push((r.key, image.len() as u32));
+    }
+    if !applied && !deserialize_into_shell(image, world, rdr) {
+        return None;
+    }
+    clear_events(world);
+    read_known(state, &rest[slots + 1..], world)
+}
+
+/// Clears what a step leaves for the next to read, which no image holds: a
+/// world read into steps on as a fresh one would.
+fn clear_events(world: &mut World) {
+    world.body_move_events.clear();
+    world.sensor_begin_events.clear();
+    world.contact_begin_events.clear();
+    world.sensor_end_events.iter_mut().for_each(Vec::clear);
+    world.contact_end_events.iter_mut().for_each(Vec::clear);
+    world.contact_hit_events.clear();
+    world.joint_events.clear();
+}
+
 /// Reads the server `state` holds into `world`, whatever it held before,
 /// its geometry through `registry`: what the server knows. `None` when it
 /// is not one this build saved, `world` then holding anything.
@@ -657,19 +794,11 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
     let rest = &all[image_end..];
     let slots = rest.iter().take_while(|r| kind(r.key) == REG_SLOT).count();
     let tags = *rest.get(slots).filter(|r| kind(r.key) == REG_TAGS)?;
-    let rdr = registry.of(state, &rest[..slots], tags)?;
+    let (rdr, _) = registry.of(state, &rest[..slots], tags)?;
     if !deserialize_into_shell(&image, world, rdr) {
         return None;
     }
-    // What a step leaves for the next to read, which no image holds: a
-    // world read into steps on as a fresh one would.
-    world.body_move_events.clear();
-    world.sensor_begin_events.clear();
-    world.contact_begin_events.clear();
-    world.sensor_end_events.iter_mut().for_each(Vec::clear);
-    world.contact_end_events.iter_mut().for_each(Vec::clear);
-    world.contact_hit_events.clear();
-    world.joint_events.clear();
+    clear_events(world);
     read_known(state, &rest[slots + 1..], world)
 }
 

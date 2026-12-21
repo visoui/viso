@@ -346,6 +346,8 @@ pub struct Rigid {
     /// What it shares with the states it holds: the geometry's blobs and
     /// the worlds states are written from.
     shared: crate::save::SharedCell,
+    /// The last state it loaded, as read: the next is read where it differs.
+    mirror: crate::save::Mirror,
     /// The world's voxel terrain, which its chunks' cells are meshed from
     /// about the bodies.
     voxels: VoxelSync,
@@ -446,6 +448,7 @@ impl Rigid {
             workers,
             registry: Default::default(),
             shared: Default::default(),
+            mirror: Default::default(),
             one_ways,
             vehicles: Vec::new(),
             voxels: VoxelSync::default(),
@@ -2155,7 +2158,8 @@ impl Physics for Rigid {
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
         // Read into the world it has, its arrays and threads kept, the
         // geometry decoded again only where the state's is new.
-        match crate::save::read(state, &mut self.world, &mut self.registry) {
+        let (world, registry, mirror) = (&mut self.world, &mut self.registry, &mut self.mirror);
+        match crate::save::load(state, world, registry, mirror) {
             Some(k) => {
                 self.entries = k.entries;
                 self.live = k.live;
