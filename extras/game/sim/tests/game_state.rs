@@ -303,18 +303,32 @@ system Late implements FixedUpdate {
 
 #[test]
 fn presentation_commands_are_delivered_once_per_tick_in_key_order() {
+    // An optimized host issues no debug draw (`fx::line`, played negated).
+    let draws = cfg!(debug_assertions);
+    let issued = |all: &[i64], lines: &[usize]| -> Vec<i64> {
+        let drop = |k: &usize| !draws && lines.contains(k);
+        all.iter()
+            .enumerate()
+            .filter(|(k, _)| !drop(k))
+            .map(|(_, &v)| v)
+            .collect()
+    };
+    let ticks = issued(&[0, 0, 10, 1, -1, 11], &[1, 4]);
     let mut game = scheduler(module(COMMANDS, TargetProfile::default()));
     assert_eq!(game.frame(0.5), 2);
-    assert_eq!(played(&mut game), [0, 0, 10, 1, -1, 11, 100]);
-    assert_eq!(game.delivered_commands(), 6);
+    assert_eq!(played(&mut game), [&ticks[..], &[100]].concat());
+    assert_eq!(game.delivered_commands(), ticks.len() as u64);
 
     // Replaying ticks 0 and 1 issues their commands again, delivering none.
     game.rewind_to(0);
     assert_eq!(game.frame(0.5), 2);
-    assert_eq!(played(&mut game), [0, 0, 10, 1, -1, 11, 100, 100]);
-    assert_eq!(game.replayed_commands(), 6);
+    assert_eq!(played(&mut game), [&ticks[..], &[100, 100]].concat());
+    assert_eq!(game.replayed_commands(), ticks.len() as u64);
     assert_eq!(game.frame(0.25), 1);
-    assert_eq!(played(&mut game)[8..], [2, -2, 12, 100]);
+    assert_eq!(
+        played(&mut game)[ticks.len() + 2..],
+        issued(&[2, -2, 12, 100], &[1])
+    );
 }
 
 #[test]
