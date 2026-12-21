@@ -15,7 +15,6 @@
 //! with the same page before, and nothing is hashed, so a delta costs the
 //! pages, not the bytes.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::storage::Segment;
@@ -184,7 +183,11 @@ pub fn diff_segments(
     out: &mut Encoder,
 ) {
     out.write_varint(new.len() as u64);
-    let by_key: BTreeMap<u64, Segment> = base_segments.iter().map(|s| (s.key, *s)).collect();
+    // The base's segments are looked for where the last one found left
+    // off, as they mostly come in the same order; by key, sorted once
+    // when first needed, where not.
+    let mut next = 0;
+    let mut by_key: Option<Vec<(u64, u32)>> = None;
     let mut runs = Runs {
         out,
         new,
@@ -193,9 +196,28 @@ pub fn diff_segments(
     };
     for s in new_segments {
         let (at, len) = (s.at as usize, s.len as usize);
-        let Some(b) = by_key.get(&s.key) else {
+        let found = match base_segments.get(next) {
+            Some(b) if b.key == s.key => Some(next),
+            _ => {
+                let sorted = by_key.get_or_insert_with(|| {
+                    let mut keys: Vec<(u64, u32)> = base_segments
+                        .iter()
+                        .enumerate()
+                        .map(|(i, b)| (b.key, i as u32))
+                        .collect();
+                    // Of the segments sharing a key, the last is found.
+                    keys.sort_by_key(|&(k, _)| k);
+                    keys
+                });
+                let end = sorted.partition_point(|&(k, _)| k <= s.key);
+                (end > 0 && sorted[end - 1].0 == s.key).then(|| sorted[end - 1].1 as usize)
+            }
+        };
+        let Some(i) = found else {
             continue;
         };
+        next = i + 1;
+        let b = &base_segments[i];
         let (from, was) = (b.at as usize, b.len as usize);
         let (Some(now), Some(then)) = (new.get(at..at + len), base.get(from..from + was)) else {
             continue;

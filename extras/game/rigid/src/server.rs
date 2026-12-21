@@ -343,6 +343,9 @@ pub struct Rigid {
     workers: u32,
     /// The geometry of the last state it loaded, decoded.
     registry: crate::save::Registry,
+    /// What it shares with the states it holds: the geometry's blobs and
+    /// the worlds states are written from.
+    shared: crate::save::SharedCell,
     /// The world's voxel terrain, which its chunks' cells are meshed from
     /// about the bodies.
     voxels: VoxelSync,
@@ -442,6 +445,7 @@ impl Rigid {
             planar: false,
             workers,
             registry: Default::default(),
+            shared: Default::default(),
             one_ways,
             vehicles: Vec::new(),
             voxels: VoxelSync::default(),
@@ -2026,12 +2030,13 @@ impl Physics for Rigid {
 
     fn save(&self) -> Option<Vec<u8>> {
         let mut out = Vec::new();
-        crate::save::write(&self.world, self.parts(), &mut out);
+        self.save_into(&mut out);
         Some(out)
     }
 
     fn save_into(&self, out: &mut Vec<u8>) -> bool {
-        crate::save::write(&self.world, self.parts(), out);
+        let mut shared = crate::save::lock(&self.shared);
+        crate::save::write(&self.world, self.parts(), out, Some(shared.geometry()));
         true
     }
 
@@ -2045,6 +2050,13 @@ impl Physics for Rigid {
         let Some(held) = (into as &mut dyn Any).downcast_mut::<Held>() else {
             return false;
         };
+        if held
+            .shared
+            .as_ref()
+            .is_none_or(|s| !Arc::ptr_eq(s, &self.shared))
+        {
+            held.shared = Some(self.shared.clone());
+        }
         world_save_state(&self.world, &mut held.world);
         // What the server knows changes with its world: a world of the
         // stamp the held state has is the one it holds, entries and all.
@@ -2114,7 +2126,30 @@ impl Physics for Rigid {
     }
 
     fn only(&self, state: &[u8], keep: &dyn Fn(EntityId) -> bool) -> Option<Vec<u8>> {
-        crate::save::only(state, keep)
+        crate::save::only(state, keep, &mut crate::save::lock(&self.shared))
+    }
+
+    fn only_held(
+        &self,
+        held: &dyn HeldPhysics,
+        keep: &dyn Fn(EntityId) -> bool,
+    ) -> Option<Vec<u8>> {
+        let Some(held) = (held as &dyn Any).downcast_ref::<Held>() else {
+            let mut bytes = Vec::new();
+            held.encode(&mut bytes);
+            return self.only(&bytes, keep);
+        };
+        let mut shared = crate::save::lock(&self.shared);
+        Some(crate::save::only_held(held, keep, &mut shared))
+    }
+
+    fn cuts(&self, state: &[u8], cut: &mut dyn FnMut(u64, u32, u32)) {
+        let mut records = Vec::new();
+        if crate::save::records(state, &mut records) {
+            for r in records {
+                cut(r.key, r.at, r.end - r.at);
+            }
+        }
     }
 
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {

@@ -243,7 +243,7 @@ impl Seat {
 #[derive(Clone)]
 struct Sent {
     tick: u64,
-    bytes: Rc<[u8]>,
+    bytes: Rc<Vec<u8>>,
     /// Its pages and the bytes about them, which deltas line up by.
     segments: Rc<[Segment]>,
 }
@@ -402,7 +402,7 @@ impl ServerSession {
     fn keep_state(&mut self) {
         let mut snapshot = self.game.snapshot();
         // Encoded once, the engine's state is shared by every client's.
-        snapshot.settle_physics();
+        let engine_held = snapshot.settle_physics();
         for &(c, how) in &self.tiers {
             // A client with no interest has no place to measure from.
             if how == Replicate::Never {
@@ -414,12 +414,12 @@ impl ServerSession {
                 snapshot.clear_field(*c, field, &|_| true);
             }
         }
-        let (bytes, segments) = snapshot.encode_segments();
+        let (bytes, segments) = snapshot.encode_segments(&**self.game.world().engine());
         let tick = self.tick();
         let keep = (self.config.history / self.config.send_every).max(2) as usize;
         self.sent.push_back(Sent {
             tick,
-            bytes: bytes.into(),
+            bytes: Rc::new(bytes),
             segments: segments.into(),
         });
         self.deltas.clear();
@@ -478,7 +478,8 @@ impl ServerSession {
                         })
                         .collect(),
                 };
-                seat.regions = near.keep_regions(|r| take.contains(&r), &**engine);
+                seat.regions =
+                    near.keep_regions(|r| take.contains(&r), &**engine, engine_held.as_deref());
                 for &(c, how) in &self.tiers {
                     if let Replicate::Within(metres) = how {
                         near.strip(c, &|region| far(region) > metres);
@@ -498,10 +499,10 @@ impl ServerSession {
             if interest.rates.iter().any(|&(_, e)| e > 1) {
                 seat.sent_last = Some(near.clone());
             }
-            let (bytes, segments) = near.encode_segments();
+            let (bytes, segments) = near.encode_segments(&**engine);
             seat.own.push_back(Sent {
                 tick,
-                bytes: bytes.into(),
+                bytes: Rc::new(bytes),
                 segments: segments.into(),
             });
             while seat.own.len() > keep {
@@ -774,7 +775,7 @@ pub struct ClientSession {
     /// The other players' last inputs the server ran on.
     others: Vec<TickInput>,
     /// States received, by tick, oldest first.
-    states: VecDeque<(u64, Rc<[u8]>)>,
+    states: VecDeque<(u64, Vec<u8>)>,
     /// The latest state restored.
     latest: Option<u64>,
     /// How far ahead the server last saw its inputs.
@@ -1022,7 +1023,7 @@ impl ClientSession {
                 None => return Err(malformed(&dec).into()),
             },
         };
-        let state: Rc<[u8]> = delta::patch(base, &mut dec)?.into();
+        let state = delta::patch(base, &mut dec)?;
         dec.finish()?;
         if count != self.others.len() {
             return Err(PacketError::Peer(count as u32));

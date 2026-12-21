@@ -42,11 +42,24 @@ pub struct RecBuffer {
     /// without changing any result; a buffer for comparing states (a hash
     /// across peers on different targets) writes them alike.
     pub canonical_zeros: bool,
+    /// PORT EXTENSION: where each record of a snapshot image starts, by its
+    /// key ([`crate::world_snapshot::record_key`]), when kept: what cuts an
+    /// image into the records a peer compares and loads one by one.
+    pub marks: Option<Vec<(u64, u32)>>,
 }
 
 impl RecBuffer {
     pub fn new() -> RecBuffer {
         RecBuffer::default()
+    }
+
+    /// Notes that the record `key` starts here, when marks are kept.
+    #[inline]
+    pub fn mark(&mut self, key: u64) {
+        let at = self.size() as u32;
+        if let Some(marks) = &mut self.marks {
+            marks.push((key, at));
+        }
     }
 
     /// C: b3RecBufAppend
@@ -578,6 +591,185 @@ pub fn rec_intern_compound(rec: &mut Recording, compound: &Arc<CompoundData>) ->
     let bytes = buf.data;
     let h = hash64_blob(&bytes);
     intern_geometry(&mut rec.registry, GeometryKind::Compound, h, bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Geometry cache (PORT EXTENSION)
+// ---------------------------------------------------------------------------
+
+/// The geometry a cached blob is of, held so its allocation is not reused
+/// while the cache names it.
+#[derive(Debug)]
+enum CachedGeometry {
+    Hull(Arc<HullData>),
+    Mesh(Arc<MeshData>),
+    HeightField(Arc<HeightFieldData>),
+    Compound(Arc<CompoundData>),
+}
+
+impl CachedGeometry {
+    /// Whether the cache alone holds it: no world does any more.
+    fn orphaned(&self) -> bool {
+        match self {
+            CachedGeometry::Hull(a) => Arc::strong_count(a) == 1,
+            CachedGeometry::Mesh(a) => Arc::strong_count(a) == 1,
+            CachedGeometry::HeightField(a) => Arc::strong_count(a) == 1,
+            CachedGeometry::Compound(a) => Arc::strong_count(a) == 1,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CachedBlob {
+    _geometry: CachedGeometry,
+    content_hash: u64,
+    bytes: Vec<u8>,
+}
+
+/// PORT EXTENSION: the registry blobs of the geometry serialized before, by
+/// the geometry's allocation, which geometry shared by reference never
+/// changes under: a world serialized again interns its hulls and meshes
+/// without serializing and hashing them anew. The registry entries of a
+/// recording interned through it hold no bytes: [`GeometryCache::slot_bytes`]
+/// has them.
+#[derive(Debug, Default)]
+pub struct GeometryCache {
+    blobs: std::collections::HashMap<usize, CachedBlob>,
+    /// The blob of each registry entry of the recording serialized last,
+    /// by entry id: the entries themselves hold no bytes.
+    slots: Vec<usize>,
+}
+
+impl GeometryCache {
+    pub fn new() -> GeometryCache {
+        GeometryCache::default()
+    }
+
+    /// Forgets the geometry no world holds any more.
+    pub fn prune(&mut self) {
+        self.slots.clear();
+        self.blobs.retain(|_, b| !b._geometry.orphaned());
+    }
+
+    /// The bytes of the registry entry `id` of the recording serialized
+    /// last through it, whose entries hold none.
+    pub fn slot_bytes(&self, id: u32) -> Option<&[u8]> {
+        let ptr = self.slots.get(id as usize)?;
+        self.blobs.get(ptr).map(|b| &b.bytes[..])
+    }
+
+    /// Starts a recording: the entries of the last are forgotten.
+    pub(crate) fn begin(&mut self) {
+        self.slots.clear();
+    }
+
+    /// How many blobs it holds.
+    pub fn len(&self) -> usize {
+        self.blobs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.blobs.is_empty()
+    }
+
+    /// Interns the geometry at `ptr` into `rec`, serializing it with `ser`
+    /// only the first time.
+    fn intern(
+        &mut self,
+        rec: &mut Recording,
+        kind: GeometryKind,
+        ptr: usize,
+        hold: impl FnOnce() -> CachedGeometry,
+        ser: impl FnOnce(&mut RecBuffer),
+    ) -> u32 {
+        let blob = self.blobs.entry(ptr).or_insert_with(|| {
+            let mut buf = RecBuffer::new();
+            ser(&mut buf);
+            let bytes = buf.data;
+            CachedBlob { _geometry: hold(), content_hash: hash64_blob(&bytes), bytes }
+        });
+        let hash = blob.content_hash;
+        if let Some(&head) = rec.registry.dedup_map.get(&hash) {
+            let bytes = &self.blobs[&ptr].bytes;
+            let mut idx = head as i32;
+            while idx != NULL_INDEX {
+                let e = &rec.registry.entries[idx as usize];
+                let same = self.slots.get(idx as usize).is_some_and(|&p| {
+                    p == ptr || self.blobs.get(&p).is_some_and(|b| b.bytes == *bytes)
+                });
+                if same {
+                    return e.id;
+                }
+                idx = e.hash_next;
+            }
+        }
+        self.slots.push(ptr);
+        registry_push(&mut rec.registry, kind, hash, Vec::new())
+    }
+}
+
+/// [`rec_intern_hull`] through `cache`, when there is one.
+pub fn rec_intern_hull_cached(rec: &mut Recording, hull: &Arc<HullData>, cache: Option<&mut GeometryCache>) -> u32 {
+    match cache {
+        None => rec_intern_hull(rec, hull),
+        Some(cache) => cache.intern(
+            rec,
+            GeometryKind::Hull,
+            Arc::as_ptr(hull) as usize,
+            || CachedGeometry::Hull(Arc::clone(hull)),
+            |buf| ser_hull_data(buf, hull),
+        ),
+    }
+}
+
+/// [`rec_intern_mesh`] through `cache`, when there is one.
+pub fn rec_intern_mesh_cached(rec: &mut Recording, mesh: &Arc<MeshData>, cache: Option<&mut GeometryCache>) -> u32 {
+    match cache {
+        None => rec_intern_mesh(rec, mesh),
+        Some(cache) => cache.intern(
+            rec,
+            GeometryKind::Mesh,
+            Arc::as_ptr(mesh) as usize,
+            || CachedGeometry::Mesh(Arc::clone(mesh)),
+            |buf| ser_mesh_data(buf, mesh),
+        ),
+    }
+}
+
+/// [`rec_intern_height_field`] through `cache`, when there is one.
+pub fn rec_intern_height_field_cached(
+    rec: &mut Recording,
+    hf: &Arc<HeightFieldData>,
+    cache: Option<&mut GeometryCache>,
+) -> u32 {
+    match cache {
+        None => rec_intern_height_field(rec, hf),
+        Some(cache) => cache.intern(
+            rec,
+            GeometryKind::HeightField,
+            Arc::as_ptr(hf) as usize,
+            || CachedGeometry::HeightField(Arc::clone(hf)),
+            |buf| ser_height_field_data(buf, hf),
+        ),
+    }
+}
+
+/// [`rec_intern_compound`] through `cache`, when there is one.
+pub fn rec_intern_compound_cached(
+    rec: &mut Recording,
+    compound: &Arc<CompoundData>,
+    cache: Option<&mut GeometryCache>,
+) -> u32 {
+    match cache {
+        None => rec_intern_compound(rec, compound),
+        Some(cache) => cache.intern(
+            rec,
+            GeometryKind::Compound,
+            Arc::as_ptr(compound) as usize,
+            || CachedGeometry::Compound(Arc::clone(compound)),
+            |buf| ser_compound_data(buf, compound),
+        ),
+    }
 }
 
 // ===========================================================================

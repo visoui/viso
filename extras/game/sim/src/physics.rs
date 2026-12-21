@@ -157,6 +157,28 @@ pub trait Physics: fmt::Debug {
         None
     }
 
+    /// [`only`](Self::only) of the state `held` holds, which
+    /// [`hold`](Self::hold) kept: by default its bytes cut.
+    fn only_held(
+        &self,
+        held: &dyn HeldPhysics,
+        keep: &dyn Fn(EntityId) -> bool,
+    ) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        held.encode(&mut bytes);
+        self.only(&bytes, keep)
+    }
+
+    /// Cuts `state`, which [`save`](Self::save) wrote, into the records two
+    /// states of the engine line up by: `cut` each record's key, where it
+    /// starts and how long it is, in order, the records not overlapping. A
+    /// state sent as a delta against an earlier one is then compared record
+    /// by record, a record found by its key wherever it moved. By default
+    /// it cuts none, and the state is compared whole.
+    fn cuts(&self, state: &[u8], cut: &mut dyn FnMut(u64, u32, u32)) {
+        let _ = (state, cut);
+    }
+
     /// A new engine of the same kind and settings, keeping nothing: the one
     /// a rebuilt game steps with.
     fn fork(&self) -> Box<dyn Physics>;

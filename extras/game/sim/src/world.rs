@@ -1484,7 +1484,7 @@ impl GameWorld {
         let bytes = match into {
             Some(EngineState::Bytes(bytes)) => bytes,
             _ => {
-                *into = Some(EngineState::Bytes(Rc::from(&scratch[..])));
+                *into = Some(EngineState::Bytes(Rc::new(scratch.clone())));
                 return;
             }
         };
@@ -1495,7 +1495,7 @@ impl GameWorld {
         // are as long, take the new ones in place.
         match Rc::get_mut(bytes) {
             Some(held) if held.len() == scratch.len() => held.copy_from_slice(&scratch),
-            _ => *bytes = Rc::from(&scratch[..]),
+            _ => *bytes = Rc::new(scratch.clone()),
         }
     }
 
@@ -1509,7 +1509,9 @@ impl GameWorld {
         let physics = self.physics.borrow();
         match physics.hold() {
             Some(held) => Some(EngineState::Held(Rc::from(held))),
-            None => physics.save().map(|bytes| EngineState::Bytes(bytes.into())),
+            None => physics
+                .save()
+                .map(|bytes| EngineState::Bytes(Rc::new(bytes))),
         }
     }
 

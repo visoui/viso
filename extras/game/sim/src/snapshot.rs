@@ -20,7 +20,7 @@ use alloc::vec::Vec;
 use viso_ende::{Decode, DecodeError, Decoder, Encode, Encoder, ProtocolTag};
 
 use super::physics::HeldPhysics;
-use super::storage::{ComponentId, RegionGrid, Segment, Store, segments};
+use super::storage::{ComponentId, RegionGrid, Segment, Store, engine_key, segments};
 
 use viso_behavior::StableId;
 use viso_behavior::Value;
@@ -84,7 +84,7 @@ impl PartialEq for GameSnapshot {
 /// state held in memory, encoded only when the snapshot is.
 #[derive(Clone)]
 pub(super) enum EngineState {
-    Bytes(Rc<[u8]>),
+    Bytes(Rc<Vec<u8>>),
     Held(Rc<dyn HeldPhysics>),
 }
 
@@ -224,21 +224,19 @@ impl GameSnapshot {
         enc.into_bytes()
     }
 
-    /// [`encode`](Self::encode), cut into the [`Segment`]s its world's
-    /// pages and the bytes about them make: what a delta against an earlier
-    /// one lines up by.
-    /// Keeps only the rows of the regions `keep` wants (region 0, of no
-    /// cell, among them as it says): the others' are taken out, their
-    /// entities gone. The regions kept that hold rows.
     /// Encodes a held engine state into bytes it keeps: what every copy
-    /// taken after shares, so encoding them, and cutting them to a
-    /// client's bodies, encodes the engine's state no more.
-    pub(crate) fn settle_physics(&mut self) {
-        if let Some(EngineState::Held(held)) = &self.physics {
-            let mut out = Vec::new();
-            held.encode(&mut out);
-            self.physics = Some(EngineState::Bytes(out.into()));
-        }
+    /// taken after shares, so encoding them encodes the engine's state no
+    /// more. The state it held, which cutting it to a client's bodies
+    /// starts from.
+    pub(crate) fn settle_physics(&mut self) -> Option<Rc<dyn HeldPhysics>> {
+        let Some(EngineState::Held(held)) = &self.physics else {
+            return None;
+        };
+        let held = held.clone();
+        let mut out = Vec::new();
+        held.encode(&mut out);
+        self.physics = Some(EngineState::Bytes(Rc::new(out)));
+        Some(held)
     }
 
     /// The regions it holds rows or static cells in.
@@ -286,10 +284,13 @@ impl GameSnapshot {
     /// always does): the others' rows taken out, their static cells and
     /// removal masks dropped, and the engine's state cut to the bodies left.
     /// The regions kept.
+    /// The engine's state is cut from `held` where it is the state held
+    /// before it was encoded ([`settle_physics`](Self::settle_physics)).
     pub(crate) fn keep_regions(
         &mut self,
         keep: impl Fn(u32) -> bool,
         engine: &dyn super::physics::Physics,
+        held: Option<&dyn HeldPhysics>,
     ) -> BTreeSet<u32> {
         let mut kept = BTreeSet::new();
         let mut dropped = false;
@@ -316,30 +317,56 @@ impl GameSnapshot {
         // of what the client is not sent reaches it there.
         if let Some(state) = &self.physics {
             let world = &self.world;
-            let only = engine.only(&state.bytes(), &|id| world.contains(id));
-            self.physics = only.map(|bytes| EngineState::Bytes(bytes.into()));
+            let keep = |id| world.contains(id);
+            let only = match held {
+                Some(held) => engine.only_held(held, &keep),
+                None => engine.only(&state.bytes(), &keep),
+            };
+            self.physics = only.map(|bytes| EngineState::Bytes(Rc::new(bytes)));
         }
         kept
     }
 
-    pub fn encode_segments(&self) -> (Vec<u8>, Vec<Segment>) {
-        let mut enc = Encoder::new();
+    /// [`encode`](Self::encode), cut into the [`Segment`]s its world's
+    /// pages, the records of the engine's state `engine` cuts it into
+    /// ([`Physics::cuts`](super::physics::Physics::cuts)) and the bytes
+    /// about them make: what a delta against an earlier one lines up by.
+    pub fn encode_segments(&self, engine: &dyn super::physics::Physics) -> (Vec<u8>, Vec<Segment>) {
+        let (world, mut pages) = match &self.blob {
+            Some(blob) => (blob.to_vec(), Vec::new()),
+            None => self.world.encode_pages(),
+        };
+        let physics = self.physics.as_ref().map(EngineState::bytes);
+        // Room for it all at once: the world and the engine's state are
+        // most of it.
+        let room = world.len() + physics.as_ref().map_or(0, |p| p.len()) + 4096;
+        let mut enc = Encoder::with_capacity(room);
         ProtocolTag::current().encode(&mut enc);
         enc.write_raw(&MAGIC);
         enc.write_u64(self.build);
         enc.write_varint(self.tick);
         enc.write_u64(self.rng);
-        let (world, mut pages) = match &self.blob {
-            Some(blob) => (blob.to_vec(), Vec::new()),
-            None => self.world.encode_pages(),
-        };
         enc.write_varint(world.len() as u64);
         let at = enc.len() as u32;
         enc.write_raw(&world);
         for p in &mut pages {
             p.at += at;
         }
-        self.write_rest(&mut enc);
+        enc.write_bool(physics.is_some());
+        if let Some(bytes) = &physics {
+            enc.write_varint(bytes.len() as u64);
+            let at = enc.len() as u32;
+            enc.write_raw(bytes);
+            // The engine's records, each a page of its own.
+            engine.cuts(bytes, &mut |key, start, len| {
+                pages.push(Segment {
+                    key: engine_key(key),
+                    at: at + start,
+                    len,
+                });
+            });
+        }
+        self.write_systems(&mut enc);
         let bytes = enc.into_bytes();
         let cut = segments(&pages, bytes.len());
         (bytes, cut)
@@ -364,7 +391,7 @@ impl GameSnapshot {
         let (like, _) = super::world::fresh_store();
         let world = Store::adopt(&like, &blob)?;
         let physics = if dec.read_bool()? {
-            Some(EngineState::Bytes(Rc::from(dec.read_bytes()?)))
+            Some(EngineState::Bytes(Rc::new(dec.read_bytes()?.to_vec())))
         } else {
             None
         };
@@ -438,6 +465,10 @@ impl GameSnapshot {
         if let Some(physics) = &self.physics {
             enc.write_bytes(&physics.bytes());
         }
+        self.write_systems(enc);
+    }
+
+    fn write_systems(&self, enc: &mut Encoder) {
         write_list(enc, &self.systems, |enc, system| {
             write_stable_id(enc, system.id);
             write_list(enc, &system.states, |enc, (id, schema, value)| {

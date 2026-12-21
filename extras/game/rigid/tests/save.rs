@@ -6,9 +6,10 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use viso_behavior::native::NativeValue;
 use viso_behavior::{Budget, Value, Vm};
 use viso_dsl::frontend::{Origin, compile_file_in};
-use viso_game::{GameSnapshot, Physics, Scheduler, StaticBox, StaticCell};
+use viso_game::{EntityId, GameSnapshot, Physics, Scheduler, StaticBox, StaticCell};
 use viso_game_rigid::Rigid;
 
 const SCENE: &str = r#"
@@ -183,4 +184,63 @@ fn a_save_that_does_not_load_starts_afresh() {
     assert_eq!(rigid.bodies(), 0);
     assert!(rigid.load(&bytes).is_ok());
     assert_eq!(rigid.bodies(), 7);
+}
+
+fn ids(game: &Scheduler) -> Vec<EntityId> {
+    match state(game, "ids") {
+        Value::List(items) => items
+            .iter()
+            .map(|v| EntityId::from_value(v).expect("an entity"))
+            .collect(),
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
+#[test]
+fn a_state_cuts_into_records_end_to_end_and_reads_back_to_its_bytes() {
+    let mut game = game();
+    game.world().load_static(Some((0, 0)), cell());
+    game.step(50);
+    let bytes = game.snapshot().physics().expect("saved").to_vec();
+    let rigid = Rigid::new();
+    let mut at = 4;
+    let mut records = 0;
+    rigid.cuts(&bytes, &mut |_, start, len| {
+        assert_eq!(start, at, "each record where the last ended");
+        at += len;
+        records += 1;
+    });
+    assert_eq!(at as usize, bytes.len());
+    assert!(records > 40, "{records} records");
+    // Read and written again, record for record the same.
+    let mut loaded = Rigid::new();
+    loaded.load(&bytes).expect("a state");
+    assert_eq!(loaded.save().expect("saved"), bytes);
+}
+
+#[test]
+fn a_state_cut_to_some_bodies_is_the_same_held_or_read_from_bytes() {
+    let mut game = game();
+    game.world().load_static(Some((0, 0)), cell());
+    game.step(50);
+    let bytes = game.snapshot().physics().expect("saved").to_vec();
+    let ids = ids(&game);
+    let mut rigid = Rigid::new();
+    rigid.load(&bytes).expect("a state");
+    let held = rigid.hold().expect("held");
+    let cuts: [&dyn Fn(EntityId) -> bool; 3] = [
+        &|id| id != ids[0] && id != ids[4],
+        &|id| id == ids[3],
+        &|_| true,
+    ];
+    for keep in cuts {
+        // Each cut from the same held state, after the others.
+        let from_held = rigid.only_held(&*held, keep).expect("cut");
+        let from_bytes = Rigid::new().only(&bytes, keep).expect("cut");
+        assert_eq!(from_held, from_bytes);
+        let mut part = Rigid::new();
+        part.load(&from_held).expect("a state");
+        assert!(part.bodies() < 7 || keep(ids[0]));
+    }
+    assert_eq!(rigid.only_held(&*held, &|_| true).expect("cut"), bytes);
 }

@@ -333,6 +333,15 @@ fn page_key(t: usize, column: u32, p: usize) -> u64 {
     h.finish() | 1
 }
 
+/// The key of the physics engine's record `key` (its own key,
+/// [`Physics::cuts`](crate::physics::Physics::cuts)): a page's, apart from
+/// every table page's.
+pub fn engine_key(key: u64) -> u64 {
+    let mut h = super::hash::Hasher::new(0x7068_7973);
+    h.word(key);
+    h.finish() | 1
+}
+
 /// The segments of an encoding `len` long whose pages are `pages`, in
 /// order: each page and the bytes before it, then the bytes past the last.
 pub fn segments(pages: &[Segment], len: usize) -> Vec<Segment> {

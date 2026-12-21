@@ -38,7 +38,7 @@ pub(crate) mod undo;
 #[cfg(test)]
 mod tests;
 
-pub use codec::{Restored, Segment, TAIL, segments};
+pub use codec::{Restored, Segment, TAIL, engine_key, segments};
 pub use command::{Commands, InvalidRecord, MAX_WRITERS, is_pending};
 pub(crate) use hash::Hasher;
 pub use layout::{AssetId, Component, FieldDesc, FieldKind, FieldSpec, FieldType, Layout};

@@ -1,24 +1,57 @@
-//! The bytes of a [`Rigid`] server: its Box3D world's snapshot image and
-//! geometry registry, then what it knows of the game's entities and static
-//! cells. A world loaded from them steps on bit for bit as the saved one.
+//! The bytes of a [`Rigid`] server: its Box3D world's snapshot image, the
+//! geometry its shapes share and what it knows of the game's entities and
+//! static cells, cut into records each keyed by what it holds (a body, a
+//! shape, a contact, a tree node, a geometry, an entity's entry), so two
+//! states line up and differ record by record. A world loaded from them
+//! steps on bit for bit as the saved one.
+//!
+//! A record is its length, doubled, with the low bit set when its key
+//! follows (a varint each); a clear bit keys it one past the record
+//! before. Then its bytes.
 
+use std::sync::{Arc, Mutex, PoisonError};
 use viso_box3d::body::{body_get_shape_count, body_get_shapes, body_set_user_data, destroy_body};
 use viso_box3d::id::{BodyId, JointId, ShapeId};
 use viso_box3d::joint::destroy_joint;
 use viso_box3d::physics_world::World;
 use viso_box3d::physics_world::joint_is_valid;
-use viso_box3d::recording::{RecBuffer, Recording, write_registry};
+
+use viso_box3d::recording::{GeometryCache, GeometryEntry, RecBuffer, Recording};
 use viso_box3d::recording_replay::{RecReader, load_registry};
 use viso_box3d::shape::shape_set_user_data;
 use viso_box3d::world_fork::{WorldState, world_load_state};
-use viso_box3d::world_snapshot::{SNAP_FLAG_VALIDATION, deserialize_into_shell, serialize_world};
+use viso_box3d::world_snapshot::{
+    SNAP_FLAG_VALIDATION, deserialize_into_shell, serialize_world_with,
+};
 use viso_game::{BodyKind, EntityId, HeldPhysics};
 
 use crate::convert::{STATIC, data};
 use crate::server::joints::JOINT_BITS;
 use crate::server::{Cell, Entry, JointEntry, new_world};
 
-const MAGIC: &[u8; 4] = b"RGD4";
+const MAGIC: &[u8; 4] = b"RGD5";
+
+/// The kinds of the records past the image's, whose kinds are below them:
+/// a geometry of the registry, keyed by its content hash; the registry's
+/// query tags; an entity's entry and a joint's, keyed by entity index; a
+/// static cell, by its place; the characters touching; the anchor.
+const REG_SLOT: u8 = 40;
+const REG_TAGS: u8 = 41;
+const ENTRY: u8 = 50;
+const CELL: u8 = 51;
+const TOUCHING: u8 = 52;
+const JOINT: u8 = 53;
+const ANCHOR: u8 = 54;
+
+/// The key of the record `index` of `kind`.
+fn key(kind: u8, index: u64) -> u64 {
+    u64::from(kind) << 56 | (index & 0x00ff_ffff_ffff_ffff)
+}
+
+/// The kind of the record keyed `key`.
+fn kind(key: u64) -> u8 {
+    (key >> 56) as u8
+}
 
 /// What a server knows beside its world: the entities' bodies, the static
 /// cells, the characters touching, the joints and the static body joints to
@@ -101,16 +134,95 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
-    /// The reader of `bytes`, decoded only where they are not the last.
-    fn of(&mut self, bytes: &[u8]) -> Option<&RecReader> {
-        if self.reader.is_none() || self.bytes != bytes {
+    /// The reader of the registry the records `slots` and `tags` of `state`
+    /// hold, decoded only where it is not the last.
+    fn of(&mut self, state: &[u8], slots: &[Record], tags: Record) -> Option<&RecReader> {
+        // The bytes the registry reader reads: the count, each geometry's
+        // kind, length and bytes, then the tags.
+        let pieces = || {
+            let count = (slots.len() as u32).to_le_bytes();
+            let each = slots.iter().flat_map(|r| {
+                let p = r.bytes(state);
+                let len = (p.len().saturating_sub(1) as u32).to_le_bytes();
+                [
+                    Piece::Slice(&p[..p.len().min(1)]),
+                    Piece::Word(len),
+                    Piece::Slice(&p[p.len().min(1)..]),
+                ]
+            });
+            core::iter::once(Piece::Word(count))
+                .chain(each)
+                .chain(core::iter::once(Piece::Slice(tags.bytes(state))))
+        };
+        if slots.iter().any(|r| r.bytes(state).is_empty()) {
+            return None;
+        }
+        let same = self.reader.is_some() && {
+            let mut rest = &self.bytes[..];
+            pieces().all(|p| match rest.strip_prefix(p.bytes()) {
+                Some(r) => {
+                    rest = r;
+                    true
+                }
+                None => false,
+            }) && rest.is_empty()
+        };
+        if !same {
             self.reader = None;
-            let reader = load_registry(bytes)?;
             self.bytes.clear();
-            self.bytes.extend_from_slice(bytes);
-            self.reader = Some(reader);
+            for p in pieces() {
+                self.bytes.extend_from_slice(p.bytes());
+            }
+            self.reader = Some(load_registry(&self.bytes)?);
         }
         self.reader.as_ref()
+    }
+}
+
+/// A stretch of the registry's bytes: a record's, or a length.
+enum Piece<'a> {
+    Slice(&'a [u8]),
+    Word([u8; 4]),
+}
+
+impl Piece<'_> {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Piece::Slice(s) => s,
+            Piece::Word(w) => w,
+        }
+    }
+}
+
+/// What a server and the states it holds share: the blobs of the geometry
+/// written before, and the world held states are loaded into to be written.
+#[derive(Default)]
+pub(crate) struct Shared {
+    geometry: GeometryCache,
+    scratch: Option<World>,
+    registry: Registry,
+}
+
+impl core::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Shared")
+            .field("geometry", &self.geometry.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// [`Shared`], shared.
+pub(crate) type SharedCell = Arc<Mutex<Shared>>;
+
+/// `shared`, locked.
+pub(crate) fn lock(shared: &SharedCell) -> std::sync::MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    /// The cache of geometry blobs.
+    pub(crate) fn geometry(&mut self) -> &mut GeometryCache {
+        &mut self.geometry
     }
 }
 
@@ -120,13 +232,28 @@ impl Registry {
 pub(crate) struct Held {
     pub(crate) world: WorldState,
     pub(crate) known: HeldKnown,
+    /// What the server that held it shares with it.
+    pub(crate) shared: Option<SharedCell>,
 }
 
 impl HeldPhysics for Held {
     fn encode(&self, out: &mut Vec<u8>) {
-        let mut world = new_world();
-        world_load_state(&mut world, &self.world);
-        write(&world, self.known.parts(), out);
+        match &self.shared {
+            Some(shared) => {
+                let mut shared = lock(shared);
+                let Shared {
+                    geometry, scratch, ..
+                } = &mut *shared;
+                let world = scratch.get_or_insert_with(new_world);
+                world_load_state(world, &self.world);
+                write(world, self.known.parts(), out, Some(geometry));
+            }
+            None => {
+                let mut world = new_world();
+                world_load_state(&mut world, &self.world);
+                write(&world, self.known.parts(), out, None);
+            }
+        }
     }
 
     fn size(&self) -> usize {
@@ -152,25 +279,159 @@ pub(crate) struct Parts<'a> {
     pub(crate) anchor: Option<BodyId>,
 }
 
-/// Appends the bytes of a server's `world` and `parts` to `out`.
-pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
+/// A record of a state: its key, where its header starts, where its bytes
+/// start and end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Record {
+    pub(crate) key: u64,
+    pub(crate) at: u32,
+    pub(crate) body: u32,
+    pub(crate) end: u32,
+}
+
+impl Record {
+    /// Its bytes in `state`.
+    pub(crate) fn bytes(self, state: &[u8]) -> &[u8] {
+        &state[self.body as usize..self.end as usize]
+    }
+}
+
+/// The records of `state` into `out`, in order; false when it is not a
+/// state this build saved.
+pub(crate) fn records(state: &[u8], out: &mut Vec<Record>) -> bool {
+    out.clear();
+    if state.get(..4) != Some(MAGIC) || u32::try_from(state.len()).is_err() {
+        return false;
+    }
+    let mut at = 4;
+    let mut last: Option<u64> = None;
+    while at < state.len() {
+        let start = at;
+        let Some(head) = varint(state, &mut at) else {
+            return false;
+        };
+        let key = if head & 1 == 1 {
+            varint(state, &mut at)
+        } else {
+            last.and_then(|k| k.checked_add(1))
+        };
+        let Some(key) = key else {
+            return false;
+        };
+        let Some(end) = usize::try_from(head >> 1)
+            .ok()
+            .and_then(|n| at.checked_add(n))
+            .filter(|&end| end <= state.len())
+        else {
+            return false;
+        };
+        out.push(Record {
+            key,
+            at: start as u32,
+            body: at as u32,
+            end: end as u32,
+        });
+        last = Some(key);
+        at = end;
+    }
+    true
+}
+
+fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut v = 0u64;
+    for shift in (0..64).step_by(7) {
+        let b = *bytes.get(*at)?;
+        *at += 1;
+        v |= u64::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+/// Writes records, each keyed one past the last unless its key says else.
+struct Frames<'a> {
+    out: &'a mut Vec<u8>,
+    last: Option<u64>,
+}
+
+impl Frames<'_> {
+    fn record(&mut self, key: u64, parts: &[&[u8]]) {
+        let len = parts.iter().map(|p| p.len() as u64).sum::<u64>();
+        if self.last.and_then(|k| k.checked_add(1)) == Some(key) {
+            put_varint(self.out, len << 1);
+        } else {
+            put_varint(self.out, (len << 1) | 1);
+            put_varint(self.out, key);
+        }
+        for p in parts {
+            self.out.extend_from_slice(p);
+        }
+        self.last = Some(key);
+    }
+}
+
+/// Appends the bytes of a server's `world` and `parts` to `out`, its
+/// geometry's blobs from `cache` where it holds them.
+pub(crate) fn write(
+    world: &World,
+    parts: Parts<'_>,
+    out: &mut Vec<u8>,
+    mut cache: Option<&mut GeometryCache>,
+) {
     // Every zero written +0: the same state saves to the same bytes on
     // every target and in every build, so peers hash alike.
     let mut image = RecBuffer::new();
     image.canonical_zeros = true;
+    image.marks = Some(Vec::new());
     let mut rec = Recording::new();
-    rec.buffer.canonical_zeros = true;
-    serialize_world(world, &mut image, &mut rec);
+    serialize_world_with(world, &mut image, &mut rec, cache.as_deref_mut());
     // The flags word of the image's header marks a debug build's: cleared,
     // the bytes and the snapshot hash are the same in every build.
     if let Some(flags) = image.data.get_mut(12) {
         *flags &= !(SNAP_FLAG_VALIDATION as u8);
     }
-    write_registry(&mut rec);
-    let mut w = Writer(out);
-    w.bytes(MAGIC);
-    w.blob(&image.data);
-    w.blob(&rec.buffer.data);
+    let marks = image.marks.take().unwrap_or_default();
+    // About its length, so the bytes are not moved as they grow: each
+    // record's header a few bytes, an entry's bytes under 200.
+    // The registry's entries hold their bytes, or the cache does.
+    let held = cache.as_deref();
+    let slot = |e| slot_bytes(held, e);
+    let registry: usize = rec
+        .registry
+        .entries
+        .iter()
+        .map(|e| slot(e).len() + 12)
+        .sum();
+    out.reserve(
+        MAGIC.len()
+            + image.data.len()
+            + marks.len() * 4
+            + registry
+            + (parts.live.len() + parts.cells.len() + parts.joint_live.len()) * 200
+            + parts.touching.len() * 16
+            + 64,
+    );
+    out.extend_from_slice(MAGIC);
+    let mut f = Frames { out, last: None };
+    for (k, &(key, at)) in marks.iter().enumerate() {
+        let end = marks.get(k + 1).map_or(image.data.len(), |m| m.1 as usize);
+        f.record(key, &[&image.data[at as usize..end]]);
+    }
+    for e in &rec.registry.entries {
+        f.record(key(REG_SLOT, e.content_hash), &[&[e.kind as u8], slot(e)]);
+    }
+    // The query tags: none in a snapshot.
+    f.record(key(REG_TAGS, 0), &[&0u32.to_le_bytes()]);
     let Parts {
         entries,
         live,
@@ -180,10 +441,11 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
         joint_live,
         anchor,
     } = parts;
-    w.u32(live.len() as u32);
+    let mut scratch = Vec::new();
     for (k, &index) in live.iter().enumerate() {
-        w.u32(index);
         let e = entries.get(k, index);
+        scratch.clear();
+        let mut w = Writer(&mut scratch);
         w.entity(e.id);
         w.body(e.body);
         w.u8(e.kind as u8);
@@ -209,9 +471,11 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
             }
             None => w.u8(0),
         }
+        f.record(key(ENTRY, u64::from(index)), &[&scratch]);
     }
-    w.u32(cells.len() as u32);
-    for c in cells {
+    for (k, c) in cells.iter().enumerate() {
+        scratch.clear();
+        let mut w = Writer(&mut scratch);
         w.u64(c.hash);
         w.u32(c.removed.len() as u32);
         for &i in &c.removed {
@@ -228,15 +492,20 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
             }
             None => w.u8(0),
         }
+        f.record(key(CELL, k as u64), &[&scratch]);
     }
+    scratch.clear();
+    let mut w = Writer(&mut scratch);
     w.u32(touching.len() as u32);
     for &(a, b) in touching {
         w.entity(a);
         w.entity(b);
     }
-    w.u32(joint_live.len() as u32);
+    f.record(key(TOUCHING, 0), &[&scratch]);
     for (k, &index) in joint_live.iter().enumerate() {
         let j = joints.get(k, index);
+        scratch.clear();
+        let mut w = Writer(&mut scratch);
         w.entity(j.id);
         match j.joint {
             Some(id) => {
@@ -250,7 +519,10 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
         for &b in &j.bits {
             w.u32(b);
         }
+        f.record(key(JOINT, u64::from(j.id.index())), &[&scratch]);
     }
+    scratch.clear();
+    let mut w = Writer(&mut scratch);
     match anchor {
         Some(body) => {
             w.u8(1);
@@ -258,72 +530,135 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
         }
         None => w.u8(0),
     }
+    f.record(key(ANCHOR, 0), &[&scratch]);
+    if let Some(cache) = cache {
+        cache.prune();
+    }
+}
+
+/// The bytes of the registry entry `e`, which `cache` holds when it was
+/// interned through one.
+fn slot_bytes<'a>(cache: Option<&'a GeometryCache>, e: &'a GeometryEntry) -> &'a [u8] {
+    match cache {
+        Some(cache) => cache.slot_bytes(e.id).unwrap_or_default(),
+        None => &e.bytes,
+    }
 }
 
 /// `state` keeping only the bodies of the entities `keep` keeps, the
 /// joints `keep` keeps between bodies both left, and the touching pairs
 /// among them; `None` when it is not one this build saved.
-pub(crate) fn only(state: &[u8], keep: &dyn Fn(EntityId) -> bool) -> Option<Vec<u8>> {
+pub(crate) fn only(
+    state: &[u8],
+    keep: &dyn Fn(EntityId) -> bool,
+    shared: &mut Shared,
+) -> Option<Vec<u8>> {
     let mut world = new_world();
-    let known = read(state, &mut world, &mut Registry::default())?;
-    let Known {
-        mut entries,
-        mut live,
-        cells,
-        mut touching,
-        mut joints,
-        mut joint_live,
-        anchor,
-    } = known;
-    for &i in &live {
-        let slot = &mut entries[i as usize];
-        if slot.as_ref().is_some_and(|e| !keep(e.id)) {
-            let e = slot.take().expect("a live entry");
-            destroy_body(&mut world, e.body);
+    let known = read(state, &mut world, &mut shared.registry)?;
+    let parts = Parts {
+        entries: Live::Sparse(&known.entries),
+        live: &known.live,
+        cells: &known.cells,
+        touching: &known.touching,
+        joints: Live::Sparse(&known.joints),
+        joint_live: &known.joint_live,
+        anchor: known.anchor,
+    };
+    Some(write_part(&mut world, parts, keep, &mut shared.geometry))
+}
+
+/// [`only`] of the state `held` holds, loaded into a world kept for it
+/// rather than read from bytes.
+pub(crate) fn only_held(
+    held: &Held,
+    keep: &dyn Fn(EntityId) -> bool,
+    shared: &mut Shared,
+) -> Vec<u8> {
+    let Shared {
+        geometry, scratch, ..
+    } = shared;
+    let world = scratch.get_or_insert_with(new_world);
+    world_load_state(world, &held.world);
+    write_part(world, held.known.parts(), keep, geometry)
+}
+
+/// The bytes of the part of the server's `world` and `parts` that `keep`
+/// keeps: the bodies of the others' entities destroyed in `world`, and the
+/// joints to them.
+fn write_part(
+    world: &mut World,
+    parts: Parts<'_>,
+    keep: &dyn Fn(EntityId) -> bool,
+    geometry: &mut GeometryCache,
+) -> Vec<u8> {
+    let mut live = Vec::with_capacity(parts.live.len());
+    let mut entries = Vec::with_capacity(parts.live.len());
+    for (k, &index) in parts.live.iter().enumerate() {
+        let e = parts.entries.get(k, index);
+        if keep(e.id) {
+            live.push(index);
+            entries.push(e.clone());
+        } else {
+            destroy_body(world, e.body);
         }
     }
-    live.retain(|&i| entries[i as usize].is_some());
-    for &i in &joint_live {
-        let slot = &mut joints[i as usize];
-        let Some(j) = slot.as_mut() else { continue };
-        let valid = j.joint.is_some_and(|id| joint_is_valid(&world, id));
+    let mut joint_live = Vec::with_capacity(parts.joint_live.len());
+    let mut joints = Vec::with_capacity(parts.joint_live.len());
+    for (k, &index) in parts.joint_live.iter().enumerate() {
+        let j = parts.joints.get(k, index);
+        let valid = j.joint.is_some_and(|id| joint_is_valid(world, id));
         if !keep(j.id) {
             if let Some(id) = j.joint.filter(|_| valid) {
-                destroy_joint(&mut world, id, false);
+                destroy_joint(world, id, false);
             }
-            *slot = None;
-        } else if !valid {
+            continue;
+        }
+        let mut j = j.clone();
+        if !valid {
             // A body it joined went with its entity: it waits for one again.
             j.joint = None;
         }
+        joint_live.push(index);
+        joints.push(j);
     }
-    joint_live.retain(|&i| joints[i as usize].is_some());
-    touching.retain(|&(a, b)| keep(a) && keep(b));
+    let touching: Vec<(EntityId, EntityId)> = parts
+        .touching
+        .iter()
+        .copied()
+        .filter(|&(a, b)| keep(a) && keep(b))
+        .collect();
     let mut out = Vec::new();
     let parts = Parts {
-        entries: Live::Sparse(&entries),
+        entries: Live::Dense(&entries),
         live: &live,
-        cells: &cells,
+        cells: parts.cells,
         touching: &touching,
-        joints: Live::Sparse(&joints),
+        joints: Live::Dense(&joints),
         joint_live: &joint_live,
-        anchor,
+        anchor: parts.anchor,
     };
-    write(&world, parts, &mut out);
-    Some(out)
+    write(world, parts, &mut out, Some(geometry));
+    out
 }
 
 /// Reads the server `state` holds into `world`, whatever it held before,
 /// its geometry through `registry`: what the server knows. `None` when it
 /// is not one this build saved, `world` then holding anything.
 pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> Option<Known> {
-    let mut r = Reader(state);
-    if r.take(4)? != MAGIC {
+    let mut all = Vec::new();
+    if !records(state, &mut all) {
         return None;
     }
-    let image = r.blob()?;
-    let rdr = registry.of(r.blob()?)?;
-    if !deserialize_into_shell(image, world, rdr) {
+    let image_end = all.partition_point(|r| kind(r.key) < REG_SLOT);
+    let mut image = Vec::with_capacity(state.len());
+    for r in &all[..image_end] {
+        image.extend_from_slice(r.bytes(state));
+    }
+    let rest = &all[image_end..];
+    let slots = rest.iter().take_while(|r| kind(r.key) == REG_SLOT).count();
+    let tags = *rest.get(slots).filter(|r| kind(r.key) == REG_TAGS)?;
+    let rdr = registry.of(state, &rest[..slots], tags)?;
+    if !deserialize_into_shell(&image, world, rdr) {
         return None;
     }
     // What a step leaves for the next to read, which no image holds: a
@@ -335,11 +670,21 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
     world.contact_end_events.iter_mut().for_each(Vec::clear);
     world.contact_hit_events.clear();
     world.joint_events.clear();
+    read_known(state, &rest[slots + 1..], world)
+}
+
+/// What the server knows, from the records past the registry's, its
+/// bodies tagged in `world`.
+fn read_known(state: &[u8], records: &[Record], world: &mut World) -> Option<Known> {
+    let mut at = 0;
+    let mut next = |want: u8| {
+        let r = records.get(at).filter(|r| kind(r.key) == want)?;
+        at += 1;
+        Some((r.key, Reader(r.bytes(state))))
+    };
     let mut entries: Vec<Option<Entry>> = Vec::new();
-    let count = r.u32()? as usize;
-    let mut live = Vec::with_capacity(count.min(state.len()));
-    for _ in 0..count {
-        let index = r.u32()?;
+    let mut live = Vec::new();
+    while let Some((key, mut r)) = next(ENTRY) {
         let id = r.entity()?;
         let body = r.body()?;
         let kind = BodyKind::from_index(i64::from(r.u8()?))?;
@@ -369,7 +714,8 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
             0 => None,
             _ => Some((r.body()?, [r.f32()?, r.f32()?, r.f32()?])),
         };
-        if id.index() != index {
+        let index = id.index();
+        if key != self::key(ENTRY, u64::from(index)) || !r.0.is_empty() {
             return None;
         }
         let i = index as usize;
@@ -402,12 +748,14 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
         });
         live.push(index);
     }
-    let count = r.u32()? as usize;
-    let mut cells = Vec::with_capacity(count.min(state.len()));
-    for _ in 0..count {
+    let mut cells = Vec::new();
+    while let Some((key, mut r)) = next(CELL) {
+        if key != self::key(CELL, cells.len() as u64) {
+            return None;
+        }
         let hash = r.u64()?;
         let n = r.u32()? as usize;
-        let mut removed = Vec::with_capacity(n.min(state.len()));
+        let mut removed = Vec::with_capacity(n.min(r.0.len() / 4));
         for _ in 0..n {
             removed.push(r.u32()?);
         }
@@ -420,6 +768,9 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
                 Some((key, r.u64()?))
             }
         };
+        if !r.0.is_empty() {
+            return None;
+        }
         cells.push(Cell {
             hash,
             removed,
@@ -427,15 +778,18 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
             voxel,
         });
     }
+    let (_, mut r) = next(TOUCHING)?;
     let count = r.u32()? as usize;
-    let mut touching = Vec::with_capacity(count.min(state.len()));
+    let mut touching = Vec::with_capacity(count.min(r.0.len() / 16));
     for _ in 0..count {
         touching.push((r.entity()?, r.entity()?));
     }
-    let count = r.u32()? as usize;
+    if !r.0.is_empty() {
+        return None;
+    }
     let mut joints: Vec<Option<JointEntry>> = Vec::new();
-    let mut joint_live = Vec::with_capacity(count.min(state.len()));
-    for _ in 0..count {
+    let mut joint_live = Vec::new();
+    while let Some((key, mut r)) = next(JOINT) {
         let id = r.entity()?;
         let joint = match r.u8()? {
             0 => None,
@@ -449,6 +803,9 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
         for b in &mut bits {
             *b = r.u32()?;
         }
+        if key != self::key(JOINT, u64::from(id.index())) || !r.0.is_empty() {
+            return None;
+        }
         let i = id.index() as usize;
         if i >= joints.len() {
             joints.resize(i + 1, None);
@@ -459,14 +816,18 @@ pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> 
         joints[i] = Some(JointEntry { id, joint, bits });
         joint_live.push(id.index());
     }
+    let (_, mut r) = next(ANCHOR)?;
     let anchor = match r.u8()? {
         0 => None,
         _ => Some(r.body()?),
     };
+    if !r.0.is_empty() {
+        return None;
+    }
     if let Some(body) = anchor {
         tag(world, body, STATIC);
     }
-    r.0.is_empty().then_some(Known {
+    (at == records.len()).then_some(Known {
         entries,
         live,
         cells,
@@ -508,10 +869,6 @@ impl Writer<'_> {
     fn f32(&mut self, v: f32) {
         self.u32((v + 0.0).to_bits());
     }
-    fn blob(&mut self, b: &[u8]) {
-        self.u32(b.len() as u32);
-        self.bytes(b);
-    }
     fn entity(&mut self, id: EntityId) {
         self.u32(id.index());
         self.u32(id.generation());
@@ -551,10 +908,6 @@ impl<'a> Reader<'a> {
     }
     fn f32(&mut self) -> Option<f32> {
         self.u32().map(f32::from_bits)
-    }
-    fn blob(&mut self) -> Option<&'a [u8]> {
-        let n = self.u32()? as usize;
-        self.take(n)
     }
     fn entity(&mut self) -> Option<EntityId> {
         Some(EntityId::new(self.u32()?, self.u32()?))

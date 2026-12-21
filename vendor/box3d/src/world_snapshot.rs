@@ -41,7 +41,10 @@ use crate::joint::{
 use crate::constants::MAX_MANIFOLD_POINTS;
 use crate::math_functions::{Pos, Vec2, WorldTransform};
 use crate::physics_world::World;
-use crate::recording::{rec_intern_compound, rec_intern_height_field, rec_intern_hull, rec_intern_mesh, RecBuffer, Recording};
+use crate::recording::{
+    rec_intern_compound_cached, rec_intern_height_field_cached, rec_intern_hull_cached, rec_intern_mesh_cached,
+    GeometryCache, RecBuffer, Recording,
+};
 use crate::recording_replay::{RecCursor, RecReader, RegistryGeometry};
 use crate::sensor::{Sensor, Visitor};
 use crate::shape::{Shape, ShapeGeometry};
@@ -325,7 +328,8 @@ fn des_hash_set(r: &mut RecCursor, hs: &mut HashSet) {
 }
 
 // DynamicTree: version, scalars, full node array (rebuild scratch excluded)
-fn ser_tree(buf: &mut RecBuffer, tree: &DynamicTree) {
+fn ser_tree(buf: &mut RecBuffer, tree: &DynamicTree, t: u32) {
+    buf.mark(record_key(record::TREE, t, 0));
     buf.w_u64(DYNAMIC_TREE_VERSION);
     buf.w_i32(tree.root);
     buf.w_i32(tree.node_count);
@@ -333,7 +337,8 @@ fn ser_tree(buf: &mut RecBuffer, tree: &DynamicTree) {
     buf.w_i32(tree.free_list);
     buf.w_i32(tree.proxy_count);
     buf.w_i32(tree.nodes.len() as i32);
-    for n in &tree.nodes {
+    for (i, n) in tree.nodes.iter().enumerate() {
+        buf.mark(record_key(record::TREE_NODE, t, i as u32));
         ser_tree_node(buf, n);
     }
 }
@@ -1259,9 +1264,11 @@ fn des_contact_cache(r: &mut RecCursor) -> ContactCache {
 
 fn ser_contacts(buf: &mut RecBuffer, world: &World) {
     let count = world.contacts.len() as i32;
+    buf.mark(record_key(record::CONTACTS, 0, 0));
     buf.w_i32(count);
 
     for i in 0..count {
+        buf.mark(record_key(record::CONTACT, 0, i as u32));
         let c = &world.contacts[i as usize];
         let is_live = c.contact_id == i;
 
@@ -1419,11 +1426,13 @@ fn shape_geo_kind(geom: &ShapeGeometry) -> i32 {
     }
 }
 
-fn ser_shapes(buf: &mut RecBuffer, world: &World, rec: &mut Recording) {
+fn ser_shapes(buf: &mut RecBuffer, world: &World, rec: &mut Recording, mut cache: Option<&mut GeometryCache>) {
     let count = world.shapes.len() as i32;
+    buf.mark(record_key(record::SHAPES, 0, 0));
     buf.w_i32(count);
 
     for i in 0..count {
+        buf.mark(record_key(record::SHAPE, 0, i as u32));
         let shape = &world.shapes[i as usize];
         let is_live = shape.id == i;
 
@@ -1486,20 +1495,20 @@ fn ser_shapes(buf: &mut RecBuffer, world: &World, rec: &mut Recording) {
                 buf.w_vec3(bounds.upper_bound);
             }
             ShapeGeometry::Hull(hull) => {
-                let gid = rec_intern_hull(rec, hull);
+                let gid = rec_intern_hull_cached(rec, hull, cache.as_deref_mut());
                 buf.w_u32(gid);
             }
             ShapeGeometry::Mesh(mesh) => {
-                let gid = rec_intern_mesh(rec, &mesh.data);
+                let gid = rec_intern_mesh_cached(rec, &mesh.data, cache.as_deref_mut());
                 buf.w_u32(gid);
                 buf.w_vec3(mesh.scale);
             }
             ShapeGeometry::HeightField(hf) => {
-                let gid = rec_intern_height_field(rec, hf);
+                let gid = rec_intern_height_field_cached(rec, hf, cache.as_deref_mut());
                 buf.w_u32(gid);
             }
             ShapeGeometry::Compound(compound) => {
-                let gid = rec_intern_compound(rec, compound);
+                let gid = rec_intern_compound_cached(rec, compound, cache.as_deref_mut());
                 buf.w_u32(gid);
             }
         }
@@ -1690,21 +1699,28 @@ fn des_shapes(r: &mut RecCursor, world: &mut World, rdr: &RecReader) {
 // Solver sets, graph colors, world config
 // ---------------------------------------------------------------------------
 
-fn ser_solver_set(buf: &mut RecBuffer, set: &SolverSet) {
+fn ser_solver_set(buf: &mut RecBuffer, set: &SolverSet, k: u32) {
+    buf.mark(record_key(record::SET_SIMS, k, 0));
     buf.w_i32(set.set_index);
 
     buf.w_i32(set.body_sims.len() as i32);
-    for s in &set.body_sims {
+    for (i, s) in set.body_sims.iter().enumerate() {
+        buf.mark(record_key(record::BODY_SIM, k, i as u32));
         ser_body_sim(buf, s);
     }
+    buf.mark(record_key(record::SET_STATES, k, 0));
     buf.w_i32(set.body_states.len() as i32);
-    for s in &set.body_states {
+    for (i, s) in set.body_states.iter().enumerate() {
+        buf.mark(record_key(record::BODY_STATE, k, i as u32));
         ser_body_state(buf, s);
     }
+    buf.mark(record_key(record::SET_JOINTS, k, 0));
     buf.w_i32(set.joint_sims.len() as i32);
-    for s in &set.joint_sims {
+    for (i, s) in set.joint_sims.iter().enumerate() {
+        buf.mark(record_key(record::JOINT_SIM, k, i as u32));
         ser_joint_sim(buf, s);
     }
+    buf.mark(record_key(record::SET_REST, k, 0));
     ser_i32_array(buf, &set.contact_indices);
     buf.w_i32(set.island_sims.len() as i32);
     for s in &set.island_sims {
@@ -1867,6 +1883,55 @@ fn des_world_config(r: &mut RecCursor, world: &mut World) {
     world.enable_speculative = (flags & 0x08) != 0;
 }
 
+// ---------------------------------------------------------------------------
+// Record keys (PORT EXTENSION)
+// ---------------------------------------------------------------------------
+
+/// The kinds of the records an image is cut into ([`RecBuffer::marks`]):
+/// each a stretch of the image the same in two images of worlds whose
+/// element it holds is the same.
+pub mod record {
+    /// The header, the world's scalars and its id pools.
+    pub const HEAD: u8 = 1;
+    /// The count of solver sets.
+    pub const SETS: u8 = 2;
+    /// A solver set's index and count of body sims; a body sim.
+    pub const SET_SIMS: u8 = 3;
+    pub const BODY_SIM: u8 = 4;
+    /// A solver set's count of body states; a body state.
+    pub const SET_STATES: u8 = 5;
+    pub const BODY_STATE: u8 = 6;
+    /// A solver set's count of joint sims; a joint sim.
+    pub const SET_JOINTS: u8 = 7;
+    pub const JOINT_SIM: u8 = 8;
+    /// A solver set's contact indices and island sims.
+    pub const SET_REST: u8 = 9;
+    pub const BODIES: u8 = 10;
+    pub const BODY: u8 = 11;
+    pub const SHAPES: u8 = 12;
+    pub const SHAPE: u8 = 13;
+    pub const CONTACTS: u8 = 14;
+    pub const CONTACT: u8 = 15;
+    pub const JOINTS: u8 = 16;
+    pub const JOINT: u8 = 17;
+    pub const SENSORS: u8 = 18;
+    pub const ISLANDS: u8 = 19;
+    pub const ISLAND: u8 = 20;
+    /// A broad-phase tree's scalars and count of nodes; a node.
+    pub const TREE: u8 = 21;
+    pub const TREE_NODE: u8 = 22;
+    /// The broad phase's moved proxies, move array and pairs.
+    pub const PAIRS: u8 = 23;
+    /// A graph color.
+    pub const COLOR: u8 = 24;
+}
+
+/// The key of a record: its kind ([`record`]), the array it is of (a
+/// solver set's, a tree's), and its place in it.
+pub const fn record_key(kind: u8, of: u32, index: u32) -> u64 {
+    (kind as u64) << 56 | ((of as u64) & 0xff_ffff) << 32 | index as u64
+}
+
 // Release per-object references that the restore will overwrite, so restoring
 // over a populated world stays consistent (C: b3FreeLiveSimElements; the
 // manual frees collapse to Vec/Arc drops, only the hull database reference
@@ -1892,9 +1957,24 @@ fn free_live_sim_elements(world: &mut World) {
 /// geometry into rec.registry. On success buf holds a self-contained snapshot
 /// image (geometry lives in the registry). Returns the byte count.
 pub fn serialize_world(world: &World, buf: &mut RecBuffer, rec: &mut Recording) -> i32 {
+    serialize_world_with(world, buf, rec, None)
+}
+
+/// PORT EXTENSION: [`serialize_world`], the geometry's blobs taken from
+/// `cache` where it holds them; the bytes are the same.
+pub fn serialize_world_with(
+    world: &World,
+    buf: &mut RecBuffer,
+    rec: &mut Recording,
+    mut cache: Option<&mut GeometryCache>,
+) -> i32 {
     let start_size = buf.size();
+    if let Some(cache) = cache.as_deref_mut() {
+        cache.begin();
+    }
 
     // Snapshot header
+    buf.mark(record_key(record::HEAD, 0, 0));
     buf.w_u32(SNAP_MAGIC);
     buf.w_u32(SNAP_VERSION);
     buf.w_u32(compute_layout_hash());
@@ -1919,30 +1999,36 @@ pub fn serialize_world(world: &World, buf: &mut RecBuffer, rec: &mut Recording) 
     ser_id_pool(buf, &world.solver_set_id_pool);
 
     // Solver sets
+    buf.mark(record_key(record::SETS, 0, 0));
     buf.w_i32(world.solver_sets.len() as i32);
-    for set in &world.solver_sets {
-        ser_solver_set(buf, set);
+    for (k, set) in world.solver_sets.iter().enumerate() {
+        ser_solver_set(buf, set, k as u32);
     }
 
     // Sparse body array (userData is host wiring, zeroed on the copy)
+    buf.mark(record_key(record::BODIES, 0, 0));
     buf.w_i32(world.bodies.len() as i32);
-    for body in &world.bodies {
+    for (i, body) in world.bodies.iter().enumerate() {
+        buf.mark(record_key(record::BODY, 0, i as u32));
         ser_body(buf, body);
     }
 
     // Shape sparse array with geometry interning
-    ser_shapes(buf, world, rec);
+    ser_shapes(buf, world, rec, cache);
 
     // Contact sparse array with manifolds and mesh triangleCache
     ser_contacts(buf, world);
 
     // Joint sparse array (userData scrubbed)
+    buf.mark(record_key(record::JOINTS, 0, 0));
     buf.w_i32(world.joints.len() as i32);
-    for joint in &world.joints {
+    for (i, joint) in world.joints.iter().enumerate() {
+        buf.mark(record_key(record::JOINT, 0, i as u32));
         ser_joint(buf, joint);
     }
 
     // Sensors: shapeId + 3 inner arrays each
+    buf.mark(record_key(record::SENSORS, 0, 0));
     buf.w_i32(world.sensors.len() as i32);
     for s in &world.sensors {
         buf.w_i32(s.shape_id);
@@ -1952,8 +2038,10 @@ pub fn serialize_world(world: &World, buf: &mut RecBuffer, rec: &mut Recording) 
     }
 
     // Islands: 4 scalars + 3 inner arrays each
+    buf.mark(record_key(record::ISLANDS, 0, 0));
     buf.w_i32(world.islands.len() as i32);
-    for island in &world.islands {
+    for (i, island) in world.islands.iter().enumerate() {
+        buf.mark(record_key(record::ISLAND, 0, i as u32));
         buf.w_i32(island.set_index);
         buf.w_i32(island.local_index);
         buf.w_i32(island.island_id);
@@ -1976,8 +2064,9 @@ pub fn serialize_world(world: &World, buf: &mut RecBuffer, rec: &mut Recording) 
     // Broad phase
     let bp = &world.broad_phase;
     for t in 0..BODY_TYPE_COUNT {
-        ser_tree(buf, &bp.trees[t]);
+        ser_tree(buf, &bp.trees[t], t as u32);
     }
+    buf.mark(record_key(record::PAIRS, 0, 0));
     for t in 0..BODY_TYPE_COUNT {
         ser_bit_set(buf, &bp.moved_proxies[t]);
     }
@@ -1986,6 +2075,7 @@ pub fn serialize_world(world: &World, buf: &mut RecBuffer, rec: &mut Recording) 
 
     // Constraint graph
     for c in 0..GRAPH_COLOR_COUNT {
+        buf.mark(record_key(record::COLOR, c as u32, 0));
         ser_graph_color(buf, &world.constraint_graph.colors[c], c == OVERFLOW_INDEX as usize);
     }
 
