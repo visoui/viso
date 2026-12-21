@@ -144,6 +144,12 @@ impl GameWorld {
             .unwrap_or_default()
     }
 
+    /// How wide a region's cell is, in metres; `None` for a world of no
+    /// regions, whose origin never moves.
+    pub fn cell_size(&self) -> Option<f32> {
+        self.cell_size.get()
+    }
+
     /// The cell the world's `(0, 0)` stands at, in the coordinates it
     /// started in.
     pub fn origin_cells(&self) -> (i32, i32) {

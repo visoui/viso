@@ -1373,7 +1373,8 @@ impl SceneFrame {
     /// holding the same `Arc`, culled whole by its world box. A group
     /// changed is a new `Arc`.
     pub fn push_group(&mut self, group: &Arc<SceneGroup>) {
-        self.groups.push(GroupRef(group.clone(), Dither::ALL));
+        self.groups
+            .push(GroupRef(group.clone(), Dither::ALL, [0.0; 3]));
     }
 
     /// Draw retained `group` as [`push_group`](Self::push_group) does, in
@@ -1382,8 +1383,18 @@ impl SceneFrame {
     /// two, the side keeping more pixels casts the shadow. Nothing for a
     /// part of none.
     pub fn push_group_dithered(&mut self, group: &Arc<SceneGroup>, dither: Dither) {
+        self.push_group_moved(group, dither, Vec3::ZERO);
+    }
+
+    /// Draw retained `group` as [`push_group_dithered`](Self::push_group_dithered)
+    /// does, every instance moved by `by`: what keeps a group made before
+    /// the world's origin moved where it was, its meshes, maps and bakes
+    /// kept, its instances laid out again only when `by` is not the move
+    /// it was last drawn with. A group is drawn with one move at a time.
+    pub fn push_group_moved(&mut self, group: &Arc<SceneGroup>, dither: Dither, by: Vec3) {
         if !dither.is_empty() {
-            self.groups.push(GroupRef(group.clone(), dither));
+            self.groups
+                .push(GroupRef(group.clone(), dither, by.to_array()));
         }
     }
 
@@ -1407,6 +1418,14 @@ impl SceneFrame {
     /// The groups it draws and the part of the pixels each keeps.
     pub fn dithered_groups(&self) -> impl Iterator<Item = (&Arc<SceneGroup>, Dither)> {
         self.groups.iter().map(|g| (&g.0, g.1))
+    }
+
+    /// The groups it draws, the part of the pixels each keeps and how far
+    /// it moves them.
+    pub fn moved_groups(&self) -> impl Iterator<Item = (&Arc<SceneGroup>, Dither, Vec3)> {
+        self.groups
+            .iter()
+            .map(|g| (&g.0, g.1, Vec3::from_array(g.2)))
     }
 
     /// Pushes what `push` pushes in only `dither`'s part of the pixels, as

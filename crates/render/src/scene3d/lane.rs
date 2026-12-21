@@ -349,6 +349,9 @@ pub struct SceneStats {
     pub groups_culled: u32,
     /// New groups the upload budget held back to a later frame.
     pub groups_waiting: u32,
+    /// Groups drawn moved otherwise than before, their instances laid out
+    /// again.
+    pub groups_moved: u32,
     /// Rows of body sets drawn, and those culled by their page's box.
     pub bodies: u32,
     pub bodies_culled: u32,
@@ -963,7 +966,7 @@ fn moved(instance: &SceneInstance) -> bool {
 
 /// A retained group on the device: its instances' buffer, its runs of one
 /// mesh in one material placed alike, and its world box.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct GpuGroup {
     buffer: Option<BufferId>,
     /// The meshes it owns, uploaded with it.
@@ -971,6 +974,8 @@ struct GpuGroup {
     /// The materials over its meshes' lightmaps, the lightmaps and their
     /// baked lamps.
     lightmaps: Vec<(MaterialId, TextureId, Option<TextureId>)>,
+    /// The material each of its meshes draws in.
+    materials: Vec<MaterialId>,
     runs: Vec<GroupRun>,
     /// Its runs' parts, each run's in order ([`GroupRun::parts`]).
     parts: Vec<GroupPart>,
@@ -1139,6 +1144,8 @@ struct Held {
     group: Arc<SceneGroup>,
     gpu: GpuGroup,
     slots: Vec<u32>,
+    /// How far its instances were moved as they were laid out.
+    moved: [f32; 3],
 }
 
 /// A bucket of a body set on the device: its rows' buffer and its
@@ -2476,13 +2483,12 @@ impl SceneLane {
 
     /// Upload `group`'s instances into a buffer of their own, by mesh,
     /// material and winding.
-    fn upload_group<B: GpuBackend>(&mut self, backend: &mut B, group: &SceneGroup) -> GpuGroup {
-        let mut runs = Vec::new();
-        let mut parts = Vec::new();
-        let mut sorted = Vec::new();
-        let mut bytes = Vec::with_capacity(group.instance_count() * SceneInstance::SIZE);
-        let mut boxed: Option<([f32; 3], [f32; 3])> = None;
-        let mut first = 0u32;
+    fn upload_group<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        group: &SceneGroup,
+        by: [f32; 3],
+    ) -> GpuGroup {
         let meshes: Vec<MeshId> = group
             .owned
             .iter()
@@ -2582,12 +2588,43 @@ impl SceneLane {
                 id
             })
             .collect();
+        let mut gpu = GpuGroup {
+            buffer: None,
+            meshes,
+            lightmaps,
+            materials,
+            runs: Vec::new(),
+            parts: Vec::new(),
+            sorted: Vec::new(),
+            centre: [0.0; 3],
+            half: [0.0; 3],
+        };
+        self.lay_out(backend, group, &mut gpu, by);
+        gpu
+    }
+
+    /// Lays out the instances of `group` into `gpu`'s buffer, each moved
+    /// by `by`, in runs of neighbours and their parts, with their boxes:
+    /// a buffer of its own, the one it had let go.
+    fn lay_out<B: GpuBackend>(
+        &mut self,
+        backend: &mut B,
+        group: &SceneGroup,
+        gpu: &mut GpuGroup,
+        by: [f32; 3],
+    ) {
+        let mut runs = Vec::new();
+        let mut parts = Vec::new();
+        let mut sorted = Vec::new();
+        let mut bytes = Vec::with_capacity(group.instance_count() * SceneInstance::SIZE);
+        let mut boxed: Option<([f32; 3], [f32; 3])> = None;
+        let mut first = 0u32;
         let owned = group
             .owned
             .iter()
-            .zip(&meshes)
-            .zip(materials)
-            .map(|((o, &id), material)| (material, id, o.instances.as_slice()));
+            .zip(&gpu.meshes)
+            .zip(&gpu.materials)
+            .map(|((o, &id), &material)| (material, id, o.instances.as_slice()));
         for (material, mesh_id, batch) in group.batches.iter().chain(owned) {
             let Some(mesh) = self.mesh(backend, mesh_id).filter(|m| !m.skinned) else {
                 continue;
@@ -2606,6 +2643,9 @@ impl SceneLane {
                         let mut instance = *i;
                         if group.reach.is_finite() && instance.motion[3] <= 0.0 {
                             instance.motion[3] = group.reach;
+                        }
+                        for (row, by) in instance.rows.iter_mut().zip(by) {
+                            row[3] += by;
                         }
                         (0, instance, mesh.bounds.placed(&instance))
                     })
@@ -2707,17 +2747,13 @@ impl SceneLane {
             self.stats.uploaded += bytes.len() as u64;
             buffer
         });
-        let (centre, half) = boxed.unwrap_or(([0.0; 3], [0.0; 3]));
-        GpuGroup {
-            buffer,
-            meshes,
-            lightmaps,
-            runs,
-            parts,
-            sorted,
-            centre,
-            half,
+        if let Some(old) = core::mem::replace(&mut gpu.buffer, buffer) {
+            backend.destroy_buffer(old);
         }
+        (gpu.centre, gpu.half) = boxed.unwrap_or(([0.0; 3], [0.0; 3]));
+        gpu.runs = runs;
+        gpu.parts = parts;
+        gpu.sorted = sorted;
     }
 
     /// Holds the groups `frame` names for slot `i`, uploading the new ones
@@ -2737,7 +2773,8 @@ impl SceneLane {
         }
         held.clear();
         let mut waiting = false;
-        for (group, dither) in frame.dithered_groups() {
+        for (group, dither, by) in frame.moved_groups() {
+            let by = by.to_array();
             let group = if self.retained_at.contains_key(&group.key)
                 || self.settled
                 || self.spent == 0
@@ -2756,17 +2793,28 @@ impl SceneLane {
                 Some(&at) => at,
                 None => {
                     self.spent += group.bytes();
-                    let gpu = self.upload_group(backend, group);
+                    let gpu = self.upload_group(backend, group, by);
                     self.retained.push(Held {
                         group: group.clone(),
                         gpu,
                         slots: Vec::new(),
+                        moved: by,
                     });
                     let at = self.retained.len() as u32 - 1;
                     self.retained_at.insert(group.key, at);
                     at
                 }
             };
+            // Moved otherwise than it was laid out: its instances alone
+            // laid out again.
+            if self.retained[at as usize].moved != by {
+                let h = &mut self.retained[at as usize];
+                let (group, mut gpu) = (h.group.clone(), core::mem::take(&mut h.gpu));
+                self.lay_out(backend, &group, &mut gpu, by);
+                let h = &mut self.retained[at as usize];
+                (h.gpu, h.moved) = (gpu, by);
+                self.stats.groups_moved += 1;
+            }
             let h = &mut self.retained[at as usize];
             if !h.slots.contains(&i) {
                 h.slots.push(i);

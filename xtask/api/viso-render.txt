@@ -800,6 +800,7 @@ impl SceneFrame :: pub fn highlights(&self) -> &[(MeshId, MaterialId, SceneInsta
 impl SceneFrame :: pub fn instance_count(&self) -> usize
 impl SceneFrame :: pub fn lights(&self) -> &[Light]
 impl SceneFrame :: pub fn lines(&self) -> (&[SceneInstance], &[SceneInstance])
+impl SceneFrame :: pub fn moved_groups(&self) -> impl Iterator<Item = (&Arc<SceneGroup>, Dither, Vec3)>
 impl SceneFrame :: pub fn new() -> SceneFrame
 impl SceneFrame :: pub fn particles(&self) -> &[ParticleEmitter]
 impl SceneFrame :: pub fn push(&mut self, mesh: impl Into<MeshId>, instance: SceneInstance)
@@ -811,6 +812,7 @@ impl SceneFrame :: pub fn push_deformed( &mut self, mesh: &Arc<SceneMesh>, mater
 impl SceneFrame :: pub fn push_dithered(&mut self, dither: Dither, push: impl FnOnce(&mut SceneFrame))
 impl SceneFrame :: pub fn push_group(&mut self, group: &Arc<SceneGroup>)
 impl SceneFrame :: pub fn push_group_dithered(&mut self, group: &Arc<SceneGroup>, dither: Dither)
+impl SceneFrame :: pub fn push_group_moved(&mut self, group: &Arc<SceneGroup>, dither: Dither, by: Vec3)
 impl SceneFrame :: pub fn push_light(&mut self, light: Light)
 impl SceneFrame :: pub fn push_line(&mut self, from: Vec3, to: Vec3, color: LinearStraight, width: f32)
 impl SceneFrame :: pub fn push_line_over(&mut self, from: Vec3, to: Vec3, color: LinearStraight, width: f32)
@@ -2819,6 +2821,7 @@ pub struct SceneStats :: pub gpu_culled_batches: u32
 pub struct SceneStats :: pub gpu_culled_buckets: u32
 pub struct SceneStats :: pub groups: u32
 pub struct SceneStats :: pub groups_culled: u32
+pub struct SceneStats :: pub groups_moved: u32
 pub struct SceneStats :: pub groups_waiting: u32
 pub struct SceneStats :: pub instances: u32
 pub struct SceneStats :: pub lightmaps_baked: u32

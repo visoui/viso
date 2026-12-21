@@ -699,6 +699,8 @@ pub struct WorldScene {
     cells: Vec<CellDraw>,
     /// Cells that streamed in and wait for a fill to make their draws.
     cells_pending: bool,
+    /// The cell the world's origin stood at as the cells were last drawn.
+    origin_cells: (i32, i32),
     /// The bytes of cell groups a fill may make, and the bytes the groups
     /// held may take; past them a cell draws its proxy.
     budget: CellBudget,
@@ -952,6 +954,12 @@ type ByShape = Vec<(Shape, Vec<SceneInstance>)>;
 #[derive(Debug)]
 struct CellDraw {
     cell: ResidentCell,
+    /// Its data as the world holds it now.
+    data: Arc<StaticCell>,
+    /// How far what it draws moved since it was made: the world's origin
+    /// moved since by the opposite. Everything it holds stands where it was
+    /// made; what it draws is moved by this.
+    shift: Vec3,
     shapes: ByShape,
     /// Each scatter batch's reach, instances by shape, and by shape each
     /// instance's sky (what [`StaticCell::scatter_sky`] baked of its copy).
@@ -1002,9 +1010,11 @@ struct CellDraw {
 }
 
 impl CellDraw {
-    fn new(cell: &ResidentCell, data: &StaticCell) -> CellDraw {
+    fn new(cell: &ResidentCell, data: &Arc<StaticCell>) -> CellDraw {
         let mut draw = CellDraw {
             cell: cell.clone(),
+            data: data.clone(),
+            shift: Vec3::ZERO,
             shapes: Vec::new(),
             scatter: Vec::new(),
             assets: Vec::new(),
@@ -1162,6 +1172,11 @@ impl CellDraw {
             }
         }
         draw
+    }
+
+    /// Where its centre stands now.
+    fn at(&self) -> Vec3 {
+        self.centre + self.shift
     }
 
     /// Resolves each model its glTF boxes draw in `drawn` (asking `m` for
@@ -1815,9 +1830,25 @@ impl WorldScene {
         let same_sockets = self.sockets.as_slice() == stage.sockets();
         let world = scheduler.world();
         let same_statics = !world.sync_static_set(&mut self.static_set) && !self.cells_pending;
-        if !same_statics {
+        // A rebase of the origin since: the cells it only moved keep what
+        // they draw, moved.
+        let origin = world.origin_cells();
+        let rebased = (origin != self.origin_cells).then(|| {
+            let cells = (
+                origin.0 - self.origin_cells.0,
+                origin.1 - self.origin_cells.1,
+            );
+            let size = world.cell_size().unwrap_or(0.0);
+            (
+                cells,
+                -vec3(cells.0 as f32 * size, 0.0, cells.1 as f32 * size),
+            )
+        });
+        self.origin_cells = origin;
+        if !same_statics || rebased.is_some() {
             let budget = (!self.settled).then_some(CELLS_BUDGET);
-            self.cells_pending = !redraw_cells(&self.static_set, &mut self.cells, world, budget);
+            self.cells_pending =
+                !redraw_cells(&self.static_set, &mut self.cells, world, budget, rebased);
         }
         self.ragdolls.begin(world, alpha, dt);
         if !redraw
@@ -2018,7 +2049,7 @@ impl WorldScene {
             if let Some(m) = models.as_mut() {
                 cell.find_assets_far(m);
             }
-            let d = (cell.centre - eye).length();
+            let d = (cell.at() - eye).length();
             let start = self.budget.proxy_beyond as f32;
             let end = start * CROSSFADE;
             let share = ((d - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
@@ -2028,7 +2059,7 @@ impl WorldScene {
                 cell.assets_dither = near;
                 if !far.is_empty() {
                     held += cell.assets_bytes;
-                    frame.push_group_dithered(&g, far);
+                    frame.push_group_moved(&g, far, cell.shift);
                 }
             }
             match models.as_mut() {
@@ -2117,7 +2148,7 @@ impl WorldScene {
         // draws its proxy.
         let mut order: Vec<usize> = (0..self.cells.len()).collect();
         order.sort_by(|&a, &b| {
-            let d = |c: &CellDraw| (c.centre - eye).length();
+            let d = |c: &CellDraw| (c.at() - eye).length();
             d(&self.cells[a]).total_cmp(&d(&self.cells[b]))
         });
         let mut made = 0usize;
@@ -2130,7 +2161,8 @@ impl WorldScene {
             if cell.is_empty() {
                 continue;
             }
-            let d = (cell.centre - eye).length();
+            let d = (cell.at() - eye).length();
+            let by = cell.shift;
             let start = self.budget.proxy_beyond as f32;
             let end = start * CROSSFADE;
             let share = ((d - start) / (end - start).max(1e-3)).clamp(0.0, 1.0);
@@ -2148,7 +2180,7 @@ impl WorldScene {
                 cell.group = None;
                 if let Some(g) = cell.stand_in(want) {
                     held += cell.far_bytes;
-                    frame.push_group(&g);
+                    frame.push_group_moved(&g, Dither::ALL, by);
                 }
                 continue;
             }
@@ -2165,20 +2197,20 @@ impl WorldScene {
                     held += cell.bytes;
                     let (near, far) = Dither::crossfade(share);
                     for g in &groups {
-                        frame.push_group_dithered(g, near);
+                        frame.push_group_moved(g, near, by);
                     }
                     if !far.is_empty()
                         && let Some(g) = cell.stand_in(want)
                     {
                         held += cell.far_bytes;
-                        frame.push_group_dithered(&g, far);
+                        frame.push_group_moved(&g, far, by);
                     }
                 }
                 None => {
                     self.waiting = true;
                     if let Some(g) = cell.stand_in(want) {
                         held += cell.far_bytes;
-                        frame.push_group(&g);
+                        frame.push_group_moved(&g, Dither::ALL, by);
                     }
                 }
             }
@@ -2187,19 +2219,24 @@ impl WorldScene {
         scheduler.note_scene_bytes(made as u64, held as u64);
         for cell in &self.cells {
             let dither = cell.assets_dither;
+            let moved = |body: &Extracted| Extracted {
+                position: body.position + cell.shift,
+                ..*body
+            };
             match &cell.props {
                 Some(props) => {
                     if let Some(g) = &props.group {
-                        frame.push_group_dithered(g, dither);
+                        frame.push_group_moved(g, dither, cell.shift);
                     }
                     for &i in &props.rest {
-                        let body = &cell.assets[i as usize];
-                        frame.push_dithered(dither, |frame| draw(frame, body, None));
+                        let body = moved(&cell.assets[i as usize]);
+                        frame.push_dithered(dither, |frame| draw(frame, &body, None));
                     }
                 }
                 None => {
                     for body in &cell.assets {
-                        frame.push_dithered(dither, |frame| draw(frame, body, None));
+                        let body = moved(body);
+                        frame.push_dithered(dither, |frame| draw(frame, &body, None));
                     }
                 }
             }
@@ -2601,10 +2638,14 @@ fn redraw_cells(
     cells: &mut Vec<CellDraw>,
     world: &viso_game::GameWorld,
     budget: Option<std::time::Duration>,
+    rebased: Option<((i32, i32), Vec3)>,
 ) -> bool {
     // The set as synced, its cells' data alongside, and what was drawn,
     // all by cell.
     let data = world.static_cells();
+    if let Some((by_cells, by)) = rebased {
+        moved_cells(set, &data, cells, by_cells, by);
+    }
     let streaming = budget.filter(|_| {
         cells
             .iter()
@@ -2637,6 +2678,36 @@ fn redraw_cells(
         }
     }
     whole
+}
+
+/// Keeps the draws of the cells a rebase of the origin by `by_cells`
+/// (`by` metres the other way) only moved: each renamed as the cell it is
+/// now and moved by `by`, where the cell it is now holds what it held
+/// moved by `by` and removes what it removed. The others are let go, to
+/// be made anew.
+fn moved_cells(
+    set: &[ResidentCell],
+    data: &[(viso_game::StaticCellKey, u64, Option<Arc<StaticCell>>)],
+    cells: &mut Vec<CellDraw>,
+    by_cells: (i32, i32),
+    by: Vec3,
+) {
+    cells.retain_mut(|d| {
+        let key = d.cell.cell.map(|(x, z)| (x - by_cells.0, z - by_cells.1));
+        let Ok(at) = set.binary_search_by_key(&key, |c| c.cell) else {
+            return false;
+        };
+        let (now, Some(held)) = (&set[at], &data[at].2) else {
+            return false;
+        };
+        if now.removed != d.cell.removed || d.data.shifted(by.to_array()) != **held {
+            return false;
+        }
+        d.cell = now.clone();
+        d.data = held.clone();
+        d.shift += by;
+        true
+    });
 }
 
 /// What the sockets' entities are animated by: the stage's animators, by
@@ -4262,6 +4333,122 @@ system Graded implements QuickGame {
         let mut frame = SceneFrame::new();
         assert!(scene.fill(&game, None, &mut frame));
         assert!(frame.lut.is_none() && frame.post.grade.lut_amount == 0.0);
+    }
+
+    #[test]
+    fn a_rebase_moves_the_cells_drawn_instead_of_making_them_again() {
+        use std::sync::Arc;
+        use viso_game::{StaticBox, StaticCell};
+
+        let source = "
+import viso::game::{FixedUpdate, FixedFrame};
+system Idle implements FixedUpdate {
+    action fixed_update(frame: FixedFrame) {}
+}
+";
+        let origin = viso_dsl::frontend::Origin {
+            package: "app".to_owned(),
+            module: vec!["main".to_owned()],
+            language: None,
+            ..Default::default()
+        };
+        let compiled = viso_dsl::frontend::compile_file_in(source, &origin, viso_game::natives());
+        let module = compiled.behavior.bytecode().expect("bytecode");
+        let module = module.with_cell_size(viso_behavior::CellSize::new(32.0));
+        let mut vm =
+            viso_behavior::Vm::new(std::rc::Rc::new(module), viso_behavior::Budget::default());
+        vm.link(&viso_game::natives(), &[]).expect("link");
+        let mut game = Scheduler::new(vm).expect("a game");
+        let cell = |x: f32| {
+            let boxes = (0..4)
+                .map(|i| StaticBox {
+                    one_way: false,
+                    decor: false,
+                    at: [x + i as f32 * 3.0, 0.5, 4.0],
+                    half: [0.5; 3],
+                })
+                .collect::<Vec<_>>();
+            Arc::new(StaticCell {
+                boxes,
+                batches: vec![viso_game::level::StaticBatch {
+                    mesh: viso_game::level::StaticMesh::Kit(Model::Cube),
+                    boxes: (0..4).collect(),
+                }],
+                scatter: Vec::new(),
+                terrain: Vec::new(),
+                tiles: Vec::new(),
+            })
+        };
+        game.world().load_static(Some((0, 0)), cell(4.0));
+        game.world().load_static(Some((1, 0)), cell(36.0));
+        // Every instance the frame's groups draw where they draw it, by
+        // mesh, in no order.
+        let placed = |frame: &SceneFrame| {
+            let mut all: Vec<(viso_ui::scene3d::MeshId, [f32; 3])> = frame
+                .moved_groups()
+                .filter(|(g, _, _)| g.stand_in().is_some())
+                .flat_map(|(g, _, by)| {
+                    g.batches().flat_map(move |(_, mesh, instances)| {
+                        instances.iter().map(move |i| {
+                            let at = core::array::from_fn(|k| i.rows[k][3] + by.to_array()[k]);
+                            (mesh, at)
+                        })
+                    })
+                })
+                .collect();
+            all.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).expect("finite"));
+            all
+        };
+        let mut scene = WorldScene::default();
+        let mut frame = SceneFrame::new();
+        let mut fills = 0;
+        while scene.fill(&game, None, &mut frame) && fills < 8 {
+            fills += 1;
+        }
+        let groups: Vec<Arc<SceneGroup>> = frame.groups().cloned().collect();
+        let before = placed(&frame);
+        assert_eq!(before.len(), 8, "both cells' boxes");
+
+        game.world().rebase((1, 0)).expect("a rebase");
+        game.step(1);
+        assert_eq!(game.world().origin_cells(), (1, 0));
+        assert!(scene.fill(&game, None, &mut frame));
+        // The same groups, moved back a cell.
+        let now: Vec<Arc<SceneGroup>> = frame.groups().cloned().collect();
+        assert_eq!(now.len(), groups.len());
+        let shifts: Vec<Vec3> = scene.cells.iter().map(|c| c.shift).collect();
+        assert_eq!(shifts, [vec3(-32.0, 0.0, 0.0); 2]);
+        assert!(now.iter().all(|a| groups.iter().any(|b| Arc::ptr_eq(a, b))));
+        assert!(
+            frame
+                .moved_groups()
+                .all(|(_, _, by)| by == vec3(-32.0, 0.0, 0.0))
+        );
+        // Where a scene made anew draws the rebased cells.
+        let mut fresh = WorldScene::default();
+        let mut made = SceneFrame::new();
+        let mut fills = 0;
+        while fresh.fill(&game, None, &mut made) && fills < 8 {
+            fills += 1;
+        }
+        assert!(made.moved_groups().all(|(_, _, by)| by == Vec3::ZERO));
+        let (moved, anew) = (placed(&frame), placed(&made));
+        assert_eq!(moved.len(), anew.len());
+        for (a, b) in moved.iter().zip(&anew) {
+            assert_eq!(a.0, b.0);
+            assert!(
+                (0..3).all(|k| (a.1[k] - b.1[k]).abs() < 1e-4),
+                "{a:?} {b:?}"
+            );
+        }
+        // A cell whose content changed in the move is made anew.
+        game.world().load_static(Some((0, 0)), cell(-20.0));
+        game.world().rebase((-1, 0)).expect("a rebase");
+        game.step(1);
+        assert!(scene.fill(&game, None, &mut frame));
+        let shifts: Vec<Vec3> = scene.cells.iter().map(|c| c.shift).collect();
+        assert_eq!(shifts.len(), 2);
+        assert!(shifts.contains(&Vec3::ZERO), "{shifts:?}");
     }
 
     fn game_of(source: &str) -> Scheduler {

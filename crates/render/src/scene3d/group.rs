@@ -17,14 +17,18 @@ use super::{
     Batches, LampBake, Light, MaterialId, MeshId, SceneInstance, SceneVertex, VertexExtra,
 };
 
-/// A frame's hold on a group, and the part of its pixels it keeps: groups
-/// compare by identity, not content.
+/// A frame's hold on a group, the part of its pixels it keeps and how far
+/// it moves the group's instances: groups compare by identity, not content.
 #[derive(Debug, Clone)]
-pub(crate) struct GroupRef(pub(crate) Arc<SceneGroup>, pub(crate) Dither);
+pub(crate) struct GroupRef(
+    pub(crate) Arc<SceneGroup>,
+    pub(crate) Dither,
+    pub(crate) [f32; 3],
+);
 
 impl PartialEq for GroupRef {
     fn eq(&self, other: &GroupRef) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) && self.1 == other.1
+        Arc::ptr_eq(&self.0, &other.0) && self.1 == other.1 && self.2 == other.2
     }
 }
 

@@ -11,7 +11,8 @@ use devices::{Device, Draw, differing, on_devices};
 use viso_gpu::{CpuRaster, GpuBackend, RawWindowHandle, SurfaceId, TextureDesc, TextureFormat};
 use viso_math::{LinearStraight, Quat, Vec3, vec3};
 use viso_render::scene3d::{
-    AmbientOcclusion, Camera, SceneFrame, SceneGroup, SceneInstance, Shadows, Shape, instance,
+    AmbientOcclusion, Camera, Dither, SceneFrame, SceneGroup, SceneInstance, Shadows, Shape,
+    instance,
 };
 use viso_render::{Border, Primitive, Quad, Rect, Renderer, Rgba, SceneDraw, SceneSlot};
 
@@ -1136,4 +1137,55 @@ fn a_groups_blended_instances_draw_sorted_with_the_frames() {
     assert_eq!(differing(&b.present(2), &expected, 0), 0);
     let again = b.r.take_scene_stats();
     assert_eq!(again.uploaded, 2 * SceneInstance::SIZE as u64, "{again:?}");
+}
+
+/// A group of the content moved by `by`, drawn unmoved.
+fn built_moved(k: &mut Kit, by: Vec3) {
+    let mut group = SceneGroup::new();
+    for (shape, mut i) in content() {
+        for (row, by) in i.rows.iter_mut().zip(by.to_array()) {
+            row[3] += by;
+        }
+        group.push(shape, i);
+    }
+    let mut f = frame(Shadows::default());
+    f.push_group(&Arc::new(group));
+    k.r.swap_scene(SLOT, &mut f);
+}
+
+#[test]
+fn a_group_drawn_moved_draws_as_one_made_moved_laid_out_again_only_when_the_move_changes() {
+    let group = group();
+    let moved = |k: &mut Kit, by: Vec3| {
+        let mut f = frame(Shadows::default());
+        f.push_group_moved(&group, Dither::ALL, by);
+        k.r.swap_scene(SLOT, &mut f);
+    };
+    let mut b = Kit::new();
+    for (t, by) in [vec3(0.5, 0.0, -0.3), vec3(-0.25, 0.0, 0.4)]
+        .into_iter()
+        .enumerate()
+    {
+        let t = 2 * t as u64;
+        let mut a = Kit::new();
+        built_moved(&mut a, by);
+        let expected = a.present(1);
+        b.r.take_scene_stats();
+        moved(&mut b, by);
+        assert_eq!(
+            differing(&b.present(t + 1), &expected, 0),
+            0,
+            "moved by {by:?}"
+        );
+        let stats = b.r.take_scene_stats();
+        // Laid out at its first move, and again at its second.
+        assert_eq!(stats.groups_moved, u32::from(t > 0), "{stats:?}");
+        // The same move again: nothing laid out or uploaded but the
+        // placeholder instance.
+        moved(&mut b, by);
+        assert_eq!(differing(&b.present(t + 2), &expected, 0), 0);
+        let again = b.r.take_scene_stats();
+        assert_eq!(again.groups_moved, 0, "{again:?}");
+        assert_eq!(again.uploaded, SceneInstance::SIZE as u64, "{again:?}");
+    }
 }
