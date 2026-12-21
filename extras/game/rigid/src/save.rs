@@ -8,7 +8,7 @@ use viso_box3d::joint::destroy_joint;
 use viso_box3d::physics_world::World;
 use viso_box3d::physics_world::joint_is_valid;
 use viso_box3d::recording::{RecBuffer, Recording, write_registry};
-use viso_box3d::recording_replay::load_registry;
+use viso_box3d::recording_replay::{RecReader, load_registry};
 use viso_box3d::shape::shape_set_user_data;
 use viso_box3d::world_fork::{WorldState, world_load_state};
 use viso_box3d::world_snapshot::{SNAP_FLAG_VALIDATION, deserialize_into_shell, serialize_world};
@@ -91,10 +91,27 @@ impl<'a, T> Live<'a, T> {
     }
 }
 
-/// What a save holds: the world and what the server knows.
-pub(crate) struct Saved {
-    pub(crate) world: World,
-    pub(crate) known: Known,
+/// The geometry registry of the last state read, decoded: a state that
+/// carries the same registry, as the states a server sends do while no
+/// shape is added, reads its geometry from it instead of decoding it again.
+#[derive(Debug, Default)]
+pub(crate) struct Registry {
+    bytes: Vec<u8>,
+    reader: Option<RecReader>,
+}
+
+impl Registry {
+    /// The reader of `bytes`, decoded only where they are not the last.
+    fn of(&mut self, bytes: &[u8]) -> Option<&RecReader> {
+        if self.reader.is_none() || self.bytes != bytes {
+            self.reader = None;
+            let reader = load_registry(bytes)?;
+            self.bytes.clear();
+            self.bytes.extend_from_slice(bytes);
+            self.reader = Some(reader);
+        }
+        self.reader.as_ref()
+    }
 }
 
 /// A server's state held in memory: its world's arrays, cloned, and what
@@ -247,7 +264,8 @@ pub(crate) fn write(world: &World, parts: Parts<'_>, out: &mut Vec<u8>) {
 /// joints `keep` keeps between bodies both left, and the touching pairs
 /// among them; `None` when it is not one this build saved.
 pub(crate) fn only(state: &[u8], keep: &dyn Fn(EntityId) -> bool) -> Option<Vec<u8>> {
-    let Saved { mut world, known } = read(state, new_world())?;
+    let mut world = new_world();
+    let known = read(state, &mut world, &mut Registry::default())?;
     let Known {
         mut entries,
         mut live,
@@ -295,19 +313,28 @@ pub(crate) fn only(state: &[u8], keep: &dyn Fn(EntityId) -> bool) -> Option<Vec<
     Some(out)
 }
 
-/// The server `state` holds; `None` when it is not one this build saved.
-pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
+/// Reads the server `state` holds into `world`, whatever it held before,
+/// its geometry through `registry`: what the server knows. `None` when it
+/// is not one this build saved, `world` then holding anything.
+pub(crate) fn read(state: &[u8], world: &mut World, registry: &mut Registry) -> Option<Known> {
     let mut r = Reader(state);
     if r.take(4)? != MAGIC {
         return None;
     }
     let image = r.blob()?;
-    let registry = r.blob()?;
-    let mut world = fresh;
-    let rdr = load_registry(registry)?;
-    if !deserialize_into_shell(image, &mut world, &rdr) {
+    let rdr = registry.of(r.blob()?)?;
+    if !deserialize_into_shell(image, world, rdr) {
         return None;
     }
+    // What a step leaves for the next to read, which no image holds: a
+    // world read into steps on as a fresh one would.
+    world.body_move_events.clear();
+    world.sensor_begin_events.clear();
+    world.contact_begin_events.clear();
+    world.sensor_end_events.iter_mut().for_each(Vec::clear);
+    world.contact_end_events.iter_mut().for_each(Vec::clear);
+    world.contact_hit_events.clear();
+    world.joint_events.clear();
     let mut entries: Vec<Option<Entry>> = Vec::new();
     let count = r.u32()? as usize;
     let mut live = Vec::with_capacity(count.min(state.len()));
@@ -353,7 +380,7 @@ pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
             return None;
         }
         // The image keeps no user data: the bodies learn their entity again.
-        tag(&mut world, body, data(id));
+        tag(world, body, data(id));
         entries[i] = Some(Entry {
             id,
             body,
@@ -385,7 +412,7 @@ pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
             removed.push(r.u32()?);
         }
         let body = r.body()?;
-        tag(&mut world, body, STATIC);
+        tag(world, body, STATIC);
         let voxel = match r.u8()? {
             0 => None,
             _ => {
@@ -437,19 +464,16 @@ pub(crate) fn read(state: &[u8], fresh: World) -> Option<Saved> {
         _ => Some(r.body()?),
     };
     if let Some(body) = anchor {
-        tag(&mut world, body, STATIC);
+        tag(world, body, STATIC);
     }
-    r.0.is_empty().then_some(Saved {
-        world,
-        known: Known {
-            entries,
-            live,
-            cells,
-            touching,
-            joints,
-            joint_live,
-            anchor,
-        },
+    r.0.is_empty().then_some(Known {
+        entries,
+        live,
+        cells,
+        touching,
+        joints,
+        joint_live,
+        anchor,
     })
 }
 

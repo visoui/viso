@@ -401,6 +401,8 @@ impl ServerSession {
     /// each client with an interest its own.
     fn keep_state(&mut self) {
         let mut snapshot = self.game.snapshot();
+        // Encoded once, the engine's state is shared by every client's.
+        snapshot.settle_physics();
         for &(c, how) in &self.tiers {
             // A client with no interest has no place to measure from.
             if how == Replicate::Never {

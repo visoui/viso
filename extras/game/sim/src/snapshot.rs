@@ -230,6 +230,17 @@ impl GameSnapshot {
     /// Keeps only the rows of the regions `keep` wants (region 0, of no
     /// cell, among them as it says): the others' are taken out, their
     /// entities gone. The regions kept that hold rows.
+    /// Encodes a held engine state into bytes it keeps: what every copy
+    /// taken after shares, so encoding them, and cutting them to a
+    /// client's bodies, encodes the engine's state no more.
+    pub(crate) fn settle_physics(&mut self) {
+        if let Some(EngineState::Held(held)) = &self.physics {
+            let mut out = Vec::new();
+            held.encode(&mut out);
+            self.physics = Some(EngineState::Bytes(out.into()));
+        }
+    }
+
     /// The regions it holds rows or static cells in.
     pub(crate) fn regions(&self) -> BTreeSet<u32> {
         let mut regions: BTreeSet<u32> = self.world.regions_with_rows().collect();

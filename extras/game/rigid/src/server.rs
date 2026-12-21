@@ -341,6 +341,8 @@ pub struct Rigid {
     one_ways: Arc<RwLock<OneWays>>,
     /// The threads it steps on.
     workers: u32,
+    /// The geometry of the last state it loaded, decoded.
+    registry: crate::save::Registry,
     /// The world's voxel terrain, which its chunks' cells are meshed from
     /// about the bodies.
     voxels: VoxelSync,
@@ -439,6 +441,7 @@ impl Rigid {
             targets: Vec::new(),
             planar: false,
             workers,
+            registry: Default::default(),
             one_ways,
             vehicles: Vec::new(),
             voxels: VoxelSync::default(),
@@ -2115,10 +2118,10 @@ impl Physics for Rigid {
     }
 
     fn load(&mut self, state: &[u8]) -> Result<(), PhysicsError> {
-        match crate::save::read(state, world_on(self.workers)) {
-            Some(saved) => {
-                let k = saved.known;
-                self.world = saved.world;
+        // Read into the world it has, its arrays and threads kept, the
+        // geometry decoded again only where the state's is new.
+        match crate::save::read(state, &mut self.world, &mut self.registry) {
+            Some(k) => {
                 self.entries = k.entries;
                 self.live = k.live;
                 self.cells = k.cells;

@@ -138,6 +138,29 @@ fn a_restored_world_steps_on_bit_for_bit() {
 }
 
 #[test]
+fn saved_bytes_loaded_over_a_world_that_ran_on_step_as_into_a_fresh_one() {
+    let mut game = game();
+    game.world().load_static(Some((0, 0)), cell());
+    game.step(50);
+    let saved = GameSnapshot::decode(&game.snapshot().encode()).expect("decoded");
+    let ahead = run(&mut game, 120);
+
+    // A world that ran on, its bodies touching and its events pending, as a
+    // client's has when the next state comes: loaded over, again and again,
+    // it steps as the run it was saved from.
+    let mut client = self::game();
+    client.world().load_static(Some((0, 0)), cell());
+    client.step(170);
+    for _ in 0..3 {
+        assert!(!client.restore(&saved).degraded);
+        assert_eq!(client.snapshot().physics(), saved.physics());
+        assert_eq!(run(&mut client, 120), ahead);
+    }
+    let touched = state(&game, "touched");
+    assert_eq!(state(&client, "touched"), touched);
+}
+
+#[test]
 fn a_world_saved_twice_saves_the_same_bytes() {
     let mut game = game();
     game.step(40);
