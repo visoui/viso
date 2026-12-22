@@ -581,6 +581,15 @@ impl StateStore {
         self.env.scheme_ask.take()
     }
 
+    /// Whether a frame is owed what the store holds: a write or derivation
+    /// to flush, or an ask of the window (a title, a scheme) to apply.
+    pub fn owes_frame(&self) -> bool {
+        self.has_pending()
+            || self.has_derived()
+            || self.has_window_title_ask()
+            || self.env.scheme_ask.is_some()
+    }
+
     /// Replaces the size class policy; the anchors resolve against it when
     /// they next settle.
     pub fn set_size_class_policy(&mut self, policy: SizeClassPolicy) {

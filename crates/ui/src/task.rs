@@ -11,9 +11,10 @@
 //! state. What it writes back is a [`Commit`]: the continuation of a finished
 //! task, or an [`AsyncCx`] update of a running one. Commits queue on the store
 //! in the order they were made and run with an
-//! [`UpdateCx`](crate::context::UpdateCx) at the next frame boundary, so their
-//! writes join that frame's transaction, and a commit whose owner was freed
-//! meanwhile is dropped. A runtime that owns its tasks by another node than
+//! [`UpdateCx`](crate::context::UpdateCx) at the wake that queued them (or at
+//! the next frame boundary, for one queued in a frame); their writes join the
+//! next frame's transaction, and a commit whose owner was freed meanwhile is
+//! dropped. A runtime that owns its tasks by another node than
 //! the dispatching one (a component's tasks belong to the component) names
 //! that owner with each spawn.
 
@@ -28,7 +29,7 @@ use crate::context::UpdateCx;
 use crate::node::NodeId;
 use crate::state::{StateId, StateValue};
 
-/// The state-writing tail of a finished task, run at a frame boundary.
+/// The state-writing tail of a finished task, run with an [`UpdateCx`].
 pub type Continuation = Box<dyn FnOnce(&mut UpdateCx<'_>)>;
 
 /// A task's future as the store holds it.
@@ -76,8 +77,7 @@ impl TaskOps {
     }
 }
 
-/// A write a task hands back, run at the next frame boundary while its owner
-/// lives.
+/// A write a task hands back, run with an [`UpdateCx`] while its owner lives.
 pub struct Commit(CommitKind);
 
 enum CommitKind {
@@ -166,7 +166,7 @@ impl AsyncCx {
         self.owner
     }
 
-    /// Write `value` to state `id` at the next frame boundary.
+    /// Write `value` to state `id` when the commit runs.
     pub fn set(&self, id: StateId, value: StateValue) {
         self.commits
             .queue
@@ -174,18 +174,18 @@ impl AsyncCx {
             .push((self.owner, Commit(CommitKind::Set(id, value))));
     }
 
-    /// Run `then` with the frame's [`UpdateCx`] at the next frame boundary.
+    /// Run `then` with an [`UpdateCx`] when the commit runs.
     pub fn update(&self, then: impl FnOnce(&mut UpdateCx<'_>) + 'static) {
         self.commits.push_run(self.owner, Box::new(then));
     }
 }
 
-/// The rounds a frame boundary gives tasks that its own commits spawn or
-/// wake: a task chain whose steps finish at once advances several steps in one
-/// frame, and one that keeps waking itself yields to the next.
+/// The rounds a commit run gives tasks that its own commits spawn or wake: a
+/// task chain whose steps finish at once advances several steps in one run,
+/// and one that keeps waking itself yields to the next.
 pub const FRAME_ROUNDS: u32 = 8;
 
-/// Run the tasks' writes at a frame boundary: poll the due tasks, run every
+/// Run the tasks' writes: poll the due tasks, run every
 /// queued commit, and repeat while those runs spawned or woke tasks, for up to
 /// `rounds` rounds. `scratch` is reused across calls.
 pub fn commit_tasks(

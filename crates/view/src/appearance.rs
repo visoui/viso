@@ -55,6 +55,14 @@ impl HostAppearance {
     pub fn take_blur(&self) -> Option<Option<f32>> {
         self.blur.take()
     }
+
+    /// Whether an ask waits for the app.
+    pub fn is_pending(&self) -> bool {
+        let material = self.material.take();
+        let pending = material.is_some() || self.asked.get().is_some() || self.blur.get().is_some();
+        self.material.set(material);
+        pending
+    }
 }
 
 /// A view host's appearance service.

@@ -11,8 +11,8 @@
 //!
 //! What the platform view reports goes through a [`NativeSender`]
 //! ([`BuildCx::native_events`]): any thread sends, and the node's handler
-//! hears every report at the next frame boundary, with the state store to
-//! write. Once the node is freed a send reports `false` and keeps nothing.
+//! hears every report on the loop thread at the wake it brings, with the
+//! state store to write. Once the node is freed a send reports `false` and keeps nothing.
 //!
 //! [`BuildCx::native_view`]: crate::BuildCx::native_view
 //! [`BuildCx::native_events`]: crate::BuildCx::native_events
@@ -176,7 +176,7 @@ impl<T> std::fmt::Debug for NativeSender<T> {
 }
 
 impl<T> NativeSender<T> {
-    /// Hand `item` to the node's handler at the next frame boundary; `false`,
+    /// Hand `item` to the node's handler at the wake it brings; `false`,
     /// dropping it, once the node is gone.
     pub fn send(&self, item: T) -> bool {
         if self.inbox.closed.load(Ordering::Acquire) {

@@ -196,6 +196,11 @@ impl StateStore {
         self.title_ask.take()
     }
 
+    /// Whether a title was asked since the last take.
+    pub fn has_window_title_ask(&self) -> bool {
+        self.title_ask.is_some()
+    }
+
     /// Allocate a state cell holding `initial`, reusing a free slot when
     /// possible. The returned [`StateId`] is the binding key.
     pub fn alloc(&mut self, initial: StateValue) -> StateId {

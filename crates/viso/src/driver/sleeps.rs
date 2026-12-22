@@ -6,8 +6,9 @@
 //! when it will be shown, ahead of the clock by the display's lead, and
 //! frames come a refresh apart: a sleep rings on the frame shown nearest its
 //! instant, half a refresh either way, and the loop wakes for it that lead
-//! and half a refresh early, so that frame rings it and runs what its task
-//! hands back.
+//! and half a refresh early. The wake rings it at the instant a frame asked
+//! then is shown, and what its task hands back commits there: it asks that
+//! frame only when it changed what the window shows.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -31,6 +32,9 @@ pub(crate) struct Sleeps {
     lead: Cell<Duration>,
     /// Half the display's refresh: how early a frame may ring a sleep.
     slack: Cell<Duration>,
+    /// When the last frame is shown and the display's refresh: the grid
+    /// the frames after it are shown on.
+    grid: Cell<Option<(Instant, Duration)>>,
 }
 
 /// The most a frame's instant is taken to lead the clock.
@@ -102,12 +106,31 @@ impl Sleeps {
         self.slack.set((refresh / 2).min(MAX_LEAD));
     }
 
+    /// Records when the last frame is shown, `present`, and the display's
+    /// refresh: the frames after it are shown a whole number of refreshes on.
+    pub(crate) fn set_grid(&self, present: Instant, refresh: Duration) {
+        self.grid
+            .set((!refresh.is_zero()).then_some((present, refresh)));
+    }
+
     /// When the loop asks for the frame that rings the soonest sleep: its
     /// due instant less the display's lead and half a refresh.
     pub(crate) fn wake_at(&self) -> Option<Instant> {
         let due = self.earliest()?;
         let early = self.lead.get() + self.slack.get();
         Some(due.checked_sub(early).unwrap_or(due))
+    }
+
+    /// The instant a frame asked for at `now` is shown: `now` and the
+    /// display's lead, on the display's grid, after the last frame's.
+    pub(crate) fn shown(&self, now: Instant) -> Instant {
+        let at = now + self.lead.get();
+        let Some((present, refresh)) = self.grid.get() else {
+            return at;
+        };
+        let after = at.saturating_duration_since(present);
+        let steps = after.as_nanos().div_ceil(refresh.as_nanos()).max(1);
+        present + refresh * u32::try_from(steps).unwrap_or(u32::MAX)
     }
 }
 
@@ -230,6 +253,31 @@ mod tests {
             Some(due - 2 * MAX_LEAD),
             "both are bounded"
         );
+    }
+
+    #[test]
+    fn a_wake_rings_a_sleep_at_the_present_on_the_display_s_grid() {
+        let sleeps = Rc::new(Sleeps::default());
+        let ms = Duration::from_millis;
+        let present = Instant::now() + Duration::from_secs(60);
+        sleeps.ring(present);
+        sleeps.set_display(ms(16), ms(16));
+        sleeps.set_grid(present, ms(16));
+        let mut timers = (sleeps.maker())();
+        let _sleep = timers.sleep(ms(30));
+        let wake = sleeps.wake_at().expect("a sleep waits");
+        assert_eq!(wake, present + ms(6));
+        let shown = sleeps.shown(wake);
+        assert_eq!(shown, present + ms(32), "the present nearest 30 ms on");
+        sleeps.ring(shown);
+        assert_eq!(sleeps.earliest(), None);
+        let _next = timers.sleep(ms(30));
+        assert_eq!(
+            sleeps.earliest(),
+            Some(present + ms(62)),
+            "the next counts from that present"
+        );
+        assert_eq!(sleeps.shown(sleeps.wake_at().unwrap()), present + ms(64));
     }
 
     #[test]

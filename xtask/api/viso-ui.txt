@@ -1527,6 +1527,7 @@ impl StateStore :: pub fn get(&self, id: StateId) -> Option<StateValue>
 impl StateStore :: pub fn handle<H: crate::ControlHandle>(&mut self) -> H
 impl StateStore :: pub fn has_derived(&self) -> bool
 impl StateStore :: pub fn has_pending(&self) -> bool
+impl StateStore :: pub fn has_window_title_ask(&self) -> bool
 impl StateStore :: pub fn id_for_key(&self, key: StateKey) -> Option<StateId>
 impl StateStore :: pub fn is_live(&self, id: StateId) -> bool
 impl StateStore :: pub fn key_of(&self, id: StateId) -> Option<StateKey>
@@ -1536,6 +1537,7 @@ impl StateStore :: pub fn mark_adaptive_scope(&mut self, node: NodeId, basis: Op
 impl StateStore :: pub fn mark_avoiding(&mut self, node: NodeId, avoid: Avoid, base: Inset)
 impl StateStore :: pub fn migrate_state( &mut self, key: StateKey, new_initial: StateValue, widen: impl FnOnce(StateValue, StateValue) -> Option<StateValue>, ) -> (StateId, StateMigration)
 impl StateStore :: pub fn new() -> Self
+impl StateStore :: pub fn owes_frame(&self) -> bool
 impl StateStore :: pub fn pad_avoiding(&mut self, nodes: &mut NodeStore) -> bool
 impl StateStore :: pub fn release_anchor(&mut self, anchor: AnchorId) -> bool
 impl StateStore :: pub fn set(&mut self, id: StateId, value: StateValue) -> bool

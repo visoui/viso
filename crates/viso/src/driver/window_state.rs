@@ -676,6 +676,30 @@ impl WindowState {
         self.store.assets().revision() != self.assets_served || self.gpu_newly_lost()
     }
 
+    /// Runs what the window's tasks handed back now, at the wake, rather
+    /// than in its next frame; whether that frame is owed for what they did:
+    /// a write to flush, an ask of the window, a task still woken, an effect
+    /// to run, a dialog asked, something moving.
+    pub(crate) fn commit_tasks_now(&mut self) -> bool {
+        self.store.set_dirty_cause(viso_ui::DirtyCause::Task);
+        viso_ui::task::commit_tasks(
+            &mut self.store,
+            &mut self.states,
+            &self.bindings,
+            &mut self.commits,
+            viso_ui::task::FRAME_ROUNDS,
+        );
+        self.store.set_dirty_cause(viso_ui::DirtyCause::Other);
+        self.states.owes_frame()
+            || self.store.any_dirty()
+            || self.store.commits_pending()
+            || self.store.tasks_woken()
+            || self.store.has_pending_effects()
+            || self.dialogs.take_asked()
+            || self.is_animating()
+            || self.owes_frame()
+    }
+
     /// Replaces a lost device, once a new one opens and the platform has a
     /// native window `raw` to draw in. What the old device held — the window's
     /// GPU state, its glyph atlases, the textures, models and scenes its

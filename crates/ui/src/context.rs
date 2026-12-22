@@ -1109,7 +1109,7 @@ impl<'a> EventCx<'a> {
     }
 
     /// Run `future` like [`spawn`](Self::spawn), then hand its output to
-    /// `then` with an [`UpdateCx`] at the frame boundary after it finishes.
+    /// `then` with an [`UpdateCx`] once it finishes.
     ///
     /// ```ignore
     /// let opened = cx.services().launcher().open_url("https://viso.dev/");

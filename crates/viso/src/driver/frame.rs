@@ -320,12 +320,20 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
             }
         }
         let now = cx.frame_now();
-        // A sleep that came due wakes its task; one the next frame's instant
-        // reaches frames the windows, which ring it as they show.
-        self.sleeps.ring(now);
-        if self.sleeps.wake_at().is_some_and(|at| at <= now) {
-            for ws in &self.windows {
-                cx.request_redraw(ws.window);
+        // A sleep that came due wakes its task, and on a display so does one
+        // the next frame would ring: the wake rings it at the instant that
+        // frame is shown, and what its task hands back commits below. A
+        // headless clock moves only by its frames, which ring what their
+        // instants reach.
+        #[cfg(not(feature = "headless"))]
+        self.sleeps.ring(self.sleeps.shown(now));
+        #[cfg(feature = "headless")]
+        {
+            self.sleeps.ring(now);
+            if self.sleeps.wake_at().is_some_and(|at| at <= now) {
+                for ws in &self.windows {
+                    cx.request_redraw(ws.window);
+                }
             }
         }
         // Poll the woken tasks now, not at the next frame: a step that only
@@ -373,7 +381,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 }
             }
         }
-        for ws in &self.windows {
+        let mut committed = false;
+        for ws in &mut self.windows {
             let timer_due = ws
                 .timers
                 .earliest()
@@ -387,8 +396,29 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                 .any(|at| at <= now);
             let asset_due =
                 (decoded && !ws.store.assets().is_empty()) || (played && !ws.players.is_empty());
-            if ws.store.commits_pending() || ws.store.tasks_woken() || timer_due || asset_due {
+            // What the tasks handed back commits now, as input does when it
+            // arrives: a continuation that changes nothing shown costs no
+            // frame.
+            let owed = (ws.store.commits_pending() || ws.store.tasks_woken()) && {
+                committed = true;
+                ws.commit_tasks_now()
+            };
+            if owed || timer_due || asset_due {
                 cx.request_redraw(ws.window);
+            }
+        }
+        // What they asked of the app beyond their windows: the shell's asks
+        // apply now, the clipboard's and the appearance's with a frame.
+        if committed {
+            shell::hear(&self.view_shell);
+            shell::apply(cx, &mut self.shell);
+            if self.clipboard.is_pending()
+                || self.appearance.is_pending()
+                || viso_ui::work::inline_pending()
+            {
+                for ws in &self.windows {
+                    cx.request_redraw(ws.window);
+                }
             }
         }
     }
@@ -786,6 +816,8 @@ impl<A: Application> viso_runtime::FrameDriver for AppDriver<A> {
                             .saturating_duration_since(Instant::now()),
                         timing.refresh_interval,
                     );
+                    self.sleeps
+                        .set_grid(timing.target_present, timing.refresh_interval);
                 }
                 self.sleeps.ring(cx.frame_now());
                 for ws in &mut self.windows {

@@ -349,8 +349,7 @@ impl EffectCx<'_> {
     }
 
     /// Run `future` like [`spawn`](Self::spawn), then hand its output to
-    /// `then` with an [`UpdateCx`](crate::context::UpdateCx) at the frame boundary
-    /// after it ends, unless the effect ran again or went first.
+    /// `then` with an [`UpdateCx`](crate::context::UpdateCx) once it ends, unless the effect ran again or went first.
     pub fn spawn_then<T: 'static>(
         &mut self,
         future: impl core::future::Future<Output = T> + 'static,

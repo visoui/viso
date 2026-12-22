@@ -3,8 +3,8 @@
 //!
 //! A task is a fiber of the host's VM carried by a chain of UI tasks: each
 //! runs until the task awaits a native's work, and the UI task that awaits it
-//! hands the result back in a continuation at the frame boundary, where the
-//! fiber resumes. A task that returns runs its `success` / `error` handler as a
+//! hands the result back in a continuation, run on the loop thread at the wake
+//! that delivers it, where the fiber resumes. A task that returns runs its `success` / `error` handler as a
 //! new transaction in the scope it started in; one that faults ends with no
 //! value, running its `cancelled` handler, and the fault is reported.
 //!
@@ -239,7 +239,7 @@ impl ViewHost {
 
     /// Hands `step` of task `token` to a UI task, whose continuation resumes
     /// or finishes it: a task that returned before it first awaited still
-    /// finishes at the frame boundary, not inside the transaction that
+    /// finishes in a later commit run, not inside the transaction that
     /// started it.
     fn carry(&mut self, token: u64, step: TaskStep, cells: &mut dyn StateCells) {
         let Some(at) = self.tasks.live.iter().position(|l| l.token == token) else {

@@ -1093,7 +1093,8 @@ pub struct NodeStore {
     /// handler spawned it. Empty in the common tree, and then no free or frame
     /// touches it.
     tasks: TaskSet<Option<Continuation>, NodeId>,
-    /// Cold: what the tasks handed back, waiting for the next frame boundary.
+    /// Cold: what the tasks handed back, waiting for the wake or frame that
+    /// runs it.
     /// Shared with every [`AsyncCx`] the store handed out.
     commits: Rc<Commits>,
     /// Cold: the session's service registry, type-erased because this tier
@@ -5529,7 +5530,7 @@ impl NodeStore {
         }
     }
 
-    /// Whether a task handed back a write the next frame boundary runs.
+    /// Whether a task handed back a write still to run.
     #[inline]
     pub fn commits_pending(&self) -> bool {
         !self.commits.is_empty()
@@ -10219,8 +10220,8 @@ impl<'a> BuildCx<'a> {
     }
 
     /// A sender a platform view reports through, from any thread: `on`
-    /// hears each report at the next frame boundary while the node `handle`
-    /// names lives (see [`crate::native`]).
+    /// hears each report on the loop thread at the wake it brings, while the
+    /// node `handle` names lives (see [`crate::native`]).
     pub fn native_events<T: 'static>(
         &mut self,
         handle: Handle,
