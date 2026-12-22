@@ -1,7 +1,8 @@
 //! Native macOS backend (objc2 / AppKit).
 //!
-//! Manual *pump* model rather than `[NSApp run]`: we call `finishLaunching`
-//! once, then loop pulling one event at a time with
+//! Manual *pump* model rather than `[NSApp run]`: the launch windows open
+//! and draw their first frame, we call `finishLaunching` once, then loop
+//! pulling one event at a time with
 //! `nextEventMatchingMask:untilDate:inMode:dequeue:` and `sendEvent:`. The
 //! `untilDate` is `distantFuture` when the runtime returns [`ControlFlow::Wait`]
 //! (block, zero CPU), `distantPast` when it returns [`ControlFlow::Poll`]
@@ -25,7 +26,8 @@
 //! that path) run a `CVDisplayLink` on the window's screen whose beats
 //! CoreVideo's thread bounces to the main run loop (`macos_display_link.rs`).
 //! Either runs only while the window waits on a frame. A redraw the runtime
-//! asks for waits for the window's next beat, the pump blocks until then, and
+//! asks for waits for the window's next beat (its first is drawn at once),
+//! the pump blocks until then, and
 //! the beat reports when its frame reaches the screen
 //! ([`PlatformApp::frame_timing`]). Both beat in the common run loop modes, so
 //! they also drive a live resize's modal loop and a menu's tracking. A window with no link (no
@@ -84,7 +86,7 @@ use objc2_foundation::{
     NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSURL,
     NSUserDefaults,
 };
-use objc2_quartz_core::{CADisplayLink, CALayer};
+use objc2_quartz_core::{CADisplayLink, CALayer, CATransaction};
 
 use crate::RawWindowHandle;
 use crate::clipboard::{ClipboardData, ClipboardKinds, ClipboardReply, PasteReply};
@@ -114,6 +116,9 @@ struct PumpQueue {
     paced: Vec<WindowId>,
     /// Paced windows asked to redraw, waiting on their next beat.
     waiting: Vec<WindowId>,
+    /// Paced windows that have not drawn yet: the first frame is drawn as
+    /// soon as it is asked for, not on a beat.
+    unframed: Vec<WindowId>,
     /// Occluded windows: their link stops beating, and frames still run for
     /// what they hold (tasks, timers), so their redraws are taken at once.
     occluded: Vec<WindowId>,
@@ -196,6 +201,24 @@ impl PumpQueue {
         let window = self.redraws.remove(at)?;
         drawn.push(window);
         Some(RawEvent::RedrawRequested { window })
+    }
+
+    /// Queues a redraw of `window`: a paced window's waits on its link's next
+    /// beat, unless it has not drawn yet; any other's is taken at once.
+    /// Whether the window's link must beat for it.
+    fn ask_redraw(&mut self, window: WindowId) -> bool {
+        if let Some(at) = self.unframed.iter().position(|&w| w == window) {
+            self.unframed.swap_remove(at);
+        } else if self.paced.contains(&window) && !self.occluded.contains(&window) {
+            if !self.waiting.contains(&window) {
+                self.waiting.push(window);
+            }
+            return true;
+        }
+        if !self.redraws.contains(&window) {
+            self.redraws.push_back(window);
+        }
+        false
     }
 }
 
@@ -383,14 +406,26 @@ impl MacApp {
         self.shared.borrow_mut().pop()
     }
 
+    /// Delivers the queued events up to and including the first frame, as
+    /// the pump would; the flow the last asked for.
+    fn draw_first_frame(&mut self, handler: &mut dyn AppHandler) -> ControlFlow {
+        let shared = self.shared.clone();
+        let mut flow = ControlFlow::Wait;
+        while let Some(event) = self.next_synthetic() {
+            if let RawEvent::WindowFocused { window, focused } = event {
+                self.focus_moved(window, focused);
+            }
+            let drew = matches!(event, RawEvent::RedrawRequested { .. });
+            flow = autoreleasepool(|_| deliver(self, handler, &shared, event));
+            if drew || flow == ControlFlow::Exit {
+                break;
+            }
+        }
+        flow
+    }
+
     /// The app's run: the launch, then the pump until the app exits.
     fn pump(&mut self, handler: &mut dyn AppHandler) {
-        if !self.launched {
-            self.app.finishLaunching();
-            self.app.activate();
-            self.launched = true;
-        }
-
         if autoreleasepool(|_| handler.handle(self, RawEvent::AppLaunched)) == ControlFlow::Exit {
             self.settle_clipboard();
             return;
@@ -401,12 +436,27 @@ impl MacApp {
         let opens = super::links::events(super::links::launch_opens());
         self.shared.borrow_mut().events.extend(opens);
 
+        // The launch windows draw their first frame before AppKit finishes
+        // launching (which fills the menus in, among others), and the frame
+        // goes to the window server ahead of that work.
+        let mut flow = ControlFlow::Wait;
+        if !self.launched {
+            flow = self.draw_first_frame(handler);
+            CATransaction::flush();
+            self.app.finishLaunching();
+            self.app.activate();
+            self.launched = true;
+        }
+        if flow == ControlFlow::Exit {
+            self.settle_clipboard();
+            return;
+        }
+
         // Clears the drive on every exit path, including unwind out of an
         // AppKit turn.
         let queue = self.shared.clone();
         let _drive_guard = DriveGuard(queue.clone());
 
-        let mut flow = ControlFlow::Wait;
         // Whether a redraw beat was just delivered: the pump then takes what
         // the OS has before the next synthetic event, so a window that draws
         // every beat does not starve input.
@@ -993,7 +1043,9 @@ impl PlatformApp for MacApp {
             Some(WindowBeat::Screen(link))
         });
         if link.is_some() {
-            self.shared.borrow_mut().paced.push(id);
+            let mut shared = self.shared.borrow_mut();
+            shared.paced.push(id);
+            shared.unframed.push(id);
         }
         self.windows.push(MacWindow {
             id,
@@ -1029,25 +1081,16 @@ impl PlatformApp for MacApp {
 
     fn request_redraw(&mut self, window: WindowId) {
         // One beat a window: asked again before it came, it is the same beat.
-        let mut shared = self.shared.borrow_mut();
-        if shared.paced.contains(&window) && !shared.occluded.contains(&window) {
-            // The window's display link delivers it: wake the link.
-            if !shared.waiting.contains(&window) {
-                shared.waiting.push(window);
-            }
-            drop(shared);
-            if let Some(link) = self
+        let beats = self.shared.borrow_mut().ask_redraw(window);
+        // The window's display link delivers it: wake the link.
+        if beats
+            && let Some(link) = self
                 .windows
                 .iter()
                 .find(|w| w.id == window)
                 .and_then(|w| w.link.as_ref())
-            {
-                link.resume();
-            }
-            return;
-        }
-        if !shared.redraws.contains(&window) {
-            shared.redraws.push_back(window);
+        {
+            link.resume();
         }
     }
 
@@ -1317,6 +1360,7 @@ impl PlatformApp for MacApp {
             let mut shared = self.shared.borrow_mut();
             shared.paced.retain(|&w| w != window);
             shared.waiting.retain(|&w| w != window);
+            shared.unframed.retain(|&w| w != window);
             shared.occluded.retain(|&w| w != window);
         }
         closed.content_view.set_cursor_icon(CursorIcon::Default);
@@ -4591,6 +4635,22 @@ mod tests {
             }
             ControlFlow::Poll
         }
+    }
+
+    #[test]
+    fn a_paced_window_s_first_frame_is_drawn_at_once_and_the_next_on_a_beat() {
+        let mut q = PumpQueue::default();
+        q.paced.push(WindowId(1));
+        q.unframed.push(WindowId(1));
+
+        assert!(!q.ask_redraw(WindowId(1)), "the first frame needs no beat");
+        assert_eq!(q.redraws, [WindowId(1)]);
+        assert!(q.waiting.is_empty());
+
+        q.redraws.clear();
+        assert!(q.ask_redraw(WindowId(1)), "the next waits on the link");
+        assert!(q.redraws.is_empty());
+        assert_eq!(q.waiting, [WindowId(1)]);
     }
 
     #[test]

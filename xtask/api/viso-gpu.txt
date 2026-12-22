@@ -327,6 +327,7 @@ pub fn ask_api(name: &str)
 pub fn chosen() -> Api
 pub fn create_device() -> Backend
 pub fn is_prepared() -> bool
+pub fn prewarm()
 pub fn set_cache_dir(dir: Option<std::path::PathBuf>)
 pub fn shader_lang() -> ShaderLang
 pub fn try_create_device() -> Option<Backend>

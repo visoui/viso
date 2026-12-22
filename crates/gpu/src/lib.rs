@@ -296,6 +296,18 @@ pub fn ask_api(name: &str) {
     let _ = name;
 }
 
+/// Starts opening this target's device ahead of the first window, on a
+/// thread of its own, so the driver loads while the app comes up: the first
+/// [`create_device`] takes it. Where opening a device costs nothing worth
+/// hiding, or the backend opens with its window, nothing.
+pub fn prewarm() {
+    #[cfg(all(
+        target_vendor = "apple",
+        not(any(feature = "headless", feature = "cpu"))
+    ))]
+    metal::prewarm();
+}
+
 /// The directory the app keeps what its GPU devices compiled in between
 /// runs (the Vulkan pipeline cache), set by the facade before the first
 /// device opens; `None`, the default, keeps nothing.

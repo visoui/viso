@@ -170,6 +170,8 @@ pub fn run<A: Application>() {
     if let Some(api) = viso_platform::launch_var(viso_gpu::API_VAR) {
         viso_gpu::ask_api(&api);
     }
+    // The device opens while the platform app and its first window come up.
+    viso_gpu::prewarm();
     #[cfg(feature = "headless")]
     {
         crate::headless::run::<A>();

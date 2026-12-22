@@ -908,6 +908,48 @@ impl FrameClock {
     }
 }
 
+/// The system default device and a command queue on it.
+type Opened = (
+    Retained<ProtocolObject<dyn MTLDevice>>,
+    Retained<ProtocolObject<dyn MTLCommandQueue>>,
+);
+
+/// The device [`prewarm`] is opening on a thread of its own.
+static OPENING: std::sync::Mutex<Option<std::thread::JoinHandle<Option<Opened>>>> =
+    std::sync::Mutex::new(None);
+
+/// Opens the system default device and its queue.
+fn open_device() -> Option<Opened> {
+    autoreleasepool(|_| {
+        let device = MTLCreateSystemDefaultDevice()?;
+        let queue = device.newCommandQueue()?;
+        Some((device, queue))
+    })
+}
+
+/// Starts opening the system default device on a thread of its own, for the
+/// first [`MetalBackend::try_new`] to take: the driver loads while the main
+/// thread brings the app and its first window up. A second call while one
+/// is opening does nothing.
+pub(crate) fn prewarm() {
+    let Ok(mut opening) = OPENING.lock() else {
+        return;
+    };
+    if opening.is_none() {
+        *opening = std::thread::Builder::new()
+            .name("viso-gpu-open".into())
+            .spawn(open_device)
+            .ok();
+    }
+}
+
+/// The device [`prewarm`] opened, waiting for it to finish; `None` when none
+/// was asked for, or it found no device.
+fn take_opened() -> Option<Opened> {
+    let opening = OPENING.lock().ok()?.take()?;
+    opening.join().ok().flatten()
+}
+
 impl Default for MetalBackend {
     fn default() -> Self {
         Self::new()
@@ -927,13 +969,15 @@ impl MetalBackend {
     /// Create the backend on the system default Metal device, or `None` when
     /// there is none (an external GPU unplugged and no other present).
     pub fn try_new() -> Option<Self> {
-        let device = MTLCreateSystemDefaultDevice()?;
+        let (device, queue) = match take_opened() {
+            Some(opened) => opened,
+            None => open_device()?,
+        };
         let pass_times = PassTimes::new(&device);
         let multiview = device.supportsVertexAmplificationCount(2);
         // A tile GPU keeps a pass's depth in tile memory: a 2D pass's own
         // costs no memory and no bandwidth.
         let depth_2d = device.supportsFamily(MTLGPUFamily::Apple1);
-        let queue = device.newCommandQueue()?;
         let max_texture_size = 16384;
         let sampled = sampled_formats(&device);
         let quad_indices = device.newBufferWithLength_options(
