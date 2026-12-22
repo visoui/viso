@@ -8,7 +8,10 @@
 //! instant, half a refresh either way, and the loop wakes for it that lead
 //! and half a refresh early. The wake rings it at the instant a frame asked
 //! then is shown, and what its task hands back commits there: it asks that
-//! frame only when it changed what the window shows.
+//! frame only when it changed what the window shows. A sleep a task asks
+//! once a sleep resumed it counts from where that one was due, not from the
+//! frame it rang on, so a loop of sleeps keeps their sum and does not round
+//! each to whole frames.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -35,6 +38,22 @@ pub(crate) struct Sleeps {
     /// When the last frame is shown and the display's refresh: the grid
     /// the frames after it are shown on.
     grid: Cell<Option<(Instant, Duration)>>,
+    /// Where the sleep that resumed the tasks running since the last ring
+    /// was due.
+    resumed: Cell<Resumed>,
+}
+
+/// The sleeps the tasks running since the last ring were resumed by.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Resumed {
+    /// None: a sleep asked now counts from the clock.
+    #[default]
+    None,
+    /// One, due then: a sleep asked now counts from there.
+    At(Instant),
+    /// Several, due apart: which task asks is not known, so a sleep counts
+    /// from the clock.
+    Many,
 }
 
 /// The most a frame's instant is taken to lead the clock.
@@ -60,6 +79,7 @@ impl Sleeps {
         // the last frame's instant when that is a present ahead of it.
         let now = self.now.get().map_or(now, |last| last.max(now));
         self.now.set(Some(now));
+        self.resumed.set(Resumed::None);
         if self.origin.get().is_none() {
             self.origin.set(Some(now));
         }
@@ -80,6 +100,24 @@ impl Sleeps {
             }
             false
         });
+    }
+
+    /// A sleep due at `due` resumed its task.
+    fn resume(&self, due: Instant) {
+        self.resumed.set(match self.resumed.get() {
+            Resumed::None => Resumed::At(due),
+            Resumed::At(at) if at == due => Resumed::At(at),
+            _ => Resumed::Many,
+        });
+    }
+
+    /// Where a sleep asked now counts from: where the sleep that resumed
+    /// the asking task was due, else the clock.
+    fn start(&self) -> Instant {
+        match self.resumed.get() {
+            Resumed::At(due) => due,
+            _ => self.now.get().unwrap_or_else(Instant::now),
+        }
     }
 
     /// How long the clock has run at `now`, from the first frame it rang.
@@ -144,7 +182,7 @@ impl Timers for Handle {
     }
 
     fn sleep(&mut self, duration: Duration) -> Pin<Box<dyn Future<Output = ()>>> {
-        let now = self.0.now.get().unwrap_or_else(Instant::now);
+        let now = self.0.start();
         // From now at the earliest: the clock rang last at the last frame or
         // kick, and a handler that runs after the loop idled a while would
         // otherwise ask for a sleep already over (a debounce that waits for
@@ -159,18 +197,19 @@ impl Timers for Handle {
         if !duration.is_zero() {
             self.0.alarms.borrow_mut().push(Rc::downgrade(&alarm));
         }
-        Box::pin(Sleep(alarm))
+        Box::pin(Sleep(alarm, Rc::clone(&self.0)))
     }
 }
 
-/// A task's wait on one sleep.
-struct Sleep(Rc<Alarm>);
+/// A task's wait on one sleep, and the sleeps it is timed by.
+struct Sleep(Rc<Alarm>, Rc<Sleeps>);
 
 impl Future for Sleep {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         if self.0.rung.get() {
+            self.1.resume(self.0.due);
             return Poll::Ready(());
         }
         *self.0.waker.borrow_mut() = Some(cx.waker().clone());
@@ -278,6 +317,66 @@ mod tests {
             "the next counts from that present"
         );
         assert_eq!(sleeps.shown(sleeps.wake_at().unwrap()), present + ms(64));
+    }
+
+    #[test]
+    fn a_loop_of_sleeps_keeps_their_sum_on_a_display_s_grid() {
+        let sleeps = Rc::new(Sleeps::default());
+        let ms = Duration::from_millis;
+        let start = Instant::now() + Duration::from_secs(60);
+        sleeps.ring(start);
+        sleeps.set_display(ms(16), ms(16));
+        sleeps.set_grid(start, ms(16));
+        let mut timers = (sleeps.maker())();
+        let waker = Waker::from(Arc::new(Count(AtomicUsize::new(0))));
+        let mut cx = Context::from_waker(&waker);
+        let mut sleep = timers.sleep(ms(30));
+        let mut shown = Vec::new();
+        for _ in 0..8 {
+            assert!(sleep.as_mut().poll(&mut cx).is_pending());
+            let at = sleeps.shown(sleeps.wake_at().expect("a sleep waits"));
+            sleeps.ring(at);
+            assert!(sleep.as_mut().poll(&mut cx).is_ready());
+            shown.push(at.duration_since(start));
+            sleep = timers.sleep(ms(30));
+        }
+        assert_eq!(
+            shown,
+            [32, 64, 96, 112, 144, 176, 208, 240].map(ms),
+            "each on the frame nearest a whole number of 30 ms, not 32 ms apart"
+        );
+        assert_eq!(
+            sleeps.earliest(),
+            Some(start + ms(270)),
+            "the ninth is due 270 ms on"
+        );
+    }
+
+    #[test]
+    fn sleeps_that_resume_several_tasks_at_once_count_from_the_clock() {
+        let sleeps = Rc::new(Sleeps::default());
+        let ms = Duration::from_millis;
+        let start = Instant::now() + Duration::from_secs(60);
+        sleeps.ring(start);
+        let mut timers = (sleeps.maker())();
+        let waker = Waker::from(Arc::new(Count(AtomicUsize::new(0))));
+        let mut cx = Context::from_waker(&waker);
+        let mut a = timers.sleep(ms(30));
+        let mut b = timers.sleep(ms(31));
+        assert!(a.as_mut().poll(&mut cx).is_pending());
+        assert!(b.as_mut().poll(&mut cx).is_pending());
+        sleeps.ring(start + ms(32));
+        assert!(a.as_mut().poll(&mut cx).is_ready());
+        assert!(b.as_mut().poll(&mut cx).is_ready());
+        let _next = timers.sleep(ms(30));
+        assert_eq!(sleeps.earliest(), Some(start + ms(62)), "from the ring");
+        sleeps.ring(start + ms(40));
+        let _later = timers.sleep(ms(30));
+        assert_eq!(
+            sleeps.earliest(),
+            Some(start + ms(62)),
+            "a ring forgets what resumed the tasks before it"
+        );
     }
 
     #[test]
