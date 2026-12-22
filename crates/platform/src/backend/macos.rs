@@ -52,7 +52,7 @@ mod shell;
 
 use super::drive::Drive;
 use super::ime_text::ImeText;
-use super::macos_access::{MacAccess, Sink, wake_pump};
+use super::macos_access::{MacAccess, Sink, is_wake, wake_pump};
 use super::macos_clipboard;
 use super::macos_panel::{LayerScanout, emulation};
 use super::main_queue::post_to_main;
@@ -181,6 +181,11 @@ impl PumpQueue {
         self.redraws
             .pop_front()
             .map(|window| RawEvent::RedrawRequested { window })
+    }
+
+    /// Whether [`pop`](Self::pop) has an event to give.
+    fn has_synthetic(&self) -> bool {
+        self.woken.load(Ordering::Acquire) || !self.events.is_empty() || !self.redraws.is_empty()
     }
 
     /// [`pop`](Self::pop) for one drive: a wake only if none came yet, the
@@ -486,7 +491,9 @@ impl MacApp {
                 }
                 continue;
             }
-            let yielding = std::mem::take(&mut drew);
+            // With nothing synthetic behind the frame, the turn below takes
+            // what the OS has anyway.
+            let yielding = std::mem::take(&mut drew) && self.shared.borrow().has_synthetic();
 
             // Then pull one OS event. Block or spin per the last decision.
             // Each turn runs inside its own autorelease pool: AppKit's event
@@ -537,6 +544,9 @@ impl MacApp {
                     )
                 };
                 match event {
+                    // The pump's own wake: AppKit would only mark its windows
+                    // for an update pass after it.
+                    Some(ev) if is_wake(&ev) => true,
                     Some(ev) => {
                         // Forward to AppKit so the responder chain fires our
                         // view's overrides (mouse/key/scroll) and the window

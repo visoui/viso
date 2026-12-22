@@ -96,6 +96,15 @@ impl ActionHandler for Requests {
     }
 }
 
+/// What the pump's own wake event carries in `data1`.
+const WAKE_MARK: isize = 0x5649_534f;
+
+/// Whether `event` is one [`wake_pump`] posted: it only returns the pump
+/// from `nextEventMatchingMask:`, and AppKit has nothing to dispatch it to.
+pub(super) fn is_wake(event: &NSEvent) -> bool {
+    event.r#type() == NSEventType::ApplicationDefined && event.data1() == WAKE_MARK
+}
+
 /// Post an application-defined event so a pump blocked in
 /// `nextEventMatchingMask:` returns and drains the queue. AppKit answers
 /// accessibility queries inside that call without returning from it.
@@ -111,7 +120,7 @@ pub(super) fn wake_pump() {
         0,
         None,
         0,
-        0,
+        WAKE_MARK,
         0,
     );
     if let Some(event) = event {
