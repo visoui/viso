@@ -1348,6 +1348,9 @@ impl Renderer {
             copies && !matches!(region, Region::Full) && self.kept_frame_pays(viewport);
         let redraw = match region {
             Region::Full => Region::Full,
+            // A drawable that keeps nothing holds no earlier frame to draw
+            // over: a frame not kept is drawn whole into it.
+            _ if copies && !self.keep_frame => Region::Full,
             _ => self.present.history.redraw(
                 &region,
                 self.frame_age(backend, frame, viewport),

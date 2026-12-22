@@ -390,6 +390,35 @@ fn a_frame_drawn_whole_past_the_kept_frame_leaves_it_stale() {
     assert!(matches!(k.r.last_damage(), Region::Rects(_)));
 }
 
+/// A frame damaged in part that does not pay for the kept frame, right after
+/// one that did, is drawn whole: the drawable holds nothing to draw over.
+#[test]
+fn a_frame_not_kept_after_a_kept_one_is_drawn_whole() {
+    let mut k = forgetful();
+    let marker = quad(rect(4.0, 4.0, 20.0, 20.0), Rgba::new(1.0, 0.0, 0.0, 1.0));
+    // Many instances in a small corner: heavy to draw whole, little damaged.
+    let pile = |color: Rgba| -> Vec<Primitive> {
+        std::iter::once(marker.clone())
+            .chain((0..200).map(|_| quad(rect(60.0, 60.0, 10.0, 10.0), color)))
+            .collect()
+    };
+    let (blue, green) = (Rgba::new(0.0, 0.0, 1.0, 0.5), Rgba::new(0.0, 1.0, 0.0, 0.5));
+    for scene in [pile(blue), pile(green), pile(blue)] {
+        k.upload(&scene);
+        same(&k.present(), &fresh(&scene));
+    }
+    assert!(
+        matches!(k.r.last_damage(), Region::Rects(_)),
+        "the pile redraws in part from the kept frame"
+    );
+    // The pile goes: little is damaged, and the marker alone does not pay
+    // for the kept frame.
+    let alone = [marker.clone()];
+    k.upload(&alone);
+    same(&k.present(), &fresh(&alone));
+    assert_eq!(k.r.last_damage(), &Region::Full);
+}
+
 /// The kept frame is let go after a run of frames drawn whole, and on a
 /// memory warning; the next frame damaged in part makes it again, drawing it
 /// whole, and the one after redraws in part.

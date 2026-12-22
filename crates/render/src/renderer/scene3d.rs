@@ -446,11 +446,6 @@ impl Renderer {
         }
     }
 
-    /// The surface draw a scene renders straight into the surface in place
-    /// of, and the scene's slot: the last surface draw that is one scene's
-    /// whole picture, upright, unclipped and untinted over the whole surface
-    /// of `viewport`, drawn nowhere else, on a frame drawn whole. What the
-    /// surface draws before it lies under it.
     /// Whether a draw into the surface follows draw `at`.
     pub(super) fn draws_over(&self, at: usize) -> bool {
         self.draws[at + 1..]
@@ -458,6 +453,13 @@ impl Renderer {
             .any(|seg| seg.target == PassTarget::Main && seg.count > 0)
     }
 
+    /// The surface draw a scene renders straight into the surface in place
+    /// of, and the scene's slot: the last surface draw that is one scene's
+    /// whole picture, upright, unclipped and untinted over the whole surface
+    /// of `viewport`, drawn nowhere else, on a frame drawn whole into the
+    /// drawable. A frame drawn into the working target (one encoded, or one
+    /// kept for a drawable that keeps nothing) composites the scene instead.
+    /// What the surface draws before it lies under it.
     pub(super) fn direct_scene(
         &self,
         viewport: [f32; 2],
@@ -465,7 +467,11 @@ impl Renderer {
         views: bool,
     ) -> Option<(usize, usize)> {
         let lane = self.scene3d.as_deref()?;
-        if !whole || self.output.is_some() || !self.backdrop_captures.is_empty() {
+        let into_work = self
+            .output
+            .as_ref()
+            .is_some_and(|o| o.encodes() || self.keep_frame);
+        if !whole || into_work || !self.backdrop_captures.is_empty() {
             return None;
         }
         let size = super::physical_size(viewport, self.scale);

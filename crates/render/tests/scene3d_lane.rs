@@ -42,6 +42,19 @@ impl Kit {
         Kit { gpu, surface, r }
     }
 
+    /// A kit on a surface whose drawable comes back to every frame with
+    /// nothing in it, as a Metal drawable does: its renderer keeps a working
+    /// target for frames redrawn in part.
+    fn forgetful() -> Kit {
+        let mut gpu = CpuRaster::new();
+        gpu.set_keeps_frames(false);
+        let surface = gpu.create_surface(RawWindowHandle::Headless, W, H);
+        viso_render::scene3d::link_for(&gpu);
+        let mut r = Renderer::for_surface(&mut gpu, surface);
+        r.set_surface_size([W as f32, H as f32], 1.0);
+        Kit { gpu, surface, r }
+    }
+
     fn frame(&mut self, at: Vec3) {
         let mut frame = SceneFrame::new();
         frame.camera = Camera {
@@ -844,6 +857,22 @@ fn a_scene_over_the_whole_surface_renders_straight_into_it() {
     // Then the picture holds it.
     k.present(&over);
     assert_eq!(k.r.take_scene_stats().passes, 0);
+}
+
+/// A drawable that keeps no frame still takes a scene over the whole surface
+/// straight: a frame drawn whole draws into the drawable, not the working
+/// target the renderer keeps for frames redrawn in part.
+#[test]
+fn a_scene_over_a_drawable_that_keeps_nothing_renders_straight_into_it() {
+    let whole = rect(0.0, 0.0, W as f32, H as f32);
+    let mut k = Kit::forgetful();
+    k.frame(Vec3::ZERO);
+    let px = k.present(&stream(whole, 1));
+    let stats = k.r.take_scene_stats();
+    assert_eq!((stats.passes, stats.direct), (1, 1));
+    let mut plain = Kit::new();
+    plain.frame(Vec3::ZERO);
+    same(&px, &plain.present(&stream(whole, 1)), "straight on both");
 }
 
 #[test]
