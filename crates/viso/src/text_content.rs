@@ -103,6 +103,9 @@ const CLOCK_EVERY: u64 = 32;
 /// How many recent dispatches are kept.
 const BATCHES_KEPT: usize = 16;
 
+/// How many emptied follower lists are kept for reuse.
+const SPARE_FOLLOWERS: usize = 64;
+
 /// The layouts one dispatch sent.
 #[derive(Debug, Clone, Copy)]
 struct Batch {
@@ -1759,6 +1762,15 @@ impl TextShaper {
         }
     }
 
+    /// Keeps an emptied follower list for the next one, when it holds room
+    /// and fewer than [`SPARE_FOLLOWERS`] are kept.
+    fn keep_spare(&mut self, mut waiting: Vec<ParagraphSlot>) {
+        if waiting.capacity() > 0 && self.spare_followers.len() < SPARE_FOLLOWERS {
+            waiting.clear();
+            self.spare_followers.push(waiting);
+        }
+    }
+
     /// Queue each slot that followed a cancelled layout to lay out on its
     /// own.
     fn requeue_orphans(&mut self, orphans: Vec<(u64, Vec<ParagraphSlot>)>) {
@@ -1772,7 +1784,7 @@ impl TextShaper {
                     self.pending.push(follower);
                 }
             }
-            self.spare_followers.push(waiting);
+            self.keep_spare(waiting);
         }
     }
 
@@ -3383,7 +3395,7 @@ impl TextShaper {
                             pending.push(follower);
                         }
                     }
-                    self.spare_followers.push(waiting);
+                    self.keep_spare(waiting);
                 }
             }
             let Some(entry) = self.slots.get_mut(&at) else {
@@ -3871,7 +3883,7 @@ impl TextShaper {
             }
             self.put(at, entry);
         }
-        self.spare_followers.push(waiting);
+        self.keep_spare(waiting);
     }
 
     /// Place `lines` as `placing` asks, unless `placed` already is, pinning
@@ -5537,6 +5549,25 @@ mod tests {
         drain(&mut shaper, &mut gpu);
         assert!(shaper.slots[&slot(1)].drawn.is_some());
         assert!(shaper.followers.is_empty());
+    }
+
+    #[test]
+    fn text_changing_every_frame_keeps_no_more_spare_lists_than_it_shares() {
+        let mut shaper = tiny_shaper();
+        let mut gpu = headless();
+        for frame in 0..40 {
+            for n in 0..4 {
+                let text = wrapped(&format!("{:06}", n * 7919 + frame));
+                shaper.shape_at(&mut gpu, slot(n), &text, 1.0, Some(90.0));
+            }
+            drain(&mut shaper, &mut gpu);
+        }
+        assert!(shaper.followers.is_empty());
+        assert!(
+            shaper.spare_followers.is_empty(),
+            "{} spare lists kept for layouts no slot followed",
+            shaper.spare_followers.len()
+        );
     }
 
     /// Run the worker until it owes nothing, committing everything it
