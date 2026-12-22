@@ -5,13 +5,14 @@
 //! pulling one event at a time with
 //! `nextEventMatchingMask:untilDate:inMode:dequeue:` and `sendEvent:`. The
 //! `untilDate` is `distantFuture` when the runtime returns [`ControlFlow::Wait`]
-//! (block, zero CPU), `distantPast` when it returns [`ControlFlow::Poll`]
-//! (spin, for a window no display link paces) unless the windows waiting
-//! on a frame are paced by their display link, and the timer's remaining
-//! seconds when it returns [`ControlFlow::WaitUntil`] (block until a one-shot
-//! timer is due, then synthesize a [`RawEvent::Wakeup`] so the scheduler fires
-//! it in one frame). This keeps the frame loop fully under Viso's control — no
-//! hidden AppKit run loop.
+//! or [`ControlFlow::WaitUntil`] (block, zero CPU), and `distantPast` when it
+//! returns [`ControlFlow::Poll`] (spin, for a window no display link paces)
+//! unless the windows waiting on a frame are paced by their display link. A
+//! deadline is a timer the pump arms for it. A beat and a deadline that come
+//! while the pump waits are driven on the spot, inside the turn: the frame
+//! draws, or a [`RawEvent::Wakeup`] is delivered, and the turn goes on waiting
+//! for what the handler then asks, with no event posted to end it. This keeps
+//! the frame loop fully under Viso's control — no hidden AppKit run loop.
 //!
 //! Two AppKit objects feed the pump's shared queue:
 //! - an `NSWindowDelegate` for resize/close/geometry, and
@@ -27,20 +28,23 @@
 //! CoreVideo's thread bounces to the main run loop (`macos_display_link.rs`).
 //! Either runs only while the window waits on a frame. A redraw the runtime
 //! asks for waits for the window's next beat (its first is drawn at once),
-//! the pump blocks until then, and
-//! the beat reports when its frame reaches the screen
-//! ([`PlatformApp::frame_timing`]). Both beat in the common run loop modes, so
-//! they also drive a live resize's modal loop and a menu's tracking. A window with no link (no
-//! display at all) takes its redraws at once, paced by the drawable.
+//! the pump blocks until then, the beat draws it inside the turn, and it
+//! reports when its frame reaches the screen ([`PlatformApp::frame_timing`]).
+//! Both beat in the common run loop modes, as the deadline timer fires, so
+//! they also drive a live resize's modal loop and a menu's tracking. A window
+//! with no link (no display at all) takes its redraws at once, paced by the
+//! drawable.
 //!
 //! Both objects hold a raw `Rc<RefCell<..>>` to the pump's shared state and wrap
 //! each callback in `catch_unwind` so a panic in Rust never unwinds across the
-//! Objective-C frame.
+//! Objective-C frame; a panic out of a drive inside the turn is raised by the
+//! pump once the turn returns.
 
 use crate::Instant;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,6 +64,7 @@ use super::memory_pressure::MemoryPressure;
 use crate::placement::{DeskRect, fit_on_screens};
 use viso_handle::{Scanout, ScanoutFormat};
 
+use block2::RcBlock;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
@@ -83,7 +88,7 @@ use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey,
     NSCurrentLocaleDidChangeNotification, NSDate, NSDefaultRunLoopMode, NSLocale, NSNotification,
     NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSProcessInfo, NSRange,
-    NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSURL,
+    NSRangePointer, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSString, NSTimer, NSURL,
     NSUserDefaults,
 };
 use objc2_quartz_core::{CADisplayLink, CALayer, CATransaction};
@@ -132,7 +137,9 @@ struct PumpQueue {
     /// Set true once a window has been asked to close and accepted.
     should_exit: bool,
     /// The pump's app and handler, exposed to delegates only while a pump
-    /// turn has handed the thread to AppKit. A live-resize drag runs AppKit's
+    /// turn has handed the thread to AppKit. A display link's beat and the
+    /// deadline timer read it to drive a frame or a wake inside the turn. A
+    /// live-resize drag runs AppKit's
     /// nested modal loop inside that turn, which suspends our
     /// `nextEventMatchingMask:` loop entirely — so events the resize delegate
     /// enqueues cannot be drained until the drag ends. `windowDidResize:`,
@@ -144,9 +151,17 @@ struct PumpQueue {
     /// while they are set. See `MacApp::run` and `drain_and_drive`.
     drive: Option<Drive>,
     /// The flow the handler last asked for from inside an AppKit callback's
-    /// drive, which the pump takes up after the turn: a timer armed there
-    /// (a frame during a live resize, say) still wakes the loop.
+    /// drive, which the pump takes up after the turn.
     driven: Option<ControlFlow>,
+    /// The timer that ends a pump's wait at a deadline: armed for the one the
+    /// handler last asked for, it delivers the wake inside AppKit's turn
+    /// instead of ending the turn for it.
+    deadline: Option<Retained<NSTimer>>,
+    /// The deadline the timer is armed for; `None` past any date.
+    armed: Option<Instant>,
+    /// A panic out of a drive inside AppKit's turn, which the pump raises
+    /// once the turn returns.
+    panicked: Option<Box<dyn std::any::Any + Send>>,
     /// Key-window changes a drive delivered, whose window-side part — the
     /// view's key state, secure input, the accessibility focus, a pointer
     /// lock let go — the pump applies after the turn.
@@ -461,6 +476,8 @@ impl MacApp {
         // AppKit turn.
         let queue = self.shared.clone();
         let _drive_guard = DriveGuard(queue.clone());
+        let deadline = deadline_timer(&queue);
+        queue.borrow_mut().deadline = Some(deadline);
 
         // Whether a redraw beat was just delivered: the pump then takes what
         // the OS has before the next synthetic event, so a window that draws
@@ -510,6 +527,13 @@ impl MacApp {
             let flow_now = if beat_paced { ControlFlow::Wait } else { flow };
             let block =
                 !yielding && matches!(flow_now, ControlFlow::Wait | ControlFlow::WaitUntil(_));
+            // A deadline ends the wait through the timer, which delivers the
+            // wake inside the turn.
+            let at = match flow_now {
+                ControlFlow::WaitUntil(at) => Some(at),
+                _ => None,
+            };
+            arm(&self.shared, at);
             // AppKit may re-enter during the turn (a live resize drives frames
             // from `windowDidResize:`), reaching the app and handler through
             // the drive alone: the turn touches neither, only its own handle
@@ -521,17 +545,10 @@ impl MacApp {
                 let until = match flow_now {
                     // After a beat: only what is already queued.
                     _ if yielding => NSDate::distantPast(),
-                    // A one-shot timer's deadline: block only until it is due, so
-                    // the pump wakes to fire it and otherwise spends zero CPU.
-                    // `NSDate` from the remaining seconds (clamped at zero for a
-                    // deadline already in the past, which fires on the next turn).
-                    ControlFlow::WaitUntil(deadline) => {
-                        let secs = deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_secs_f64();
-                        NSDate::dateWithTimeIntervalSinceNow(secs)
-                    }
-                    ControlFlow::Wait => NSDate::distantFuture(),
+                    // Until an event: a beat, a deadline the timer is armed
+                    // for and a kick are driven inside the turn, which spends
+                    // no CPU between them.
+                    ControlFlow::Wait | ControlFlow::WaitUntil(_) => NSDate::distantFuture(),
                     _ => NSDate::distantPast(),
                 };
                 // SAFETY: main-thread event pump; standard AppKit calls.
@@ -567,6 +584,10 @@ impl MacApp {
             });
             IN_TURN.set(false);
             queue.borrow_mut().drive = None;
+            let panicked = queue.borrow_mut().panicked.take();
+            if let Some(payload) = panicked {
+                std::panic::resume_unwind(payload);
+            }
             let driven = queue.borrow_mut().driven.take();
             if let Some(driven) = driven {
                 flow = driven;
@@ -575,23 +596,10 @@ impl MacApp {
                 }
                 continue;
             }
-            if !got_event && !yielding {
-                match flow {
-                    // A `WaitUntil` that returned no OS event means the timer
-                    // deadline elapsed: synthesize a wakeup so the driver frames
-                    // what came due. The next decision then re-arms the next
-                    // deadline (or drops to `Wait`).
-                    ControlFlow::WaitUntil(_) => {
-                        flow = autoreleasepool(|_| handler.handle(self, RawEvent::Wakeup));
-                        if flow == ControlFlow::Exit {
-                            break;
-                        }
-                    }
-                    // Timed out on a poll with nothing pending: block on the
-                    // next turn, until whatever the handler still waits for.
-                    _ if !block => flow = autoreleasepool(|_| handler.idle(self)),
-                    _ => {}
-                }
+            // Timed out on a poll with nothing pending: block on the next
+            // turn, until whatever the handler still waits for.
+            if !got_event && !yielding && !block {
+                flow = autoreleasepool(|_| handler.idle(self));
             }
         }
         self.settle_clipboard();
@@ -600,12 +608,17 @@ impl MacApp {
 
 /// Clears `PumpQueue::drive` when `run`'s loop ends, on every path including
 /// unwind, so the erased pointers never outlive the `&mut` borrows they were
-/// taken from.
+/// taken from, and stops the deadline timer.
 struct DriveGuard(Shared);
 
 impl Drop for DriveGuard {
     fn drop(&mut self) {
-        self.0.borrow_mut().drive = None;
+        let mut q = self.0.borrow_mut();
+        q.drive = None;
+        q.armed = None;
+        if let Some(timer) = q.deadline.take() {
+            timer.invalidate();
+        }
     }
 }
 
@@ -626,6 +639,10 @@ impl Drop for DriveGuard {
 /// borrow of the app or handler. This runs synchronously inside that turn, so
 /// the `&mut` reborrows are the only live ones.
 unsafe fn drain_and_drive(drive: Drive, shared: &Shared) {
+    // A run loop the handler spins inside the drive reaches no second drive,
+    // and a kick it makes only raises the flag, read as the drive ends.
+    let held = shared.borrow_mut().drive.take();
+    let in_turn = IN_TURN.replace(false);
     let mut drawn = Vec::new();
     let mut woke = false;
     loop {
@@ -638,6 +655,123 @@ unsafe fn drain_and_drive(drive: Drive, shared: &Shared) {
         let (app, handler) = unsafe { drive.get() };
         let flow = deliver(app, handler, shared, event);
         shared.borrow_mut().driven = Some(flow);
+    }
+    IN_TURN.set(in_turn);
+    shared.borrow_mut().drive = held;
+}
+
+/// The rounds a drive inside AppKit's turn gives wakes its own handler
+/// kicked.
+const DRIVE_ROUNDS: u32 = 4;
+
+/// How far apart the deadline timer repeats: never, in practice; each wait
+/// sets its next date.
+const DEADLINE_REPEAT_SECS: f64 = 1.0e9;
+
+/// Drive what is queued inside AppKit's turn ([`drain_and_drive`]), then
+/// leave the pump waiting on what the handler asked for: a wait, or a
+/// deadline the timer is armed for, keeps the turn going; a poll, an exit or
+/// an event still queued wakes the pump. A wake the drive kicked is driven
+/// too, for up to [`DRIVE_ROUNDS`] rounds. A panic is kept for the pump to
+/// raise once the turn returns.
+///
+/// SAFETY: as for [`drain_and_drive`].
+unsafe fn drive_here(drive: Drive, shared: &Shared) {
+    let before = shared.borrow_mut().driven.take();
+    for _ in 0..DRIVE_ROUNDS {
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: per the function contract.
+            autoreleasepool(|_| unsafe { drain_and_drive(drive, shared) })
+        }));
+        if let Err(payload) = ran {
+            shared.borrow_mut().panicked = Some(payload);
+            wake_pump();
+            return;
+        }
+        if !shared.borrow().woken.load(Ordering::Acquire) {
+            break;
+        }
+    }
+    let mut q = shared.borrow_mut();
+    let Some(flow) = q.driven else {
+        q.driven = before;
+        return;
+    };
+    let beat_paced = q.redraws.is_empty() && !q.waiting.is_empty();
+    let wait = match flow {
+        _ if q.has_synthetic() => None,
+        ControlFlow::Wait => Some(None),
+        ControlFlow::WaitUntil(at) => Some(Some(at)),
+        ControlFlow::Poll if beat_paced => Some(None),
+        _ => None,
+    };
+    drop(q);
+    match wait {
+        Some(at) => arm(shared, at),
+        None => wake_pump(),
+    }
+}
+
+/// Point the deadline timer at `at`, or past any date for `None`.
+fn arm(shared: &Shared, at: Option<Instant>) {
+    let mut q = shared.borrow_mut();
+    if q.armed == at {
+        return;
+    }
+    q.armed = at;
+    let Some(timer) = q.deadline.clone() else {
+        return;
+    };
+    drop(q);
+    let date = match at {
+        Some(at) => NSDate::dateWithTimeIntervalSinceNow(
+            at.saturating_duration_since(Instant::now()).as_secs_f64(),
+        ),
+        None => NSDate::distantFuture(),
+    };
+    timer.setFireDate(&date);
+}
+
+/// The pump's deadline timer, disarmed until a wait asks for one. It runs
+/// in the common modes, so a deadline also comes inside a live resize's or
+/// a menu's modal loop.
+fn deadline_timer(shared: &Shared) -> Retained<NSTimer> {
+    let weak = Rc::downgrade(shared);
+    let woken = shared.borrow().woken.clone();
+    let fired = RcBlock::new(move |_: NonNull<NSTimer>| {
+        woken.store(true, Ordering::Release);
+        if let Some(shared) = weak.upgrade() {
+            let _ = catch_unwind(AssertUnwindSafe(|| deadline_due(&shared)));
+        }
+    });
+    // SAFETY: the block need not be sendable: the timer is scheduled on the
+    // main run loop alone, so it runs on the thread that made it.
+    let timer =
+        unsafe { NSTimer::timerWithTimeInterval_repeats_block(DEADLINE_REPEAT_SECS, true, &fired) };
+    timer.setFireDate(&NSDate::distantFuture());
+    // SAFETY: on the main thread, scheduling a new timer on its run loop in
+    // the common modes, a static AppKit holds for the process.
+    unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+    timer
+}
+
+/// The deadline the pump waits for came, and raised the wake: inside the
+/// pump's turn the wake is driven on the spot, anywhere else the pump is
+/// woken to deliver it.
+fn deadline_due(shared: &Shared) {
+    let Ok(mut q) = shared.try_borrow_mut() else {
+        wake_pump();
+        return;
+    };
+    q.armed = None;
+    let drive = q.drive;
+    drop(q);
+    match drive {
+        // SAFETY: `drive` is what `MacApp::run` installed for the AppKit turn
+        // this timer fires inside, on the main thread, while the pump holds
+        // no borrow of the app or handler. See `drain_and_drive`.
+        Some(drive) => unsafe { drive_here(drive, shared) },
+        None => wake_pump(),
     }
 }
 
@@ -1766,18 +1900,18 @@ fn window_beat(
     }
     q.timing = Some(timing);
     let drive = q.drive;
-    let live = q.live_resize || q.menu_tracking;
     drop(q);
     match drive {
-        // A live resize's or a menu's modal loop holds the thread: draw the
-        // frame inside it.
+        // Inside the pump's turn — waiting in `nextEventMatchingMask:`, or in
+        // a live resize's or a menu's modal loop — the frame draws on the
+        // spot, with no event to end the turn for it.
         // SAFETY: `drive` is what `MacApp::run` installed for the AppKit turn
-        // the modal loop runs inside, on the main thread, while the pump holds
-        // no borrow of the app or handler. See `drain_and_drive`.
-        Some(drive) if live => unsafe { drain_and_drive(drive, shared) },
-        // The pump blocks in `nextEventMatchingMask:`, which returns only for
-        // an event.
-        _ => wake_pump(),
+        // this beat runs inside, on the main thread, while the pump holds no
+        // borrow of the app or handler. See `drain_and_drive`.
+        Some(drive) => unsafe { drive_here(drive, shared) },
+        // Outside it the pump runs the handler, and takes the frame when it
+        // next turns.
+        None => wake_pump(),
     }
     true
 }
@@ -4713,6 +4847,75 @@ mod tests {
             shared.borrow().redraws.iter().copied().collect::<Vec<_>>(),
             [WindowId(1)],
             "the next frame waits for the pump"
+        );
+    }
+
+    /// Answers each wake with `flow`, kicking its own loop again when
+    /// `rekick` is set.
+    struct Waking {
+        shared: Shared,
+        flow: ControlFlow,
+        rekick: bool,
+        wakes: u32,
+    }
+
+    impl AppHandler for Waking {
+        fn handle(&mut self, _app: &mut dyn PlatformApp, event: RawEvent) -> ControlFlow {
+            if matches!(event, RawEvent::Wakeup) {
+                self.wakes += 1;
+                if self.rekick {
+                    self.shared.borrow().woken.store(true, Ordering::Release);
+                }
+            }
+            self.flow
+        }
+    }
+
+    #[test]
+    fn a_wake_driven_inside_the_turn_leaves_its_deadline_to_the_timer() {
+        use std::time::Duration;
+        let shared: Shared = Rc::new(RefCell::new(PumpQueue::default()));
+        let at = Instant::now() + Duration::from_millis(30);
+        let mut handler = Waking {
+            shared: shared.clone(),
+            flow: ControlFlow::WaitUntil(at),
+            rekick: false,
+            wakes: 0,
+        };
+        let mut app = HeadlessApp::new();
+        shared.borrow().woken.store(true, Ordering::Release);
+        // SAFETY: both outlive the call, with no other borrow.
+        unsafe { drive_here(Drive::new(&mut app, &mut handler), &shared) };
+        assert_eq!(handler.wakes, 1);
+        assert_eq!(shared.borrow().armed, Some(at), "the timer waits for it");
+        assert_eq!(shared.borrow().driven, Some(ControlFlow::WaitUntil(at)));
+
+        // A drive with nothing to deliver keeps the flow the turn last drove.
+        handler.flow = ControlFlow::Wait;
+        // SAFETY: as above.
+        unsafe { drive_here(Drive::new(&mut app, &mut handler), &shared) };
+        assert_eq!(handler.wakes, 1);
+        assert_eq!(shared.borrow().driven, Some(ControlFlow::WaitUntil(at)));
+    }
+
+    #[test]
+    fn a_wake_that_kicks_itself_is_driven_a_few_rounds_and_then_left_to_the_pump() {
+        let shared: Shared = Rc::new(RefCell::new(PumpQueue::default()));
+        let mut handler = Waking {
+            shared: shared.clone(),
+            flow: ControlFlow::Wait,
+            rekick: true,
+            wakes: 0,
+        };
+        let mut app = HeadlessApp::new();
+        shared.borrow().woken.store(true, Ordering::Release);
+        // SAFETY: both outlive the call, with no other borrow.
+        unsafe { drive_here(Drive::new(&mut app, &mut handler), &shared) };
+        assert_eq!(handler.wakes, DRIVE_ROUNDS);
+        assert!(shared.borrow().has_synthetic(), "the pump takes the rest");
+        assert!(
+            shared.borrow().drive.is_none(),
+            "the drive puts back what it held"
         );
     }
 
