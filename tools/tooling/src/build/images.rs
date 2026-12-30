@@ -170,7 +170,7 @@ pub fn add_converted_images(
     let overlay = root.join(name);
     let converted = convert_catalog(&catalog, &conversion, svg, &root.join("cache"), &overlay)?;
     if converted.images > 0 {
-        let overlay = overlay.canonicalize().unwrap_or(overlay);
+        let overlay = viso_project::canonicalize(&overlay).unwrap_or(overlay);
         plan.env
             .push((OVERLAY_ENV.to_owned(), overlay.into_os_string()));
     }

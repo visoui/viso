@@ -550,7 +550,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("Viso.toml"), "[package]\nname = \"app\"\n").unwrap();
         std::fs::write(dir.join("src/view.vs"), "a").unwrap();
-        dir.canonicalize().unwrap()
+        viso_project::canonicalize(&dir).unwrap()
     }
 
     /// A watcher over the project at `root` and what it delivered.
@@ -581,7 +581,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"dep\"\n").unwrap();
         std::fs::write(dir.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
-        dir.canonicalize().unwrap()
+        viso_project::canonicalize(&dir).unwrap()
     }
 
     /// Whether anything was delivered for `path` by now.
@@ -613,12 +613,8 @@ mod tests {
         let (_watcher, seen) = watching(&root);
         let mut taken = 0;
         assert_eq!(next(&seen, &view, &mut taken).as_deref(), Some(&b"a"[..]));
-        let manifest = seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| c.path == root.join("Viso.toml"));
-        assert!(manifest, "the manifest is in scope");
+        let manifest = next(&seen, &root.join("Viso.toml"), &mut 0);
+        assert!(manifest.is_some(), "the manifest is in scope");
         thread::sleep(POLL * 3);
         std::fs::write(&view, "ab").unwrap();
         assert_eq!(next(&seen, &view, &mut taken).as_deref(), Some(&b"ab"[..]));

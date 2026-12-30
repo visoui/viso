@@ -413,10 +413,11 @@ pub fn installed(cargo_home: &Path, krate: &str, bin: &str, exe: &Path) -> Insta
         bin.to_owned()
     };
     let installed_at = cargo_home.join("bin").join(file);
-    let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    };
+    let same =
+        |a: &Path, b: &Path| match (viso_project::canonicalize(a), viso_project::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
     if !same(exe, &installed_at) {
         return Installed::Unknown;
     }

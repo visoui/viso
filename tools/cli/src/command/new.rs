@@ -378,7 +378,7 @@ fn resolved(path: &Path) -> PathBuf {
     let mut existing = path;
     let mut rest = Vec::new();
     loop {
-        if let Ok(real) = existing.canonicalize() {
+        if let Ok(real) = viso_project::canonicalize(existing) {
             return rest.iter().rev().fold(real, |path, part| path.join(part));
         }
         match (existing.parent(), existing.file_name()) {
@@ -801,8 +801,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_framework_path_is_related_through_links() {
-        let base = std::env::temp_dir()
-            .canonicalize()
+        let base = viso_project::canonicalize(std::env::temp_dir())
             .unwrap()
             .join(format!("viso-new-links-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);

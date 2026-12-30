@@ -203,12 +203,12 @@ fn file(
 /// `text`, the source of `path`, with each value written as short as it reads
 /// alike; `None` when `path` is not a file of `package`.
 fn shortened(package: &Checked, path: &Path, text: &str) -> Option<String> {
-    let canonical = path.canonicalize().ok()?;
+    let canonical = viso_project::canonicalize(path).ok()?;
     let file = package
         .package
         .files
         .iter()
-        .find(|file| file.path.canonicalize().is_ok_and(|p| p == canonical))?;
+        .find(|file| viso_project::canonicalize(&file.path).is_ok_and(|p| p == canonical))?;
     let origin = Origin {
         package: package.name.clone(),
         module: file.module.clone(),

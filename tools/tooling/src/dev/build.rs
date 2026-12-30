@@ -281,7 +281,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("src/main.rs"), main).unwrap();
-        dir.canonicalize().unwrap()
+        viso_project::canonicalize(&dir).unwrap()
     }
 
     /// The builds of the package at `dir` and the events they hand over.

@@ -349,7 +349,9 @@ fn manifest_paths(own: &Path, workspace: Option<&Path>) -> Vec<PathBuf> {
         }
     }
     let mut seen = BTreeSet::new();
-    paths.retain(|path| seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())));
+    paths.retain(|path| {
+        seen.insert(viso_project::canonicalize(path).unwrap_or_else(|_| path.clone()))
+    });
     paths
 }
 

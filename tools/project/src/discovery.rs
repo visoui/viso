@@ -155,6 +155,46 @@ pub fn find_root(start: impl AsRef<Path>) -> Option<PathBuf> {
     }
 }
 
+/// `path` made absolute, its links resolved, as other tools write it. On
+/// Windows the standard library answers with a verbatim path (`\\?\C:\app`),
+/// which Cargo's metadata, the compiler and a user never spell: a plain
+/// `C:\app` is returned wherever it names the same file.
+pub fn canonicalize(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    path.as_ref().canonicalize().map(plain)
+}
+
+#[cfg(not(windows))]
+fn plain(path: PathBuf) -> PathBuf {
+    path
+}
+
+/// `path` without its verbatim prefix, when Win32 reads what is left as the
+/// same file: a drive's path short enough for every tool, and no component
+/// Win32 would trim or take for a device.
+#[cfg(windows)]
+fn plain(path: PathBuf) -> PathBuf {
+    /// The longest path a directory may have without the verbatim prefix.
+    const LONGEST: usize = 247;
+    let Some(text) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    let drive = matches!(text.as_bytes(), [d, b':', b'\\', ..] if d.is_ascii_alphabetic());
+    let device = |part: &str| {
+        let stem = part.split('.').next().unwrap_or(part).trim_end();
+        let upper = stem.to_ascii_uppercase();
+        matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (upper.starts_with("COM") || upper.starts_with("LPT")) && upper.chars().count() == 4
+    };
+    let same = text[2..]
+        .split('\\')
+        .all(|part| !part.ends_with(['.', ' ']) && !device(part));
+    if drive && same && text.encode_utf16().count() <= LONGEST {
+        PathBuf::from(text)
+    } else {
+        path
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +367,38 @@ mod tests {
         s.write("Viso.toml", MINIMAL);
         let project = Project::discover(s.path()).unwrap();
         assert_eq!(project.manifest_path(), s.path().join(MANIFEST_NAME));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod canonical_tests {
+    use super::*;
+
+    #[test]
+    fn a_canonical_path_is_spelled_as_other_tools_do() {
+        let dir = canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+        assert!(!dir.to_string_lossy().starts_with(r"\\"), "{dir:?}");
+        assert_eq!(
+            dir.canonicalize().unwrap(),
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .canonicalize()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_path_only_its_verbatim_form_names_keeps_it() {
+        let long = format!(r"\\?\C:\{}", "a".repeat(250));
+        for kept in [
+            r"\\?\C:\app\nul.txt",
+            r"\\?\C:\app\com1",
+            r"\\?\C:\app\dot.",
+            r"\\?\UNC\server\share",
+            long.as_str(),
+        ] {
+            assert_eq!(plain(kept.into()), Path::new(kept));
+        }
+        assert_eq!(plain(r"\\?\C:\".into()), Path::new(r"C:\"));
+        assert_eq!(plain(r"\\?\C:\app".into()), Path::new(r"C:\app"));
     }
 }

@@ -155,7 +155,7 @@ fn file_of(
 ) -> Result<usize, u8> {
     let cwd = ctx.cwd(out)?;
     let root = &checked.project.root;
-    let canonical = |path: &Path| path.canonicalize().ok();
+    let canonical = |path: &Path| viso_project::canonicalize(path).ok();
     let wanted: Vec<PathBuf> = [cwd.join(input), root.join(input)]
         .iter()
         .filter_map(|p| canonical(p))

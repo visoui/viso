@@ -464,16 +464,15 @@ mod tests {
 
     #[test]
     fn this_package_reads_its_scope_from_cargo() {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("Cargo.toml")
-            .canonicalize()
-            .unwrap();
+        let manifest =
+            viso_project::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+                .unwrap();
         let scope = RustScope::read(&manifest, None, &[]).unwrap();
         assert_eq!(scope.packages[0], manifest.parent().unwrap());
-        let dsl = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crates/dsl")
-            .canonicalize()
-            .unwrap();
+        let dsl = viso_project::canonicalize(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/dsl"),
+        )
+        .unwrap();
         assert!(scope.packages.contains(&dsl), "{:?}", scope.packages);
         assert!(scope.contains(&dsl.join("src/lib.rs")));
     }
