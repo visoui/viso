@@ -803,10 +803,9 @@ impl Clock {
 }
 
 /// Which root signature a pipeline draws under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Root {
     /// The built-ins' shared one, uniforms as root constants.
-    #[default]
     Shared,
     /// The scene built-in's, uniforms as a root constant-buffer view.
     Scene,
@@ -818,7 +817,9 @@ enum Root {
 #[derive(Default)]
 struct Bound {
     pipeline: Option<PipelineId>,
-    root: Root,
+    /// The root signature this pass has set; `None` until its first draw, since
+    /// the list still holds whichever one the pass before it left.
+    root: Option<Root>,
     /// The bind group and whether its sampler pair is bound.
     group: Option<(BindGroupId, bool)>,
 }
@@ -2439,7 +2440,7 @@ impl D3D12Backend {
                 (None, true) => Root::Scene,
                 (None, false) => Root::Shared,
             };
-            if bound.root != root {
+            if bound.root != Some(root) {
                 let signature = match (&p.program, root) {
                     (Some(r), _) => &r.signature,
                     (None, Root::Scene) => &self.scene_root_signature,
@@ -2465,7 +2466,7 @@ impl D3D12Backend {
                         cmd.SetGraphicsRootDescriptorTable(ROOT_SAMPLER, self.sampler_heap.gpu(0));
                     }
                 }
-                bound.root = root;
+                bound.root = Some(root);
                 bound.group = None;
             }
             // SAFETY: `cmd` is recording; the PSO was built against the root
