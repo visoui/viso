@@ -161,6 +161,7 @@ impl Sleeps {
 
     /// The instant a frame asked for at `now` is shown: `now` and the
     /// display's lead, on the display's grid, after the last frame's.
+    #[cfg(any(test, not(feature = "headless")))]
     pub(crate) fn shown(&self, now: Instant) -> Instant {
         let at = now + self.lead.get();
         let Some((present, refresh)) = self.grid.get() else {

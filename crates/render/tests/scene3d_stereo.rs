@@ -51,19 +51,24 @@ fn frame(projection: Projection) -> SceneFrame {
 
 /// `projection`'s view `size` large, drawn on `gpu`.
 fn drawn<B: Device>(gpu: &mut B, projection: Projection, size: [u32; 2]) -> Vec<u8> {
-    drawn_frame(gpu, frame(projection), size)
+    drawn_frame(gpu, frame(projection), size, TextureFormat::Bgra8UnormSrgb)
 }
 
-/// `f` drawn on `gpu` into a target `size` large.
-fn drawn_frame<B: Device>(gpu: &mut B, mut f: SceneFrame, size: [u32; 2]) -> Vec<u8> {
+/// `f` drawn on `gpu` into a target of `format`, `size` large.
+fn drawn_frame<B: Device>(
+    gpu: &mut B,
+    mut f: SceneFrame,
+    size: [u32; 2],
+    format: TextureFormat,
+) -> Vec<u8> {
     let [w, h] = size;
     viso_render::scene3d::link_for(gpu);
-    let mut r = Renderer::new(gpu, TextureFormat::Bgra8UnormSrgb);
+    let mut r = Renderer::new(gpu, format);
     r.set_surface_size([w as f32, h as f32], 1.0);
     let target = gpu.create_texture(&TextureDesc {
         width: w,
         height: h,
-        format: TextureFormat::Bgra8UnormSrgb,
+        format,
         render_target: true,
         label: "eye",
     });
@@ -266,13 +271,13 @@ fn at_once_in<B: Device>(
     }))
 }
 
-/// Each eye of the stereo frame drawn alone.
-fn one_at_a_time<B: Device>(gpu: &mut B) -> [Vec<u8>; 2] {
+/// Each eye of the stereo frame drawn alone, into a target of `format`.
+fn one_at_a_time<B: Device>(gpu: &mut B, format: TextureFormat) -> [Vec<u8>; 2] {
     eyes().map(|eye| {
         let mut f = stereo_frame();
         f.camera = eye;
         f.stereo = None;
-        drawn_frame(gpu, f, [W, H])
+        drawn_frame(gpu, f, [W, H], format)
     })
 }
 
@@ -280,7 +285,7 @@ fn one_at_a_time<B: Device>(gpu: &mut B) -> [Vec<u8>; 2] {
 fn both_eyes_drawn_at_once_are_each_drawn_alone() {
     let cpu = &mut CpuRaster::new();
     let both = at_once(cpu, stereo_frame()).expect("the CPU raster draws two views a pass");
-    let alone = one_at_a_time(cpu);
+    let alone = one_at_a_time(cpu, TextureFormat::Bgra8UnormSrgb);
     // The eyes see apart.
     assert!(differing(&both[0], &both[1], 8) * 10 > (W * H) as usize);
     for k in 0..2 {
@@ -348,7 +353,7 @@ impl Draw for BothEyes {
                     !gpu.caps().multiview,
                     "a device drawing two views a pass would not"
                 );
-                one_at_a_time(gpu)
+                one_at_a_time(gpu, self.0)
             }
         };
         eyes.concat()

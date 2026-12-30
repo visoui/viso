@@ -1299,7 +1299,7 @@ fn qpc_now_ns() -> Option<u64> {
         QueryPerformanceCounter(&mut now).ok()?;
         QueryPerformanceFrequency(&mut freq).ok()?;
     }
-    (freq > 0 && now > 0).then(|| (now as f64 * 1e9 / freq as f64) as u64)
+    (freq > 0 && now > 0).then_some((now as f64 * 1e9 / freq as f64) as u64)
 }
 
 #[cfg(test)]

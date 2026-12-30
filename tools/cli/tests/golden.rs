@@ -24,7 +24,10 @@ fn viso(cwd: &Path, args: &[&str]) -> Output {
 }
 
 fn text(bytes: &[u8]) -> String {
-    String::from_utf8(bytes.to_vec()).unwrap()
+    // A usage line names the program as it was started: `viso.exe` on Windows.
+    String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .replace("viso.exe", "viso")
 }
 
 /// Compares `actual` with the golden file `name`, or writes it under `BLESS`.

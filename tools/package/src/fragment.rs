@@ -81,8 +81,10 @@ impl Fragment {
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
-            .collect::<PathBuf>();
-        format!("`{}`'s `{}`", self.package, file.display())
+            .map(|part| part.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("`{}`'s `{file}`", self.package)
     }
 }
 

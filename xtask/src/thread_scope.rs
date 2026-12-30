@@ -172,7 +172,8 @@ fn scan(root: &Path, dirs: &[&str]) -> Result<BTreeSet<(String, String)>, String
             .strip_prefix(root)
             .unwrap_or(file)
             .display()
-            .to_string();
+            .to_string()
+            .replace('\\', "/");
         found.extend(locals.names.into_iter().map(|name| (shown.clone(), name)));
     }
     Ok(found)

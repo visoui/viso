@@ -176,11 +176,7 @@ pub(crate) fn scan(root: &Path, never: &[(&str, &str)]) -> Result<Vec<String>, S
                 found: Vec::new(),
             };
             paths.visit_file(&parsed);
-            let shown = file
-                .strip_prefix(root)
-                .unwrap_or(&file)
-                .display()
-                .to_string();
+            let shown = shown(root, &file);
             for (path, in_module, line) in paths.found {
                 if let Some(why) = forbidden(dir, &in_module, &path, &crates) {
                     found.push(format!(
@@ -434,6 +430,7 @@ fn shown(root: &Path, file: &Path) -> String {
         .unwrap_or(file)
         .display()
         .to_string()
+        .replace('\\', "/")
 }
 
 /// The paths of the out-of-line test-only modules `ast`, the file `file`,

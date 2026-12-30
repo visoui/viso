@@ -271,17 +271,19 @@ mod tests {
 
     #[test]
     fn a_drag_out_lists_its_files_as_uris_that_read_back() {
+        let (file, uri) = if cfg!(windows) {
+            (r"C:\tmp\b c\你.png", "file:///C:/tmp/b%20c/%E4%BD%A0.png")
+        } else {
+            ("/tmp/b c/你.png", "file:///tmp/b%20c/%E4%BD%A0.png")
+        };
         let out = DragOut {
             text: None,
             uri: Some("https://example.org/x".into()),
-            files: vec![PathBuf::from("/tmp/b c/你.png")],
+            files: vec![PathBuf::from(file)],
             actions: DropActions::ALL,
         };
         let list = out.uri_list();
-        assert_eq!(
-            list,
-            "file:///tmp/b%20c/%E4%BD%A0.png\r\nhttps://example.org/x\r\n"
-        );
+        assert_eq!(list, format!("{uri}\r\nhttps://example.org/x\r\n"));
         let (files, link) = uri_list(&list);
         assert_eq!(files, out.files);
         assert_eq!(link, out.uri);

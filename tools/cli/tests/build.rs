@@ -5,6 +5,7 @@
 
 mod stand_in;
 
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -200,7 +201,7 @@ fn a_headless_build_is_apart_from_the_host_build() {
     let binary = events(&stdout, "artifact")[0];
     assert_eq!(field(binary, "target"), Some("headless"));
     let path = field(binary, "path").unwrap();
-    assert_eq!(path, "dist/headless/probe");
+    assert_eq!(path, format!("dist/headless/probe{EXE_SUFFIX}"));
     assert_eq!(
         ran(&root, path),
         "- false true",
@@ -275,7 +276,7 @@ fn a_device_target_builds_for_its_board() {
     let binary = events(&stdout, "artifact")[0];
     assert_eq!(field(binary, "target"), Some("kiosk"));
     let path = field(binary, "path").unwrap();
-    assert_eq!(path, "dist/kiosk/probe");
+    assert_eq!(path, format!("dist/kiosk/probe{EXE_SUFFIX}"));
     let said = ran(&root, path);
     let mut said = said.lines();
     assert_eq!(
