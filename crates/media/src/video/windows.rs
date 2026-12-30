@@ -46,12 +46,13 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine,
-    IMFMediaEngineClassFactory, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
+    IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
     MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT_CANPLAY,
     MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_FORMATCHANGE,
     MF_MEDIA_ENGINE_EVENT_PLAYING, MF_MEDIA_ENGINE_EVENT_SEEKED, MF_MEDIA_ENGINE_EVENT_STALLED,
-    MF_MEDIA_ENGINE_EVENT_WAITING, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFARGB,
-    MFCreateAttributes, MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFShutdown, MFStartup,
+    MF_MEDIA_ENGINE_EVENT_WAITING, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_MT_FRAME_RATE,
+    MF_VERSION, MFARGB, MFCreateAttributes, MFCreateDXGIDeviceManager, MFSTARTUP_FULL, MFShutdown,
+    MFStartup,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -104,8 +105,7 @@ struct Shot {
 #[derive(Clone, Copy)]
 pub(crate) struct Picture<'a> {
     shot: &'a Shot,
-    /// Set when rows are asked for and the shot has none: the next frames
-    /// are read back.
+    /// Set when rows are asked for: the next frames are read back.
     wants_rows: &'a AtomicBool,
 }
 
@@ -133,8 +133,10 @@ impl Picture<'_> {
     /// Calls `f` with the picture's rows and their stride, where they were
     /// read back.
     pub(crate) fn read(&self, f: impl FnOnce(&[u8], usize)) -> bool {
+        // A caller that reads one picture's rows, a paused one's say, reads
+        // the next's: they are read back from here on.
+        self.wants_rows.store(true, Ordering::Relaxed);
         if self.shot.rows.is_empty() {
-            self.wants_rows.store(true, Ordering::Relaxed);
             return false;
         }
         f(&self.shot.rows, self.shot.width as usize * 4);
@@ -702,7 +704,7 @@ pub struct SharedPictures {
     /// The picture last handed out, and whether the next call hands it out.
     shown: Option<Shot>,
     fresh: bool,
-    /// Whether a caller has asked for rows a picture had none of.
+    /// Whether a caller has asked for a picture's rows.
     wants_rows: Arc<AtomicBool>,
 }
 
@@ -1006,6 +1008,22 @@ impl Engine {
         true
     }
 
+    /// The frames a second the video's stream says it has.
+    fn frame_rate(&self) -> Option<f32> {
+        let engine = self.engine.cast::<IMFMediaEngineEx>().ok()?;
+        // SAFETY: reads of the engine on its thread; each value is owned.
+        unsafe {
+            (0..engine.GetNumberOfStreams().ok()?).find_map(|stream| {
+                let value = engine.GetStreamAttribute(stream, &MF_MT_FRAME_RATE).ok()?;
+                // Only a video stream has one: frames over seconds, a half each.
+                let ratio = u64::try_from(&value).ok()?;
+                let (frames, seconds) = ((ratio >> 32) as u32, ratio as u32);
+                (frames > 0 && seconds > 0)
+                    .then_some((f64::from(frames) / f64::from(seconds)) as f32)
+            })
+        }
+    }
+
     /// What the engine knows of its video once it can play.
     fn info(&self) -> VideoInfo {
         let (mut width, mut height) = (0u32, 0u32);
@@ -1021,7 +1039,7 @@ impl Engine {
                 width,
                 height,
                 duration,
-                frame_rate: None,
+                frame_rate: self.frame_rate(),
                 audio: self.engine.HasAudio().as_bool(),
                 seekable: duration.is_some(),
                 facing: None,
