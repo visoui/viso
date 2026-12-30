@@ -555,8 +555,12 @@ mod sample {
                 let mut context: Aligned = std::mem::zeroed();
                 #[cfg(target_arch = "x86_64")]
                 {
-                    context.0.ContextFlags =
-                        windows::Win32::System::Diagnostics::Debug::CONTEXT_CONTROL_AMD64;
+                    use windows::Win32::System::Diagnostics::Debug::{
+                        CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64,
+                    };
+                    // The unwinder finds a frame through the nonvolatile
+                    // registers too, `Rbp` first of all.
+                    context.0.ContextFlags = CONTEXT_CONTROL_AMD64 | CONTEXT_INTEGER_AMD64;
                 }
                 #[cfg(target_arch = "aarch64")]
                 {
@@ -587,6 +591,11 @@ mod sample {
             // SAFETY: looks up the unwind data of the image holding `Rip`.
             let entry = unsafe { RtlLookupFunctionEntry(context.Rip, &mut base, None) };
             if entry.is_null() {
+                // Only the innermost frame can be a leaf function; further out,
+                // code without unwind data (generated code) ends the walk.
+                if n > 1 {
+                    break;
+                }
                 // A leaf function: its return address is on top of the stack.
                 // SAFETY: `Rsp` points into the suspended thread's stack.
                 context.Rip = unsafe { std::ptr::read_volatile(context.Rsp as *const u64) };
@@ -770,5 +779,66 @@ mod tests {
     fn the_process_memory_is_counted() {
         let bytes = memory::resident().expect("the system counts the footprint");
         assert!(bytes > 1 << 20, "{bytes}");
+    }
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod windows_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    // Spins until `*stop`, in a frame only `rbp` finds: the stack grows past
+    // the prologue, as in a function calling `alloca`.
+    std::arch::global_asm!(
+        ".globl viso_watchdog_test_spin",
+        ".seh_proc viso_watchdog_test_spin",
+        "viso_watchdog_test_spin:",
+        "push rbp",
+        ".seh_pushreg rbp",
+        "sub rsp, 32",
+        ".seh_stackalloc 32",
+        "mov rbp, rsp",
+        ".seh_setframe rbp, 0",
+        ".seh_endprologue",
+        "sub rsp, 64",
+        "2:",
+        "pause",
+        "cmp byte ptr [rcx], 0",
+        "je 2b",
+        "lea rsp, [rbp + 32]",
+        "pop rbp",
+        "ret",
+        ".seh_endproc",
+    );
+
+    unsafe extern "C" {
+        fn viso_watchdog_test_spin(stop: *const AtomicBool);
+    }
+
+    #[test]
+    fn a_stack_is_read_through_a_frame_only_its_frame_pointer_finds() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stalled = std::thread::spawn(move || {
+            tx.send(sample::Target::current().unwrap()).unwrap();
+            // SAFETY: reads the flag, a static, until it is set.
+            unsafe { viso_watchdog_test_spin(&STOP) };
+        });
+        let target = rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        let mut frames = [0usize; DEPTH];
+        let n = target.sample(&mut frames);
+        STOP.store(true, Ordering::Relaxed);
+        stalled.join().unwrap();
+        let spin = viso_watchdog_test_spin as *const () as usize;
+        assert!(
+            (spin..spin + 64).contains(&frames[0]),
+            "the thread spins in the framed function"
+        );
+        let text: Vec<String> = frames[..n].iter().map(|&pc| symbol::describe(pc)).collect();
+        assert!(
+            text.iter().any(|f| f.to_lowercase().contains("ntdll")),
+            "the walk reaches the thread's start: {text:?}"
+        );
     }
 }
