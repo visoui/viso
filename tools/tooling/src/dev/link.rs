@@ -169,10 +169,25 @@ impl Links {
         for (thread, stream) in self.0 {
             if !thread.is_finished() {
                 let _ = stream.shutdown(Shutdown::Both);
+                #[cfg(windows)]
+                end_read(&stream);
             }
             let _ = thread.join();
         }
     }
+}
+
+/// Ends a read waiting on `stream`, shut down already. Winsock fails the
+/// reads begun after a shutdown but leaves one under way to wait for the
+/// peer, which a tunnel's end never closes.
+#[cfg(windows)]
+fn end_read(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::CancelIoEx;
+    // SAFETY: the socket is open for as long as `stream` is borrowed, and no
+    // overlapped structure is named: every request on it is cancelled.
+    let _ = unsafe { CancelIoEx(HANDLE(stream.as_raw_socket() as *mut _), None) };
 }
 
 /// Accepts every connection waiting on `listener`, each read by its own
