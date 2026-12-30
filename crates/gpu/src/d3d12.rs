@@ -946,6 +946,81 @@ pub struct D3D12Backend {
     held: Vec<(Epoch, ExternalHold, ID3D12Resource, ID3D12Fence)>,
 }
 
+/// A device and the factory it came from.
+struct OpenedDevice {
+    factory: IDXGIFactory6,
+    device: ID3D12Device,
+    /// Whether the debug layer was asked for, and whether it is on.
+    debug: bool,
+    debug_active: bool,
+}
+
+/// The device [`prewarm`] is opening on a thread of its own.
+static OPENING: std::sync::Mutex<Option<std::thread::JoinHandle<Option<OpenedDevice>>>> =
+    std::sync::Mutex::new(None);
+
+/// Opens a device on the best adapter, with the debug layer if `debug` and
+/// the layer is installed.
+fn open_device(debug: bool) -> Option<OpenedDevice> {
+    let mut debug_active = false;
+    if debug {
+        let mut layer: Option<ID3D12Debug> = None;
+        // SAFETY: querying the debug interface has no preconditions; enabling
+        // it before the device is created is the documented order.
+        unsafe {
+            if D3D12GetDebugInterface(&mut layer).is_ok()
+                && let Some(layer) = &layer
+            {
+                layer.EnableDebugLayer();
+                debug_active = true;
+            }
+        }
+    }
+    // SAFETY: factory creation has no preconditions; the debug flag needs
+    // the debug DXGI runtime, so creation falls back without it.
+    let factory: IDXGIFactory6 = unsafe {
+        let flags = if debug_active {
+            DXGI_CREATE_FACTORY_DEBUG
+        } else {
+            DXGI_CREATE_FACTORY_FLAGS(0)
+        };
+        CreateDXGIFactory2(flags)
+            .or_else(|_| CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)))
+            .ok()?
+    };
+    let device = create_device(&factory)?;
+    Some(OpenedDevice {
+        factory,
+        device,
+        debug,
+        debug_active,
+    })
+}
+
+/// Starts opening the device on a thread of its own, for the first
+/// [`D3D12Backend::try_new`] to take: the driver loads while the loop's
+/// thread brings the app and its first window up. A second call while one is
+/// opening does nothing.
+#[cfg(not(any(feature = "headless", feature = "cpu")))]
+pub(crate) fn prewarm() {
+    let Ok(mut opening) = OPENING.lock() else {
+        return;
+    };
+    if opening.is_none() {
+        *opening = std::thread::Builder::new()
+            .name("viso-gpu-open".into())
+            .spawn(|| open_device(std::env::var_os("VISO_D3D12_DEBUG").is_some()))
+            .ok();
+    }
+}
+
+/// The device [`prewarm`] opened, waiting for it to finish; `None` when none
+/// was asked for, or it found no device.
+fn take_opened() -> Option<OpenedDevice> {
+    let opening = OPENING.lock().ok()?.take()?;
+    opening.join().ok().flatten()
+}
+
 impl Default for D3D12Backend {
     fn default() -> Self {
         Self::new()
@@ -983,33 +1058,19 @@ impl D3D12Backend {
     /// installed (the Graphics Tools optional feature). Errors it reports are
     /// counted by [`validation_errors`](Self::validation_errors).
     pub fn try_new_with(debug: bool) -> Option<Self> {
-        let mut debug_active = false;
-        if debug {
-            let mut layer: Option<ID3D12Debug> = None;
-            // SAFETY: querying the debug interface has no preconditions; enabling
-            // it before the device is created is the documented order.
-            unsafe {
-                if D3D12GetDebugInterface(&mut layer).is_ok()
-                    && let Some(layer) = &layer
-                {
-                    layer.EnableDebugLayer();
-                    debug_active = true;
-                }
-            }
-        }
-        // SAFETY: factory creation has no preconditions; the debug flag needs
-        // the debug DXGI runtime, so creation falls back without it.
-        let factory: IDXGIFactory6 = unsafe {
-            let flags = if debug_active {
-                DXGI_CREATE_FACTORY_DEBUG
-            } else {
-                DXGI_CREATE_FACTORY_FLAGS(0)
-            };
-            CreateDXGIFactory2(flags)
-                .or_else(|_| CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)))
-                .ok()?
+        let opened = match take_opened() {
+            Some(opened) if opened.debug == debug => Some(opened),
+            _ => None,
         };
-        let device = create_device(&factory)?;
+        let OpenedDevice {
+            factory,
+            device,
+            debug_active,
+            ..
+        } = match opened {
+            Some(opened) => opened,
+            None => open_device(debug)?,
+        };
 
         let info_queue = if debug_active {
             device.cast::<ID3D12InfoQueue>().ok()

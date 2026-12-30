@@ -306,6 +306,8 @@ pub fn prewarm() {
         not(any(feature = "headless", feature = "cpu"))
     ))]
     metal::prewarm();
+    #[cfg(all(target_os = "windows", not(any(feature = "headless", feature = "cpu"))))]
+    d3d12::prewarm();
 }
 
 /// The directory the app keeps what its GPU devices compiled in between
