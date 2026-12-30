@@ -62,8 +62,10 @@ clap_complete = { workspace = true, features = ["unstable-dynamic"] }
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 
-[target.'cfg(windows)'.dev-dependencies]
-windows = { workspace = true, features = ["Win32_System_Console"] }
+# `viso` keeps its own standard handles from what it starts, and the tests
+# interrupt it.
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [[bin]]
 name = "viso"

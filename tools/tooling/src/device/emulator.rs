@@ -205,7 +205,9 @@ pub fn delete(name: &str) -> Result<(), String> {
 
 /// The adb serial of the running emulator of the AVD `name`.
 pub fn serial(sdk: &Sdk, name: &str) -> Option<String> {
-    let devices = capture(Command::new(&sdk.adb).arg("devices")).ok()?;
+    // The first call starts adb's server, which keeps the directory it is
+    // started in: on Windows a project's could not be removed while it runs.
+    let devices = capture(Command::new(&sdk.adb).arg("devices").current_dir(&sdk.root)).ok()?;
     devices
         .lines()
         .skip(1)
