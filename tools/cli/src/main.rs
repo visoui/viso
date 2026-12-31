@@ -21,7 +21,30 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 
+/// Keeps this process's own standard handles from the programs it starts,
+/// which are given theirs by name. Windows hands a child every inheritable
+/// handle: a server one leaves running (`adb`'s) would hold the caller's
+/// pipes open, and whoever reads `viso`'s output would wait for it to end.
+#[cfg(windows)]
+fn keep_std_handles() {
+    use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+    use windows::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for name in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: changes a flag of a handle this process holds; one it
+        // does not have is refused.
+        unsafe {
+            if let Ok(handle) = GetStdHandle(name) {
+                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+            }
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    keep_std_handles();
     // A shell asking for completions is answered, and the run ends, here.
     complete::answer();
     // The detached look for a newer release says nothing and ends here.

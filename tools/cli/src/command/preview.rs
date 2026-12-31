@@ -58,14 +58,14 @@ pub fn run(ctx: &Context<'_>, args: &PreviewArgs, out: &mut Output) -> u8 {
         }
     };
     let root = checked.project.root.clone();
-    let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+    let canonical = viso_project::canonicalize(&path).unwrap_or_else(|_| path.clone());
     // A file of the package keeps its module path; any other is the module
     // its name gives.
     let module = checked
         .package
         .files
         .iter()
-        .find(|file| file.path.canonicalize().is_ok_and(|p| p == canonical))
+        .find(|file| viso_project::canonicalize(&file.path).is_ok_and(|p| p == canonical))
         .map_or_else(
             || {
                 let stem = path

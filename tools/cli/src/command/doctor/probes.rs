@@ -355,6 +355,10 @@ pub(super) fn locked(lock: &str, name: &str) -> Option<String> {
 
 fn linker(_: &Machine) -> Option<Found> {
     if cfg!(windows) {
+        let host = crate::build::host_triple();
+        if let Some(host) = host.filter(|host| host.ends_with("-windows-gnu")) {
+            return Some(mingw(&host));
+        }
         let vswhere = std::env::var_os("ProgramFiles(x86)")
             .map(PathBuf::from)
             .unwrap_or_default()
@@ -362,7 +366,14 @@ fn linker(_: &Machine) -> Option<Found> {
         return Some(
             match tool(
                 vswhere.as_os_str(),
-                &["-latest", "-products", "*", "-property", "displayName"],
+                &[
+                    "-latest",
+                    "-products",
+                    "*",
+                    "-property",
+                    "displayName",
+                    "-utf8",
+                ],
                 TOOL_TIMEOUT,
             ) {
                 Ok(name) if !name.trim().is_empty() => Found::ok(name.trim()),
@@ -387,6 +398,34 @@ fn linker(_: &Machine) -> Option<Found> {
             }
         }
     })
+}
+
+/// The linker a GNU toolchain on Windows, `host`, uses: the MinGW `gcc` on
+/// the path, else the one `rustup` installs with the toolchain.
+fn mingw(host: &str) -> Found {
+    let arch = host.split('-').next().unwrap_or(host);
+    let gcc = format!("{arch}-w64-mingw32-gcc");
+    if let Ok(text) = tool(&gcc, &["--version"], TOOL_TIMEOUT) {
+        return Found::ok(text.lines().next().unwrap_or("").trim());
+    }
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let own = tool(&rustc, &["--print", "sysroot"], TOOL_TIMEOUT).is_ok_and(|sysroot| {
+        Path::new(sysroot.trim())
+            .join("lib/rustlib")
+            .join(host)
+            .join("bin/self-contained")
+            .join(format!("{gcc}.exe"))
+            .is_file()
+    });
+    if own {
+        Found::ok(format!("`{gcc}` of the Rust toolchain"))
+    } else {
+        Found::missing(
+            crate::error::ENV_TOOL.name,
+            format!("no `{gcc}`, whose linker `{host}` uses"),
+        )
+        .suggest("rustup component add rust-mingw")
+    }
 }
 
 fn gpu(_: &Machine) -> Option<Found> {

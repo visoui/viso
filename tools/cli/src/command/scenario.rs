@@ -722,10 +722,7 @@ fn run(at: &Launch<'_>, index: usize, case: &Case, stop: &Mutex<bool>) -> Played
     }
     let script = match script {
         Some((path, _)) => path,
-        None => case
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| case.path.clone()),
+        None => viso_project::canonicalize(&case.path).unwrap_or_else(|_| case.path.clone()),
     };
     let mut command = Command::new(exe);
     for name in WITHHELD {

@@ -2719,7 +2719,7 @@ mod tests {
             let root = std::env::temp_dir().join(format!("viso-dev-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(&root).unwrap();
-            let root = root.canonicalize().unwrap();
+            let root = viso_project::canonicalize(&root).unwrap();
             if built.contains("viso::game") {
                 game_package(&root);
             }
@@ -2913,7 +2913,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::write(&outside, VIEW).unwrap();
-        let outside = outside.canonicalize().unwrap();
+        let outside = viso_project::canonicalize(&outside).unwrap();
         let mut entries = Vec::new();
         for (id, path, text) in [(1, &secret, "token"), (2, &outside, VIEW)] {
             let mut entry = mount_entry(path, text, None);
@@ -4363,7 +4363,7 @@ mod tests {
         let mut f = Fixture::new("profiles");
         let i18n = f.path.parent().unwrap().join("i18n");
         std::fs::create_dir_all(&i18n).unwrap();
-        let i18n = i18n.canonicalize().unwrap();
+        let i18n = viso_project::canonicalize(&i18n).unwrap();
         let view =
             "import viso::i18n::tr;\ncomponent Counter {\n    view { Text(tr(\"title\")) }\n}\n";
         let catalog = Some(("en".to_owned(), i18n.display().to_string()));
@@ -4403,7 +4403,7 @@ mod tests {
             std::env::temp_dir().join(format!("viso-dev-{}-watched-catalog", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("i18n")).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = viso_project::canonicalize(&root).unwrap();
         let (path, catalog) = (root.join("view.vs"), root.join("i18n/en.toml"));
         let view =
             "import viso::i18n::tr;\ncomponent Counter {\n    view { Text(tr(\"title\")) }\n}\n";

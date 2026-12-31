@@ -114,6 +114,9 @@ windows = { workspace = true, features = [
     "Win32_Media_MediaFoundation",
     "Win32_Security",
     "Win32_System_Com",
+    # The frame rate the media engine reads off a stream.
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
 ] }
 
 [[test]]

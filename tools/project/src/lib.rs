@@ -44,7 +44,7 @@ pub use config::{
 };
 pub use device::{DeviceProfile, DeviceStore, Platform, Preset, Selection};
 pub use diag::{ConfigCode, ConfigDiagnostic, Severity, Span};
-pub use discovery::{MANIFEST_NAME, Project, find_root};
+pub use discovery::{MANIFEST_NAME, Project, canonicalize, find_root};
 pub use fingerprint::{BuildId, FINGERPRINT_VERSION, Hash128, ProjectFingerprint, Toolchain};
 pub use format::format_manifest;
 pub use manifest::{

@@ -88,7 +88,7 @@ fn whole_fonts_in(root: &Path) -> Result<Vec<WholeFont>, String> {
                 &digest[..FONT_FINGERPRINT],
                 extension.to_ascii_lowercase()
             );
-            let source = source.canonicalize().unwrap_or(source);
+            let source = viso_project::canonicalize(&source).unwrap_or(source);
             Ok(WholeFont { source, name })
         })
         .collect()
@@ -142,7 +142,7 @@ pub fn write_whole_fonts(
     if fs::read_to_string(&path).ok().as_deref() != Some(list.as_str()) {
         fs::write(&path, list).map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
     }
-    Ok(path.canonicalize().unwrap_or(path))
+    Ok(viso_project::canonicalize(&path).unwrap_or(path))
 }
 
 /// The facade feature that keeps the line-break models of Thai, Lao, Khmer
@@ -218,7 +218,7 @@ pub fn write(shipped: &Shipped, layout: &Layout, name: &str) -> Result<PathBuf, 
     if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         fs::write(&path, text).map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
     }
-    Ok(path.canonicalize().unwrap_or(path))
+    Ok(viso_project::canonicalize(&path).unwrap_or(path))
 }
 
 /// Every static string of `project`, one per line, and its catalogs'

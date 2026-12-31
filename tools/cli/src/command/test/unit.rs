@@ -47,7 +47,7 @@ pub(super) fn run(ctx: &Context<'_>, checked: &Checked, run: &Run<'_>, out: &mut
             "no `Cargo.toml` at the project root",
         );
     }
-    let manifest = manifest.canonicalize().unwrap_or(manifest);
+    let manifest = viso_project::canonicalize(&manifest).unwrap_or(manifest);
     let mut command = Command::new(cargo::program());
     command
         .arg("test")

@@ -304,7 +304,7 @@ pub(super) fn stage_loaded(
     let toolchain = build::toolchain();
     let identity = config.build_id(fingerprint, &toolchain);
     let build_id = identity.to_hex();
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+    let canonical = viso_project::canonicalize(&root).unwrap_or_else(|_| root.clone());
     let manifest = canonical.join("Cargo.toml");
     let mut plan = match &delivery {
         Some(delivery) => build::package_plan(delivery, profile, sdk.as_ref()),
@@ -697,11 +697,10 @@ pub(super) fn manifest_json(described: &Described<'_>) -> String {
 /// directory when `directory`.
 pub(super) fn relative_name(base: &Path, path: &Path, directory: bool) -> String {
     let relative = path.strip_prefix(base).unwrap_or(path);
-    let mut name = relative
-        .iter()
-        .map(|part| part.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
+    let mut name = relative.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        name = name.replace('\\', "/");
+    }
     if directory {
         name.push('/');
     }

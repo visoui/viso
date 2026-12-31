@@ -129,10 +129,7 @@ fn once(ctx: &Context<'_>, cargo: bool, options: &Options, out: &mut Output) -> 
 /// and with the features `config` builds it with; what the compiler says is
 /// reported as it says it. `BUILD_FAILED` when it does not check.
 fn rust(ctx: &Context<'_>, project: &Project, config: &ResolvedConfig, out: &mut Output) -> u8 {
-    let root = project
-        .root
-        .canonicalize()
-        .unwrap_or_else(|_| project.root.clone());
+    let root = viso_project::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
     let manifest = root.join("Cargo.toml");
     if !manifest.is_file() {
         return out.failure(
@@ -228,10 +225,7 @@ fn watch(ctx: &Context<'_>, cargo: bool, options: &Options, out: &mut Output) ->
         Ok(project) => project,
         Err(code) => return code,
     };
-    let root = project
-        .root
-        .canonicalize()
-        .unwrap_or_else(|_| project.root.clone());
+    let root = viso_project::canonicalize(&project.root).unwrap_or_else(|_| project.root.clone());
     let rust = if cargo {
         let target = options.target.unwrap_or(Target::Host);
         let device = match target {
@@ -383,10 +377,8 @@ impl Checked {
                 let compiled =
                     compile_file_for(&file.source, &origin, self.natives(), profile.clone());
                 let plan = plan_compiled(compiled).ok()?;
-                let canonical = file
-                    .path
-                    .canonicalize()
-                    .unwrap_or_else(|_| file.path.clone());
+                let canonical =
+                    viso_project::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone());
                 let shown = crate::output::Source::new(&file.path, &self.project.root, "")
                     .name()
                     .to_owned();

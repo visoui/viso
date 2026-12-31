@@ -362,9 +362,7 @@ impl Sources {
     /// Records a file `mounts`' runtime mounts, and returns its index.
     pub fn mount(&mut self, mounts: &mut Mounts, entry: &MountEntry) -> usize {
         let catalog = entry.catalog.as_ref().map(|(locale, dir)| {
-            let canonical = Path::new(dir)
-                .canonicalize()
-                .unwrap_or_else(|_| PathBuf::from(dir));
+            let canonical = viso_project::canonicalize(dir).unwrap_or_else(|_| PathBuf::from(dir));
             self.catalog(&canonical, Some((locale, dir)))
         });
         let assets = entry.assets.as_ref().map(|(dir, held)| {
@@ -376,7 +374,10 @@ impl Sources {
                 .extend(held.iter().copied());
             at
         });
-        let path = PathBuf::from(&entry.path);
+        // The build spells it as the standard library does, the watcher as
+        // `canonicalize` here does.
+        let path =
+            viso_project::canonicalize(&entry.path).unwrap_or_else(|_| PathBuf::from(&entry.path));
         let siblings = package_root(&path, &entry.module).map_or(Siblings::None, Siblings::Dir);
         let mount = Mount {
             file: entry.file,
@@ -521,7 +522,7 @@ impl Sources {
             .iter()
             .filter_map(|module| {
                 let path = module.path.as_deref()?;
-                let canonical = path.canonicalize().ok();
+                let canonical = viso_project::canonicalize(path).ok();
                 self.views.iter().position(|view| {
                     view.path == path || canonical.as_deref() == Some(view.path.as_path())
                 })
@@ -857,10 +858,13 @@ fn compile(
 }
 
 fn canonical_dir(dir: &Path) -> PathBuf {
-    if let Ok(canonical) = dir.canonicalize() {
+    if let Ok(canonical) = viso_project::canonicalize(dir) {
         return canonical;
     }
-    match (dir.parent().map(Path::canonicalize), dir.file_name()) {
+    match (
+        dir.parent().map(viso_project::canonicalize),
+        dir.file_name(),
+    ) {
         (Some(Ok(parent)), Some(name)) => parent.join(name),
         _ => dir.to_owned(),
     }
@@ -990,7 +994,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("viso-dev-imports-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("src")).unwrap();
-        let root = root.canonicalize().unwrap();
+        let root = viso_project::canonicalize(&root).unwrap();
         let (page, model) = (root.join("src/page.vs"), root.join("src/model.vs"));
         let model_text = "export fn twice(x: I64) -> I64 { x * 2 }\n";
         let page_text = "import model::{twice};\nexport component Page {\n  state n = 0;\n  \
@@ -1005,7 +1009,8 @@ mod tests {
         write(&mut sources, &page, page_text);
         let entry = MountEntry {
             file: FileId(0),
-            path: page.to_string_lossy().into_owned(),
+            // As the build writes it: verbatim on Windows.
+            path: page.canonicalize().unwrap().to_string_lossy().into_owned(),
             package: "app".into(),
             module: vec!["page".into()],
             language: None,
@@ -1169,7 +1174,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("viso-sources-{}", std::process::id()));
         let i18n = dir.join("i18n");
         std::fs::create_dir_all(&i18n).unwrap();
-        let i18n = i18n.canonicalize().unwrap();
+        let i18n = viso_project::canonicalize(&i18n).unwrap();
         let view =
             "import viso::i18n::tr;\ncomponent Title {\n    view { Text(tr(\"title\")) }\n}\n";
         let mut sources = Sources::default();
@@ -1308,7 +1313,7 @@ mod tests {
     fn a_runtime_that_did_not_restart_keeps_the_assets_its_build_embedded() {
         let dir = std::env::temp_dir().join(format!("viso-assets-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = dir.canonicalize().unwrap();
+        let dir = viso_project::canonicalize(&dir).unwrap();
         let mut sources = Sources::default();
         sources.change_asset(&dir, &dir.join("logo.svg"), b"<svg/>".to_vec());
         let entry = MountEntry {

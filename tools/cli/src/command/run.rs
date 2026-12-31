@@ -678,7 +678,7 @@ pub(super) fn session(
 
     interrupt::catch();
 
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.clone());
+    let canonical = viso_project::canonicalize(&root).unwrap_or_else(|_| root.clone());
     let manifest = canonical.join("Cargo.toml");
     let (tx, rx) = mpsc::channel();
     let deliver: Deliver = {
@@ -1890,11 +1890,7 @@ fn dev_artifact(
         return;
     };
     let platform = build::platform(layout, target);
-    let name = relative(root, &path)
-        .iter()
-        .map(|part| part.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/");
+    let name = super::build::relative_name(root, &path, false);
     out.artifact(
         &crate::output::Artifact {
             kind,

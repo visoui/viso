@@ -535,11 +535,12 @@ impl LockGuard {
 
     fn create(path: &Path, kind: LockKind) -> Result<Self, LockError> {
         let holder = LockHolder::this_process(kind.description());
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
+        match settled(|| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+        }) {
             Ok(mut file) => {
                 use io::Write;
                 // A failed write leaves a lock file that names nobody, so remove it and
@@ -665,7 +666,7 @@ impl Drop for LockGuard {
         // during unwinding aborts the process. A lock file left behind is recoverable;
         // an abort is not. A lock taken over since is the new holder's.
         if self.still_held() {
-            let _ = fs::remove_file(&self.path);
+            let _ = settled(|| fs::remove_file(&self.path));
         }
     }
 }
@@ -711,11 +712,12 @@ fn refresh(path: PathBuf) -> (mpsc::Sender<()>, JoinHandle<()>) {
 fn take_over(path: &Path, stale: &LockHolder, kind: LockKind) -> io::Result<bool> {
     let claim = path.with_extension("lock.takeover");
     let claimant = LockHolder::this_process(kind.description());
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&claim)
-    {
+    match settled(|| {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&claim)
+    }) {
         Ok(mut file) => {
             if let Err(err) = io::Write::write_all(&mut file, claimant.encode().as_bytes()) {
                 let _ = fs::remove_file(&claim);
@@ -736,7 +738,7 @@ fn take_over(path: &Path, stale: &LockHolder, kind: LockKind) -> io::Result<bool
     }
     let taken = match fs::read_to_string(path) {
         Ok(text) if LockHolder::decode(&text) == *stale && is_stale(path, stale) => {
-            match fs::remove_file(path) {
+            match settled(|| fs::remove_file(path)) {
                 Ok(()) => Ok(true),
                 Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
                 Err(err) => Err(err),
@@ -746,8 +748,33 @@ fn take_over(path: &Path, stale: &LockHolder, kind: LockKind) -> io::Result<bool
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
     };
-    let _ = fs::remove_file(&claim);
+    let _ = settled(|| fs::remove_file(&claim));
     taken
+}
+
+/// What `op` on a lock's file answers once no other contender is in the
+/// middle of removing it. Windows refuses to open a file that is being
+/// deleted while anyone still has it open, for the moment that lasts; a
+/// refusal that stays is the answer.
+fn settled<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    /// `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION` and
+    /// `ERROR_DELETE_PENDING`.
+    const BUSY: [i32; 3] = [5, 32, 303];
+    const TRIES: u32 = 50;
+    let mut tries = 0;
+    loop {
+        match op() {
+            Err(err)
+                if cfg!(windows)
+                    && tries < TRIES
+                    && err.raw_os_error().is_some_and(|code| BUSY.contains(&code)) =>
+            {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            answer => return answer,
+        }
+    }
 }
 
 /// Whether the lock file at `path`, naming `holder`, is stale: its holder has
